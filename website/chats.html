@@ -70,16 +70,16 @@
 </tbody>
 </table></div>
 <p>Every native chat also gets, whatever you tick: the <a href="projects.html#todo">TODO tools</a>, the <a href="knowledge.html#rules">rule tools</a>, <a href="outputs.html">deliverables and artifacts</a>, the <a href="upkeep.html#hardware-queue">hardware queue</a>, <code>session_send_message</code> (<a href="#session-messages">messages to other sessions</a>), <code>run_adhoc_workflow</code> (<a href="workflows.html#adhoc">ad-hoc workflows</a>), and <code>mcp_servers</code> / <code>mcp_attach</code> (<a href="mcp.html#attach">MCP servers on demand</a>). <strong>Workflow tools</strong> in the launcher turn registered workflows into tools the chat can call, with some parameters pinned.</p>
-<p>Some behaviour worth knowing:</p>
+<p>How the tools behave:</p>
 <ul>
-<li>Up to four read-only calls in a row (file reads, searches, code navigation) run at once; writes, shell commands and unknown tools run one by one, in order.</li>
+<li>Up to four read-only calls in a row (file reads, searches, code navigation) run at once. Writes, shell commands and unknown tools run one at a time, in order.</li>
 <li><code>fs_read</code> reads a range when asked, and says where to continue when a file is longer.</li>
 <li><code>fs_write</code> refuses to replace a file of 4 KB or more with content under half its size, unless the call sets <code>allow_shrink</code>. This stops a model from overwriting a file it read only part of.</li>
-<li>A very long tool result is saved to a file, and the model gets the start of it plus the path.</li>
-<li>A turn has no limit on tool rounds. Loop guards end a turn that goes nowhere instead: a call that keeps returning the same result while nothing new happens in between (a warning on its 6th and 9th return, the end on its 12th), the same long answer coming back 12 times whatever call produced it (an edit followed by the same failing build, over and over), or 25 failed calls in a row. A model that calls one tool many times in a row gets a nudge, and every 100th tool round of a turn posts a notice.</li>
+<li>The server saves a long tool result to a file and gives the model its start and the path.</li>
+<li>A turn has no limit on tool rounds. Instead, loop guards end a turn that goes nowhere: a call that keeps returning the same result while nothing new happens in between (a warning on its 6th and 9th return, the end on its 12th), the same long answer coming back 12 times whatever call produced it (an edit followed by the same failing build, over and over), or 25 failed calls in a row. A model that calls one tool many times in a row gets a nudge. Every 100th tool round of a turn posts a notice.</li>
 </ul>
 <p>A session that delegated work gets an <strong>Outline</strong> pane: the tree of agents, workflows and states that ran under it, in transcript order. Click a row to open and scroll to that part of the transcript; the <strong>Outline</strong> button in the session bar hides the pane.</p>
-<p>When the server steps in like this (a result saved to a file, a compaction, a loop guard), the transcript shows a notice, so you can see what the model was told.</p>
+<p>When the server steps in like this (a result saved to a file, a compaction, a loop guard), the transcript shows a notice, so you can see what the server told the model.</p>
 <figure><a href="assets/img/chat-tools.webp"><img src="assets/img/chat-tools.webp" alt="A chat titled 'Run tests and diagnose failures' with collapsed tool calls marked done, the assistant's explanation of a one-character fix, a link to a published report, and the TODO panel on the right with four finished items." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A chat with tool calls folded into one line each. The TODO panel on the right is the plan the agent keeps.</figcaption></figure>
 <figure><a href="assets/img/tool-open.webp"><img src="assets/img/tool-open.webp" alt="The same chat scrolled to the top, with one tool call opened to show the shell command that ran the tests and its output." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Open a tool call to see its arguments and its result.</figcaption></figure>
 
@@ -89,64 +89,64 @@
 <h2 id="queue-steer">Queue and steer</h2>
 <p>You do not have to wait for a busy chat. While a turn runs, the composer takes your message in one of two ways, switched with the button beside <strong>Send</strong>:</p>
 <dl>
-<dt>Queue (the default)</dt><dd>The message waits and is sent as a turn of its own when the chat comes to rest. Queued messages show above the composer; you can take one back before it goes.</dd>
+<dt>Queue (the default)</dt><dd>The message waits, then goes out as a turn of its own when the chat comes to rest. Queued messages show above the composer; you can take one back before it goes.</dd>
 <dt>Steer</dt><dd>The message goes into the running turn. A native chat reads it with the next tool result, marked as a message the user sent while the agent worked. Claude Code reads it after its next tool result. Codex receives it through its own steering request.</dd>
 </dl>
-<p>Pressing <strong>Stop</strong> hands queued messages back unsent, with a notice quoting each one, as Claude Code's own terminal does. Workflow runs do not take queued messages.</p>
+<p><strong>Stop</strong> hands queued messages back unsent, with a notice quoting each one, as Claude Code's own terminal does. Workflow runs do not take queued messages.</p>
 <figure><a href="assets/img/queue-steer.webp"><img src="assets/img/queue-steer.webp" alt="A busy chat waiting for approval of a shell command, with a queued message shown above the composer and the composer's queue and steer switch." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A queued message waits above the composer until the running turn ends.</figcaption></figure>
 
 <h2 id="goals">Goals</h2>
 <p>A top-level chat can carry a goal: a condition it keeps working toward without you sending "continue". Open the <strong>Set goal</strong> pill in the chat's header, write the condition, and switch it on.</p>
 <ul>
-<li>While the goal is on, the chat's system prompt states it, and the agent has two extra tools: <code>goal_met</code> and <code>goal_unreachable</code>. The second is for a hard blocker only, and needs the blocker and the alternatives it considered. A decision is never a blocker: the agent is told to decide and carry on.</li>
-<li>When the chat comes to rest, it is reminded of the goal 15 seconds later. It is not reminded while you stopped it, while the task is paused on the dashboard, or while it waits on something it started.</li>
-<li>Three reminders in a row answered without a tool call, or five failed turns in a row, pause the goal with the reason. Failures back off: 1, 3, 9 and up to 30 minutes.</li>
+<li>While the goal is on, the chat's system prompt states it, and the agent has two extra tools: <code>goal_met</code> and <code>goal_unreachable</code>. The second is for a hard blocker only, and needs the blocker and the alternatives it considered. A decision is never a blocker: the prompt tells the agent to decide and carry on.</li>
+<li>When the chat comes to rest, the server reminds it of the goal 15 seconds later. It gets no reminder while it is stopped, while the task is paused on the dashboard, or while it waits on something it started.</li>
+<li>Three reminders in a row answered without a tool call, or five failed turns in a row, pause the goal with the reason. After failures, reminders back off: 1, 3, 9 and up to 30 minutes.</li>
 <li>States: on, paused, realized, aborted. The dashboard shows each task's goal, and the coordinator chat can set one.</li>
 </ul>
 <p>Claude Code and Codex chats use their CLI's own goal feature instead: Claude Code's <code>/goal</code>, where a small model checks the condition after each turn, and Codex's thread goal. The pill offers what each CLI supports.</p>
 <figure><a href="assets/img/goal.webp"><img src="assets/img/goal.webp" alt="A chat titled 'Write the changelog' with its goal panel open, showing the goal text and the goal marked as realized." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The goal panel. This chat reached its goal on its own and marked it realized.</figcaption></figure>
 
 <h2 id="reflect">Reflect: a chat about a chat</h2>
-<p><strong>Reflect</strong> in a session's header opens a separate chat <em>about</em> that session, for when you want to ask "what is it doing, and is it going anywhere?" without disturbing it. A reflection chat works where the session works, on the default native connection, and has four tools:</p>
+<p><strong>Reflect</strong> in a session's header opens a separate chat <em>about</em> that session, so you can ask "what is it doing, and is it going anywhere?" without disturbing it. A reflection chat works where the session works, on the default native connection, and has four tools:</p>
 <ul>
 <li><code>reflect_status</code>: the session now (status, goal, queued messages, a question it waits on, what runs under it);</li>
 <li><code>reflect_history</code>: its whole stored log, paged, filtered by type or text;</li>
-<li><code>reflect_nudge</code>: queue or steer a message into the session, or start a turn if it is idle. The chat is told to do this only when you ask;</li>
+<li><code>reflect_nudge</code>: queue or steer a message into the session, or start a turn if it is idle. Its prompt says to do this only when you ask;</li>
 <li><code>reflect_wait</code>: wait until the session comes to rest (no turn running, no question pending) or a timeout passes. With it, a reflection can supervise: wait for the work, read the log, then nudge. Stopping the reflection ends the wait.</li>
 </ul>
 <p>A message from a reflection shows in the session as <em>from Reflection chat</em>. <strong>Reflections (N)</strong> in the header lists the reflection chats opened on a session, and each one gets its own row on the <a href="projects.html#timeline">dashboard timeline</a>.</p>
 <figure><a href="assets/img/reflection-chat.webp"><img src="assets/img/reflection-chat.webp" alt="A reflection chat with a badge naming the session it reflects on, the user's question, the reflection tools it called, and a two-sentence answer about what the session did." width="1440" height="470" loading="lazy" decoding="async"></a><figcaption>A reflection chat. It reads the other session's log; it does not change it unless you ask.</figcaption></figure>
 
 <h2 id="change-connection">Changing the connection mid-chat</h2>
-<p><strong>Change Connection</strong> in the session bar moves a chat to another connection, and optionally another model, with a note for the agent. The chat's history goes with it. If a turn is running, it is stopped and saved first, and then the chat is told which connections it moved between and continues. Use this when a provider runs out of credit or you want a stronger model for the next step. Coding agents the chat started keep running on their own providers.</p>
+<p><strong>Change Connection</strong> in the session bar moves a chat to another connection, and optionally another model, with a note for the agent. The chat's history goes with it. If a turn is running, the server first stops and saves it, then tells the chat which connections it moved between, and the chat continues. Use this when a provider runs out of credit or you want a stronger model for the next step. Coding agents the chat started keep running on their own providers.</p>
 <p><strong>Change Dir</strong> next to it changes the chat's working directory.</p>
 
 <h2 id="compaction">Compaction and the history file</h2>
 <p>A long chat eventually outgrows the model's context window. Before that happens, the server compacts it:</p>
 <ul>
 <li>The opening request stays at the top, word for word.</li>
-<li>The middle of the conversation is replaced by one summary. A middle too large for one summary request is summarised in parts and then merged.</li>
+<li>One summary replaces the middle of the conversation. A middle too large for one summary request is summarised in parts, then merged.</li>
 <li>The last few turns stay at the end, word for word.</li>
 </ul>
 <p>Nothing is thrown away unrecorded: before summarising, the server appends the middle, with tool calls, results and reasoning, to a Markdown file, <code>&lt;working directory&gt;/.synagent/history/&lt;session id&gt;.md</code>. The summary names the file and the message range, so the agent can read the details back with <code>fs_read</code> or <code>fs_search</code>.</p>
-<p>A chat compacts when it passes 75% of the window before a new prompt, and also between tool rounds inside one long turn. The token counter in the session bar shows how full the window is; the button beside it compacts now. The compacted history is what the server stores and resumes from, so a chat that compacted several times comes back after a restart at its compacted size. Your transcript keeps every message.</p>
+<p>A chat compacts when it passes 75% of the window before a new prompt, and also between tool rounds inside one long turn. The token counter in the session bar shows how full the window is; the button beside it compacts now. The server stores and resumes from the compacted history, so a chat that compacted several times comes back after a restart at its compacted size. Your transcript keeps every message.</p>
 
 <h2 id="stop">Stopping a turn</h2>
 <p><strong>Stop</strong> (or <kbd>Ctrl</kbd>+<kbd>C</kbd> in the CLI) interrupts the running turn, and the interrupt reaches the tool that is running:</p>
 <ul>
 <li><code>shell_exec</code> kills the command's whole process group (SIGTERM, then SIGKILL after two seconds), and the result says it was interrupted.</li>
 <li>An MCP tool call is cancelled on the MCP server.</li>
-<li>Subagents and coding agents the chat started are stopped with it.</li>
+<li>Subagents and coding agents the chat started stop with it.</li>
 </ul>
 <p>A stopped chat takes no goal reminders until you send it a message.</p>
 
 <h2 id="session-messages">Message another session</h2>
-<p>A session can write to another one by id, in its own project or another: <code>session_send_message</code> with the target's id and the text. The message arrives as if it had been typed while that session was busy — <code>queue</code> delivers it when it comes to rest and <code>steer</code> puts it into the turn it is running now — and an idle session starts a turn with it.</p>
+<p>A session can write to another by id, in its own project or another: it calls <code>session_send_message</code> with the target's id and the text. The message arrives as if typed while that session was busy: <code>queue</code> delivers it when the session comes to rest, and <code>steer</code> puts it into the turn it is running now. An idle session starts a turn with it.</p>
 <ul>
 <li><strong>The receiver knows who wrote it.</strong> The web app, the phone and the VS Code extension mark the message <em>from Session &lt;id&gt;</em>, both while it waits in the queue and once delivered, never as yours. The receiving model reads a note naming that id, which is what it answers with. The CLI shows the text without the mark.</li>
 <li><strong>The sender cannot be faked.</strong> The tool has no sender field: the server uses the session that called it, whether that is a chat, a workflow state or a coding agent reaching through the knowledge bridge.</li>
 <li><strong>Restricted projects.</strong> A project can be marked restricted (see <a href="projects.html#messaging">Projects</a>): its sessions may write only to sessions of that project.</li>
-<li><strong>No runaway conversations.</strong> A message that has been passed between four sessions is refused, the same text already waiting is not sent twice, and a session's own refusal (a workflow run, a chat waiting on a question) comes back unchanged.</li>
+<li><strong>No runaway conversations.</strong> A message passed between four sessions is refused, the same text already waiting is not sent twice, and a session's own refusal (a workflow run, a chat waiting on a question) comes back unchanged.</li>
 </ul>
 <figure><a href="assets/img/session-message.webp"><img src="assets/img/session-message.webp" alt="A chat titled 'Release checklist for 0.3.1'. Above one message, a mark reads 'from Session' followed by the sending session's id; the message asks to add a free-shipping item, and the chat's updated checklist follows." width="1440" height="570" loading="lazy" decoding="async"></a><figcaption>A message another session sent. The mark above it names the sender; the chat answered by adding the item to its checklist.</figcaption></figure>
 <p>Every native chat has the tool. A workflow state gets it with the <code>session:message</code> ability, and a coding agent through the knowledge bridge. Read-only runs do not get it, and the <a href="permissions.html#packs">No shell or delegation</a> pack denies it to native agents. The repository's <code>docs/cross-session-messaging.md</code> has the full rules.</p>
@@ -161,13 +161,13 @@
 <li>a <a href="knowledge.html#repo-skills">repository skill</a> nobody has approved yet;</li>
 <li>a <a href="workflows.html#states"><code>HumanInTheLoop</code></a> state in a workflow.</li>
 </ul>
-<p>Every client can answer: the web app, the phone, the VS Code extension and the CLI. A question that takes several options shows check boxes, and every option you tick goes back in one answer; in a CLI session, type their numbers separated by commas. <a href="permissions.html#approvals">Approvals</a> shows what an approval request looks like.</p>
+<p>Every client can answer: the web app, the phone, the VS Code extension and the CLI. A question that takes several options shows check boxes, and every option you tick goes back in one answer. In a CLI session, type their numbers separated by commas. <a href="permissions.html#approvals">Approvals</a> shows what an approval request looks like.</p>
 
 <h2 id="history">Titles, history and resuming</h2>
 <ul>
 <li>A chat gets a title from the default native connection after its first turn. Rename it, or ask for a new title, from the sidebar.</li>
-<li>Every event of a chat is stored in <code>~/.synagent/chat_history.db</code> as it happens, so a chat survives a server restart. A turn that a restart cut short is marked interrupted.</li>
-<li>Idle chats leave the server's memory after 30 minutes and are loaded again when opened.</li>
+<li>The server stores every event of a chat in <code>~/.synagent/chat_history.db</code> as it happens, so a chat survives a server restart. A turn that a restart cut short is marked interrupted.</li>
+<li>Idle chats leave the server's memory after 30 minutes and load again when you open them.</li>
 <li>Opening a long chat loads its last few turns first; <strong>Load earlier</strong> reads the turns before, a page at a time. Finished subagent runs arrive folded, and their steps load when you open them.</li>
 </ul>
     </article>

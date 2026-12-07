@@ -58,7 +58,7 @@
 <tr><td><code>sse</code></td><td>A remote server speaking the older HTTP+SSE protocol.</td><td><code>url</code>, <code>headers</code></td></tr>
 </tbody>
 </table></div>
-<p>The names match other MCP clients' configuration files, so an entry can be copied between them.</p>
+<p>The names match other MCP clients' configuration files, so you can copy an entry between them.</p>
 <pre><code>{
   "servers": [
     { "name": "fetch", "command": "uvx", "args": ["mcp-server-fetch"] },
@@ -95,7 +95,7 @@
 <p>Every chat also has two tools:</p>
 <dl>
 <dt><code>mcp_servers</code></dt><dd>Lists the servers <code>mcp.json</code> configures, with their abilities.</dd>
-<dt><code>mcp_attach</code></dt><dd>Connects one. Its tools are available from the chat's next step. The server's name is saved with the chat, so a resumed chat reconnects it, and the connection closes when the chat does.</dd>
+<dt><code>mcp_attach</code></dt><dd>Connects one. Its tools are available from the chat's next step. The chat saves the server's name, so a resumed chat reconnects it, and the connection closes when the chat does.</dd>
 </dl>
 <p>So a quick chat that started without any MCP servers can still say "I need the browser for this" and attach it. The <em>No shell or delegation</em> permission pack denies <code>mcp_attach</code>.</p>
     </article>

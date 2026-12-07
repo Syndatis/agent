@@ -46,7 +46,7 @@
 
 <h2 id="knowledge-base">The knowledge base</h2>
 <p>The knowledge base is a shared, persistent store of what agents have established about libraries, tools, APIs, hardware, projects and conventions. Every agent with the <code>knowledge-base</code> plugin reads it, and so do the coding agents through the knowledge bridge.</p>
-<p>An entry is a <strong>claim</strong>: a title, the claim in full (what is true, for which version, with which caveats), the evidence, a confidence (verified, likely or unverified), a <code>type</code> and a <code>topic</code>. The type comes from a fixed list: <code>library</code>, <code>tool</code>, <code>api</code>, <code>hardware</code>, <code>convention</code>, <code>project</code>, <code>dataset</code> and <code>record</code>. Records are dated results (a benchmark, a run's outcome); they are kept apart from claims.</p>
+<p>An entry is a <strong>claim</strong>: a title, the claim in full (what is true, for which version, with which caveats), the evidence, a confidence (verified, likely or unverified), a <code>type</code> and a <code>topic</code>. The type comes from a fixed list: <code>library</code>, <code>tool</code>, <code>api</code>, <code>hardware</code>, <code>convention</code>, <code>project</code>, <code>dataset</code> and <code>record</code>. Records are dated results (a benchmark, a run's outcome), kept apart from claims.</p>
 
 <h3 id="scopes">Scopes</h3>
 <div class="table-wrap"><table>
@@ -57,12 +57,12 @@
 <tr><td><code>task</code></td><td>For one task</td><td>Working knowledge for one feature or one investigation.</td></tr>
 </tbody>
 </table></div>
-<p>An agent reads global entries plus its own project's and task's, never another project's. New entries default to the session's project; global has to be asked for, and a global entry that names a local path, a session id or a LAN address is refused.</p>
+<p>An agent reads global entries plus its own project's and task's, never another project's. New entries default to the session's project. An agent must ask for global, and the base refuses a global entry that names a local path, a session id or a LAN address.</p>
 
 <h3 id="kb-tools">How agents use it</h3>
 <ul>
 <li><code>kb_query</code> answers a question with short hits above a relevance floor; <code>kb_get</code> reads entries in full; <code>kb_topics</code> maps what is on file.</li>
-<li><code>kb_add</code> files a claim. One that repeats an entry already on file is refused and names the duplicate, which the agent then updates with <code>kb_update</code> instead.</li>
+<li><code>kb_add</code> files a claim. It refuses one that repeats an entry already on file and names the duplicate, which the agent then updates with <code>kb_update</code> instead.</li>
 <li><code>kb_retire</code> takes a claim out of use but keeps it as history; <code>kb_merge</code>, <code>kb_find_conflicts</code>, <code>kb_flag_conflict</code>, <code>kb_pending_conflicts</code> and <code>kb_resolve</code> curate it.</li>
 <li>Two claims the evidence cannot settle become a flagged conflict for you to decide.</li>
 <li>Every delegation gets up to three relevant entries appended to its assignment, so a persona or coding agent starts with what is already known.</li>
@@ -70,16 +70,16 @@
 <figure><a href="assets/img/knowledge-chat.webp"><img src="assets/img/knowledge-chat.webp" alt="A chat that read a notes file, checked the knowledge base for existing entries, recorded two points as entries and logged the work, then listed the two titles." width="1440" height="500" loading="lazy" decoding="async"></a><figcaption>An agent filing two entries from a notes file.</figcaption></figure>
 
 <h3 id="views">Two views of the base</h3>
-<p>Agents see the base under their session's scope. You see all of it: the VS Code extension's <strong>Knowledge</strong> view is a scope, topic and entry tree with search, unresolved conflicts, and actions to retire, re-file or delete an entry. The same is available over <code>/api/knowledge</code>. The Knowledge Base Consultant persona talks with you about it.</p>
+<p>Agents see the base under their session's scope. You see all of it: the VS Code extension's <strong>Knowledge</strong> view is a scope, topic and entry tree with search, unresolved conflicts, and actions to retire, re-file or delete an entry. <code>/api/knowledge</code> offers the same. The Knowledge Base Consultant persona talks with you about it.</p>
 <p>When the engine is not running, these answer with an error that says so, not an empty list: "nothing on file" and "could not ask" need different reactions.</p>
 
 <h3 id="consolidation">Consolidation</h3>
-<p>Every night at 03:00 a sweep, which uses no model, groups live claims that look like near duplicates. Once a week the <code>knowledge-consolidator</code> workflow runs on the groups nobody has reviewed, one run per project or task, and merges or keeps them. Two failed runs in a row stop the pass. A night missed while the server was down is caught up after it starts. <code>SYNDATIS_KB_CONSOLIDATION_DISABLED=1</code> turns this off.</p>
+<p>Every night at 03:00 a sweep groups live claims that look like near duplicates. It uses no model. Once a week the <code>knowledge-consolidator</code> workflow runs on the groups nobody has reviewed, one run per project or task, and merges or keeps them. Two failed runs in a row stop the pass. A night missed while the server was down is caught up after it starts. <code>SYNDATIS_KB_CONSOLIDATION_DISABLED=1</code> turns this off.</p>
 
 <h3 id="engine">The engine</h3>
 <p>The store is Grizabella, a memory engine with relational, vector and graph layers, which the server starts as an MCP server (<code>grizabella-mcp</code>) on first use. Install version 0.8.1 or later:</p>
 <pre><code>uv tool install --python 3.13 --index https://download.pytorch.org/whl/cpu 'grizabella&gt;=0.8.1'</code></pre>
-<p>It needs Python 3.12 or 3.13 and brings PyTorch, LanceDB and Kuzu with it (several GB); the first query downloads the embedding model. Drop the <code>--index</code> option on a machine with an NVIDIA GPU. Data goes to <code>~/.synagent/knowledge/</code>; settings to <code>~/.synagent/plugins/knowledge-base.json</code>. Without the engine, everything else works, and agents report the knowledge base as unavailable. <code>SYNDATIS_KB_DISABLED=1</code> turns it off.</p>
+<p>It needs Python 3.12 or 3.13 and brings PyTorch, LanceDB and Kuzu with it (several GB). The first query downloads the embedding model. Drop the <code>--index</code> option on a machine with an NVIDIA GPU. Data goes to <code>~/.synagent/knowledge/</code>; settings to <code>~/.synagent/plugins/knowledge-base.json</code>. Without the engine, everything else works, and agents report the knowledge base as unavailable. <code>SYNDATIS_KB_DISABLED=1</code> turns it off.</p>
 
 <h2 id="skills">Skills</h2>
 <p>A skill is a reusable procedure: a name, a one-line description, when it applies, longer instructions, and optional text files (scripts, templates). Use a skill when an agent needs the steps to do something again, not just a fact.</p>
@@ -87,7 +87,7 @@
 <li>Agents file skills with <code>skill_add</code> and <code>skill_update</code>, and read them with <code>skill_list</code>, <code>skill_read</code> and <code>skill_use</code>. Skills share the knowledge base's scopes.</li>
 <li>Your messages, persona assignments, workflow state prompts and coding-session inputs receive a short catalogue of the skills in scope, and the procedures that clearly apply, chosen by keyword and meaning without an extra model call. The transcript shows a notice when a skill was applied.</li>
 <li><code>/skill &lt;name&gt;</code> in a message applies one explicitly.</li>
-<li>A skill's files are written to a private folder under the run's <code>.synagent/skills/</code> and never run on their own; the agent's permissions still decide what it may execute.</li>
+<li>The server writes a skill's files to a private folder under the run's <code>.synagent/skills/</code> and never run on their own; the agent's permissions still decide what it may execute.</li>
 <li><code>kb_retire</code> stops offering a skill. <code>skillsEnabled: false</code> in the plugin settings or <code>SYNDATIS_KB_SKILLS_ENABLED=0</code> turns skills off.</li>
 </ul>
 
@@ -96,27 +96,27 @@
 <h3 id="repo-skills">Repository skills</h3>
 <p>A repository can carry its own skills, in the folders Claude Code and Codex use: <code>.claude/skills/&lt;name&gt;/SKILL.md</code>, <code>.agents/skills/&lt;name&gt;/SKILL.md</code> and <code>.codex/skills/&lt;name&gt;/SKILL.md</code>, from the checkout's root down to the working directory. <strong>Nothing from a repository is offered until you approve it.</strong></p>
 <ul>
-<li>Each skill folder is scanned for risky patterns first: a download piped into a shell, recursive deletes, credential files, data sent out, hidden Unicode, instructions to ignore other instructions, and more, each marked high, medium or low, with file and line. It is pattern matching, and a clean scan is not proof of safety.</li>
+<li>The server first scans each skill folder for risky patterns: a download piped into a shell, recursive deletes, credential files, data sent out, hidden Unicode, instructions to ignore other instructions, and more, each marked high, medium or low, with file and line. It is pattern matching, and a clean scan is not proof of safety.</li>
 <li>A chat or coding session you started asks before its turn, listing each skill and its findings, with <strong>Don't load</strong> first, then <strong>Load the N without warnings</strong>, <strong>Load all</strong> and <strong>Not now</strong>. Sessions an agent started never ask, and see only approved skills.</li>
-<li>Decisions are stored in <code>~/.synagent/repo-skills.json</code>, tied to a hash of every file in the skill. A skill whose files change is asked about again.</li>
+<li>Decisions are stored in <code>~/.synagent/repo-skills.json</code>, tied to a hash of every file in the skill. If a skill's files change, you are asked again.</li>
 <li>Claude Code's and Codex's own skill loading follows the same decisions.</li>
 </ul>
 
 <h2 id="guidelines">Guidelines</h2>
 <p>A guideline is a one-sentence standing instruction for delegated work ("run the unit tests before reporting a fix as done"). Each names the kinds of work it applies to, and it can be global, per project or per task. Agents add them with <code>guideline_add</code> and find them with <code>guideline_search</code>; you can add one with <code>POST /api/knowledge/guidelines</code>.</p>
-<p>Every delegation (<code>run_subagent</code>, each <code>run_subagents</code> task, <code>run_coding_agent</code>) is checked against the guidelines in scope. The delegating agent's own model picks the ones that apply, and they are appended to the assignment under "Guidelines for this assignment". The model is asked only when some guideline matches the assignment's words, and it chooses from at most six. A guideline that names a coding agent goes only to that agent. The run's box shows which guidelines were added.</p>
+<p>The server checks every delegation (<code>run_subagent</code>, each <code>run_subagents</code> task, <code>run_coding_agent</code>) against the guidelines in scope. The delegating agent's own model picks the ones that apply, and the server appends them to the assignment under "Guidelines for this assignment". The model is asked only when some guideline matches the assignment's words, and then chooses from at most six. A guideline that names a coding agent goes only to that agent. The run's box shows which guidelines were added.</p>
 
 <h2 id="rules">Rules</h2>
 <p>Rules are your standing instructions: <strong>global</strong> rules for every session, <strong>project</strong> rules for every session filed under one project. They are not knowledge (no scopes beyond these two, no evidence) and not <code>AGENTS.md</code> (that file belongs to the checkout and everyone who clones it).</p>
 <ul>
-<li>They are stored in <code>~/.synagent/rules.json</code>.</li>
+<li>They live in <code>~/.synagent/rules.json</code>.</li>
 <li>Agents add, change or remove them with <code>global_rule_set</code> and <code>project_rule_set</code>, and list them with <code>global_rules_list</code> and <code>project_rules_list</code>. Ask a chat "from now on, always …" and it can file the rule.</li>
 <li>They go into the system prompt of every chat (refreshed each turn), persona, workflow executor, and coding-agent run, ahead of the project's guidance files. A fixed <code>&lt;file-storage&gt;</code> block follows them, telling the agent which folders the disk cleanup keeps (see <a href="upkeep.html#survive">Where files survive</a>).</li>
 <li>Deleting a project deletes its rules. A <code>rules.json</code> that does not parse reads as no rules and refuses every write, so a broken file is never overwritten.</li>
 </ul>
 
 <h2 id="guidance">Project guidance: AGENTS.md and CLAUDE.md</h2>
-<p>Every agent working in a project folder gets that checkout's <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.claude/CLAUDE.md</code> and <code>CLAUDE.local.md</code>, from the checkout's root down to its working directory (the home directory only when the work happens there). They are presented as guidelines that your rules and requests override. A file is read once, even if two names point at it; long files are cut with a list of the headings left out. Claude Code and Codex get only what their CLI does not load by itself.</p>
+<p>Every agent working in a project folder gets that checkout's <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.claude/CLAUDE.md</code> and <code>CLAUDE.local.md</code>, from the checkout's root down to its working directory (the home directory only when the work happens there). They are presented as guidelines that your rules and requests override. A file is read once, even if two names point at it. Long files are cut, with a list of the headings left out. Claude Code and Codex get only what their CLI does not load by itself.</p>
 <p>The <code>project-notes</code> plugin adds a notes file per working directory, <code>.synagent/notes.md</code>, which agents read and write in sections (<code>notes_read</code>, <code>notes_append</code>, <code>notes_set_section</code>).</p>
 
 <h2 id="activity">Activity log and session history</h2>

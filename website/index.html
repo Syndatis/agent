@@ -43,7 +43,7 @@
     <article>
 <div class="hero">
 <h1>Syndatis Agent</h1>
-<p class="lead">A self-hosted system for running LLM agents. One server on your machine keeps your chats, workflows and agent sessions. A web and desktop app, an Android app, a VS Code extension and a terminal client all work against that server.</p>
+<p class="lead">A self-hosted system for running LLM agents. One server on your machine keeps your chats, workflows and agent sessions. A web and desktop app, an Android app, a VS Code extension and a terminal client all use that server.</p>
 <ul class="badges" aria-label="At a glance">
 <li>Self-hosted</li><li>Any model, hosted or local</li><li>Claude Code, Codex, Antigravity and Mistral Agents</li><li>Workflows as JSON state machines</li><li>MIT license</li>
 </ul>
@@ -82,8 +82,8 @@
 <h2 id="status">Project status</h2>
 <ul>
 <li>Developed and tested on Linux. Other platforms may work for the server and the web app, but nobody checks them.</li>
-<li>The web app is served by the server and is the main client. The Tauri desktop shell runs in development mode (<code>pnpm desktop:dev</code>); it does not build installers yet.</li>
-<li>The Android app is built by hand as a debug APK; there is no store release.</li>
+<li>The server serves the web app, which is the main client. The Tauri desktop shell runs in development mode (<code>pnpm desktop:dev</code>); it does not build installers yet.</li>
+<li>You build the Android app by hand as a debug APK; there is no store release.</li>
 <li>The screenshots on this site come from a demo instance with two made-up projects, a small web shop and a folder of notes, running on one hosted model.</li>
 </ul>
 

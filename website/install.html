@@ -74,14 +74,14 @@ pnpm desktop:web:build  # bundles the web app into packages/server/public/</code
 <li><code>node packages/core/scripts/install.js --check</code> lists installed copies that are missing, broken, different from the shipped ones, or extra. It writes nothing.</li>
 <li><code>node packages/core/scripts/install.js --force-overwrite</code> replaces installed copies with the shipped ones.</li>
 </ul>
-<p>A copy that is empty or is JSON that does not parse is repaired by a plain install.</p>
+<p>A plain install repairs a copy that is empty or is JSON that does not parse.</p>
 
 <h2 id="server">Start the server</h2>
 <p>The server needs a session secret of at least 32 characters. The launch token, <code>SIDECAR_AUTH_TOKEN</code>, works as your first API key:</p>
 <pre><code>export SESSION_SECRET="$(openssl rand -hex 32)"
 export SIDECAR_AUTH_TOKEN="$(openssl rand -hex 24)"
 pnpm server             # listens on http://127.0.0.1:4040</code></pre>
-<p>You can also put these variables in <code>packages/server/.env</code>. The server reads that file wherever it is started from. <code>PORT</code> and <code>HOST</code> change the address; the default host is <code>127.0.0.1</code>, so nothing outside your machine can reach the server until you change it. See <a href="reference.html#security">Security notes</a> before you do.</p>
+<p>You can also put these variables in <code>packages/server/.env</code>. The server reads that file wherever you start it from. <code>PORT</code> and <code>HOST</code> change the address; the default host is <code>127.0.0.1</code>, so nothing outside your machine can reach the server until you change it. See <a href="reference.html#security">Security notes</a> before you do.</p>
 <p>On a Linux desktop, the <a href="#tray">tray manager</a> can start and supervise the server for you instead.</p>
 
 <h2 id="first-run">Open the web app</h2>
@@ -111,7 +111,7 @@ packages/server-manager/src-tauri/target/release/syndatis-server-manager</code><
 <li><strong>API keys</strong>: create keys with a description (each is shown in full once, at creation), revoke them, and delete revoked ones. A new key works at once.</li>
 <li><strong>Settings</strong>: host, port, the checkout to run the server from, the <code>node</code> binary, whether to start the server when the app starts, and whether to start the app at login.</li>
 </ul>
-<p>When the manager starts its server it writes <code>~/.synagent/server.runtime.json</code> (mode 0600) with the URL, the process id and that launch's token. The desktop shell and the CLI read it, check <code>/api/health</code> to make sure the server it names is really running, and then join that server. A crashed server can leave a stale file behind, which is why every reader checks first.</p>
+<p>When the manager starts its server it writes <code>~/.synagent/server.runtime.json</code> (mode 0600) with the URL, the process id and that launch's token. The desktop shell and the CLI read it, check <code>/api/health</code> to confirm that the server it names is running, and then join that server. A crashed server can leave a stale file behind, which is why every reader checks first.</p>
 <p>Quitting the manager stops its server. Closing the window only hides it.</p>
 
 <h2 id="api-keys">API keys</h2>

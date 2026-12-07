@@ -42,14 +42,14 @@
   <main id="main">
     <article>
 <h1>Connections</h1>
-<p class="lead">A connection is one model on one endpoint: a provider, an address, a key and a model. Chats, workflows and personas each run on a connection, and you can keep as many as you like.</p>
+<p class="lead">A connection is one model on one endpoint: a provider, an address, a key and a model. Chats, workflows and personas each run on a connection. You can keep as many as you like.</p>
 
 <figure><a href="assets/img/connection-editor.webp"><img src="assets/img/connection-editor.webp" alt="The Connection Editor: a list of three connections (Claude Code, Codex and DeepSeek V4.1 Flash) with buttons to edit, duplicate, deactivate, star as default and pin as the default native connection." width="1440" height="360" loading="lazy" decoding="async"></a><figcaption>The Connection Editor. The star marks the default for new chats; the pin marks the default native connection.</figcaption></figure>
 
 <h2 id="files">Where connections live</h2>
 <p>Each connection is a JSON file, <code>~/.synagent/connections/&lt;id&gt;.json</code>. You manage them from the Connection Editor in the web app, the VS Code extension's Connections view, or <code>syndatis-cli connections</code> (list, add, edit, test, duplicate, show, delete, activate, deactivate, export, import). All three go through the server, so you never need to edit the files by hand, though you can.</p>
-<p><strong>Test Connection</strong> sends one request built the way a chat would build it, and works before you save: an unsaved connection is tested under the id Save would give it.</p>
-<p>When the server sends a connection to a client, the key is replaced with a placeholder (<code>********stored-key:&lt;id&gt;</code>). Saving the form with the placeholder keeps the stored key. Only an explicit export (<code>syndatis-cli connections export</code>) includes the key itself.</p>
+<p><strong>Test Connection</strong> sends one request built as a chat would build it. It works before you save: the server tests an unsaved connection under the id Save would give it.</p>
+<p>When the server sends a connection to a client, it replaces the key with a placeholder (<code>********stored-key:&lt;id&gt;</code>). Saving the form with the placeholder keeps the stored key. Only an explicit export (<code>syndatis-cli connections export</code>) includes the key itself.</p>
 
 <h2 id="providers">Providers</h2>
 <div class="table-wrap"><table>
@@ -59,61 +59,61 @@
 <tr><td>OpenAI Compatible</td><td>Base URL, model; an API key if the server needs one</td><td>Any server that speaks the OpenAI API: LM Studio, Ollama, OpenRouter, Chutes, llama.cpp's <code>llama-server</code>, vLLM, gateways. The form offers LM Studio, Ollama, OpenRouter and Chutes by name and fills in their addresses.</td></tr>
 <tr><td>Anthropic</td><td>API key (base URL optional)</td><td>Images, no audio.</td></tr>
 <tr><td>Gemini</td><td>API key</td><td></td></tr>
-<tr><td>Mistral</td><td>API key</td><td>Uses the official SDK; reads the context window and whether the model reasons from Mistral's models endpoint.</td></tr>
+<tr><td>Mistral</td><td>API key</td><td>Uses the official SDK. Reads the context window, and whether the model reasons, from Mistral's models endpoint.</td></tr>
 <tr><td>Claude Code</td><td>A signed-in Claude Code (subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
 <tr><td>Codex</td><td>A signed-in <code>codex</code> CLI (subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
 <tr><td>Antigravity</td><td>A signed-in <code>agy</code> CLI (Google subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
 <tr><td>Mistral Agents</td><td><code>uv</code>, and a Mistral API key (in the connection or <code>MISTRAL_API_KEY</code>)</td><td>See <a href="#coding">below</a>.</td></tr>
 </tbody>
 </table></div>
-<p>LM Studio, Ollama, OpenRouter and Chutes are OpenAI Compatible connections; there is no separate provider or SDK for them. Their addresses are <code>http://127.0.0.1:1234/v1</code> (LM Studio), <code>http://127.0.0.1:11434/v1</code> (Ollama), <code>https://openrouter.ai/api/v1</code> and <code>https://llm.chutes.ai/v1</code>; OpenRouter and Chutes need a key. A connection file from an older version that names <code>lmstudio</code>, <code>ollama</code>, <code>openrouter</code> or <code>chutes</code> as its provider still works: it is read as OpenAI Compatible at that address and saved that way. The form lists the provider's models when the provider can answer that question, and takes a typed model id otherwise.</p>
+<p>LM Studio, Ollama, OpenRouter and Chutes are OpenAI Compatible connections, with no separate provider or SDK. Their addresses are <code>http://127.0.0.1:1234/v1</code> (LM Studio), <code>http://127.0.0.1:11434/v1</code> (Ollama), <code>https://openrouter.ai/api/v1</code> and <code>https://llm.chutes.ai/v1</code>. OpenRouter and Chutes need a key. A connection file from an older version that names <code>lmstudio</code>, <code>ollama</code>, <code>openrouter</code> or <code>chutes</code> as its provider still works: the server reads it as OpenAI Compatible at that address and saves it that way. The form lists the provider's models when the provider can list them, and otherwise takes a model id you type.</p>
 
-<figure><a href="assets/img/connection-form.webp"><img src="assets/img/connection-form.webp" alt="The connection form for an OpenAI-compatible connection: name, provider, stored API key, base URL, model, API (Chat Completions), effort, timeout, context window, max output tokens, max parallelism, retry policy, and the probed input modalities." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Editing a connection. Fields the provider does not use are hidden.</figcaption></figure>
+<figure><a href="assets/img/connection-form.webp"><img src="assets/img/connection-form.webp" alt="The connection form for an OpenAI-compatible connection: name, provider, stored API key, base URL, model, API (Chat Completions), effort, timeout, context window, max output tokens, max parallelism, retry policy, and the probed input modalities." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Editing a connection. The form hides fields the provider does not use.</figcaption></figure>
 
 <h2 id="local">Local and OpenAI-compatible endpoints</h2>
-<p>For a model you serve yourself, choose <strong>OpenAI Compatible</strong> and give the base URL including <code>/v1</code>, for example <code>http://127.0.0.1:8080/v1</code> for <code>llama-server</code>, or pick LM Studio or Ollama to fill in their usual address. Leave the key empty if the server takes none.</p>
-<p>The server treats an endpoint on your machine or LAN differently from a hosted one in one place: how long it waits for the first token. A local model may spend minutes reading a long prompt, so it gets up to ten minutes; a hosted gateway that sends nothing for two minutes is treated as stalled, and the request is retried.</p>
+<p>For a model you serve yourself, choose <strong>OpenAI Compatible</strong> and give the base URL including <code>/v1</code>, for example <code>http://127.0.0.1:8080/v1</code> for <code>llama-server</code>. Or pick LM Studio or Ollama to fill in their usual address. Leave the key empty if the server takes none.</p>
+<p>The server treats an endpoint on your machine or LAN differently from a hosted one in one way only: how long it waits for the first token. A local model may spend minutes reading a long prompt, so it gets up to ten minutes. A hosted gateway that sends nothing for two minutes counts as stalled, and the server retries the request.</p>
 <p>Fields worth setting for a local model:</p>
 <dl>
 <dt>Context window</dt><dd>The model's window in tokens. The server compacts the conversation before it outgrows it (see <a href="chats.html#compaction">Compaction</a>).</dd>
-<dt>Max parallelism</dt><dd>How many requests the endpoint takes at once. Parallel <code>Foreach</code> loops in workflows, parallel persona assignments (<code>run_subagents</code>) and the personas a coding agent starts (<code>persona_start</code>) never go wider than this; unset means one at a time.</dd>
+<dt>Max parallelism</dt><dd>How many requests the endpoint takes at once. Parallel <code>Foreach</code> loops in workflows, parallel persona assignments (<code>run_subagents</code>) and the personas a coding agent starts (<code>persona_start</code>) never go wider than this. Unset means one at a time.</dd>
 <dt>Max output tokens</dt><dd>A cap on each reply, sent only when you set it.</dd>
-<dt>Timeout and retries</dt><dd>Per-request timeout, and how failed requests are retried (count, first delay, maximum delay, multiplier).</dd>
+<dt>Timeout and retries</dt><dd>Per-request timeout, and how the server retries failed requests (count, first delay, maximum delay, multiplier).</dd>
 </dl>
 
 <h2 id="responses">Chat Completions or the Responses API</h2>
 <p>An OpenAI-family connection (OpenAI, or OpenAI Compatible, which covers LM Studio, Ollama, OpenRouter and Chutes) speaks Chat Completions unless its <strong>API</strong> setting (<code>wireApi</code> in the file) is <strong>Responses</strong>. A new OpenAI connection starts on Responses.</p>
 <ul>
 <li>Requests are stateless (<code>store: false</code>): the server keeps the history, so compaction and resuming work the same way on both.</li>
-<li>A reasoning model's sealed reasoning is sent back for the rest of that turn.</li>
-<li>Tools are sent with <code>strict: false</code>, so tools with optional parameters work.</li>
-<li>If an endpoint refuses a setting the server adds by itself (temperature, top-p, reasoning summaries, <code>include</code>, <code>store</code>), the request is sent again without it, and the server remembers that for the endpoint and model. The model and effort you chose are never dropped.</li>
+<li>The server sends a reasoning model's sealed reasoning back for the rest of that turn.</li>
+<li>Tools go out with <code>strict: false</code>, so tools with optional parameters work.</li>
+<li>If an endpoint refuses a setting the server adds by itself (temperature, top-p, reasoning summaries, <code>include</code>, <code>store</code>), the server sends the request again without it and remembers that for the endpoint and model. It never drops the model and effort you chose.</li>
 </ul>
 <p>llama.cpp's <code>/v1/responses</code> works with this executor.</p>
 
 <h2 id="effort">Reasoning effort</h2>
-<p>A connection can set a default reasoning effort, and a chat can override the model and effort for itself from the launcher or the session bar. The list of efforts depends on the model; a model that does not reason gets none. The server sends effort in each provider's own form: <code>reasoning_effort</code> for OpenAI-compatible APIs, adaptive thinking with an effort for Anthropic, a thinking level for Gemini, and <code>reasoningEffort</code> for Mistral. A provider that has no way to send it refuses an explicit effort rather than ignoring it.</p>
+<p>A connection can set a default reasoning effort. A chat can override the model and effort for itself from the launcher or the session bar. The efforts on offer depend on the model; a model that does not reason gets none. The server sends effort in each provider's own form: <code>reasoning_effort</code> for OpenAI-compatible APIs, adaptive thinking with an effort for Anthropic, a thinking level for Gemini, and <code>reasoningEffort</code> for Mistral. A provider that has no way to send it refuses an explicit effort rather than ignoring it.</p>
 
 <h2 id="coding">The coding agents: Claude Code, Codex, Antigravity and Mistral Agents</h2>
 <p>A connection whose provider is <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Antigravity</strong> or <strong>Mistral Agents</strong> does not call a model API in the usual way. A chat on it drives that agent itself, signed in with your subscription or on your own key, under the server's user account.</p>
 <ul>
 <li><strong>Claude Code</strong> runs through the Claude Agent SDK, which bundles its own copy of the CLI. The models on offer are the ones that copy knows.</li>
-<li><strong>Codex</strong> runs <code>codex app-server</code>, one process per run. The server finds <code>codex</code> on its <code>PATH</code>; set <code>SYNDATIS_CODEX_BIN</code> to an absolute path when the server's <code>PATH</code> differs from your shell's.</li>
-<li><strong>Antigravity</strong> drives the <code>agy</code> CLI over ACP (its own agent protocol) on one process per run, signed in with the Google account the CLI already holds. Its models and thinking level are the ones <code>agy models</code> lists. A read-only run stays in agy's <code>default</code> approval mode, where the server refuses edits and commands without asking; a run that may write uses agy's <code>auto</code> mode.</li>
-<li><strong>Mistral Agents</strong> runs Mistral's Agents SDK (Python) through <code>uv</code>, one process per run. The file and shell tools are ours, so file access stays in the project directory and the native permission settings apply. The API key comes from the connection, from another active Mistral Agents connection, or from <code>MISTRAL_API_KEY</code>; it is passed to the bridge and to nothing else. Set <code>SYNDATIS_UV_BIN</code> if <code>uv</code> is not on <code>PATH</code>, or <code>SYNDATIS_MISTRAL_AGENTS_CMD</code> to run the bridge from a virtualenv you manage.</li>
+<li><strong>Codex</strong> runs <code>codex app-server</code>, one process per run. The server finds <code>codex</code> on its <code>PATH</code>. Set <code>SYNDATIS_CODEX_BIN</code> to an absolute path when the server's <code>PATH</code> differs from your shell's.</li>
+<li><strong>Antigravity</strong> drives the <code>agy</code> CLI over ACP (its own agent protocol), one process per run, signed in with the Google account the CLI already holds. Its models and thinking level are the ones <code>agy models</code> lists. A read-only run stays in agy's <code>default</code> approval mode, where the server refuses edits and commands without asking. A run that may write uses agy's <code>auto</code> mode.</li>
+<li><strong>Mistral Agents</strong> runs Mistral's Agents SDK (Python) through <code>uv</code>, one process per run. The file and shell tools are ours, so file access stays in the project directory and the native permission settings apply. The API key comes from the connection, from another active Mistral Agents connection, or from <code>MISTRAL_API_KEY</code>. The server passes it to the bridge and to nothing else. Set <code>SYNDATIS_UV_BIN</code> if <code>uv</code> is not on <code>PATH</code>, or <code>SYNDATIS_MISTRAL_AGENTS_CMD</code> to run the bridge from a virtualenv you manage.</li>
 </ul>
-<p>The form for these connections offers a model (the agent's default, one from its own catalogue, or a custom id), an effort, an optional working directory, and the access level: <strong>May change files in the working directory</strong> or <strong>Read only</strong>. The connection list shows whether the agent is installed and signed in; the CLI command <code>syndatis-cli connections status</code> shows the same, and <code>connections login</code> starts a sign-in. Test Connection works on a connection you have not saved yet. For Claude Code, Codex and Antigravity, <strong>Usage</strong> in the connection list shows the plan's usage windows and credits; Antigravity's come from <code>agy</code>'s own <code>/usage</code> and <code>/credits</code> commands.</p>
+<p>The form for these connections offers a model (the agent's default, one from its own catalogue, or a custom id), an effort, an optional working directory, and the access level: <strong>May change files in the working directory</strong> or <strong>Read only</strong>. The connection list shows whether the agent is installed and signed in. The CLI command <code>syndatis-cli connections status</code> shows the same, and <code>connections login</code> starts a sign-in. Test Connection works on a connection you have not saved yet. For Claude Code, Codex and Antigravity, <strong>Usage</strong> in the connection list shows the plan's usage windows and credits. Antigravity's come from <code>agy</code>'s own <code>/usage</code> and <code>/credits</code> commands.</p>
 <figure><a href="assets/img/connection-form-coding.webp"><img src="assets/img/connection-form-coding.webp" alt="The connection form for a Claude Code connection: model (CLI default or a model from the catalogue), effort, optional working directory, and access level." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A Claude Code connection: model, effort, working directory and access.</figcaption></figure>
-<p>Claude Code and Codex keep their own permission systems. Read-only Claude Code gets only <code>Read</code>, <code>Glob</code> and <code>Grep</code>, so it cannot run commands at all; read-only Codex runs commands in a read-only sandbox. Antigravity runs in its own approval mode, and Mistral Agents' file and shell tools are native tools, so the <a href="permissions.html">permission packs and decision review</a> apply to them. <a href="agents.html#coding-agents">Coding agents</a> covers what these sessions can do.</p>
+<p>Claude Code and Codex keep their own permission systems. Read-only Claude Code gets only <code>Read</code>, <code>Glob</code> and <code>Grep</code>, so it cannot run commands. Read-only Codex runs commands in a read-only sandbox. Antigravity runs in its own approval mode. Mistral Agents' file and shell tools are native tools, so the <a href="permissions.html">permission packs and decision review</a> apply to them. <a href="agents.html#coding-agents">Coding agents</a> covers what these sessions can do.</p>
 
 <h2 id="defaults">The two defaults</h2>
 <dl>
 <dt>The default connection (the star)</dt>
 <dd>Where new chats start. It can be a connection of any coding agent.</dd>
 <dt>The default native connection (the pin)</dt>
-<dd>What workflows, personas and small one-shot requests (chat titles, progress updates, dashboard status reports) run on. It must be a text connection. When none is pinned, the server falls back to a starred text connection, then the <code>DEFAULT_CONNECTION_ID</code> environment variable, then the first active text connection on disk, and the Connection Editor says which one it uses and why.</dd>
+<dd>What workflows, personas and small one-shot requests (chat titles, progress updates, dashboard status reports) run on. It must be a text connection. When you pin none, the server falls back to a starred text connection, then the <code>DEFAULT_CONNECTION_ID</code> environment variable, then the first active text connection on disk. The Connection Editor says which one it uses and why.</dd>
 </dl>
-<p>Both are stored in <code>~/.synagent/.env</code> as <code>DEFAULT_CONNECTION_ID</code> and <code>DEFAULT_NATIVE_CONNECTION_ID</code>. The CLI sets them with <code>connections default</code> and <code>connections default-native</code>.</p>
+<p>Both live in <code>~/.synagent/.env</code> as <code>DEFAULT_CONNECTION_ID</code> and <code>DEFAULT_NATIVE_CONNECTION_ID</code>. The CLI sets them with <code>connections default</code> and <code>connections default-native</code>.</p>
 
 <h2 id="deactivate">Deactivating a connection</h2>
 <p>When an account runs out of credit, deactivate its connection instead of deleting it. Its settings and its chats stay.</p>
@@ -124,12 +124,12 @@
 </ul>
 
 <h2 id="modalities">Image and audio input</h2>
-<p>Whether a model accepts images and audio is found out by testing, not by guessing from its name. When you save a connection, or press <strong>Test Connection</strong>, the server sends a 1×1 PNG and, where the provider's format allows it, a one-sample WAV, and reads the answer:</p>
+<p>The server finds out whether a model accepts images and audio by testing it, not by guessing from its name. When you save a connection or press <strong>Test Connection</strong>, it sends a 1×1 PNG and, where the provider's format allows it, a one-sample WAV, and reads the answer:</p>
 <ul>
 <li>a 4xx error that names the content means the model does not take it;</li>
 <li>a 5xx error or a timeout means unknown, never no.</li>
 </ul>
-<p>The result is saved on the connection as <code>modalities</code>. When a chat sends an image or a clip to a model that cannot take it, the server removes it and adds a note saying so, so the model knows it is missing something and the provider does not refuse the request. A few answers come from a fixed catalogue instead: Mistral connections take text only, and Anthropic's API has no audio input. Set <code>SYNDATIS_SKIP_CAPABILITY_PROBE=1</code>, or <code>metadata.skipCapabilityProbe</code> on a connection, to skip the probe.</p>
+<p>The server saves the result on the connection as <code>modalities</code>. When a chat sends an image or a clip to a model that cannot take it, the server removes it and adds a note saying so. The model then knows it is missing something, and the provider does not refuse the request. A few answers come from a fixed catalogue instead: Mistral connections take text only, and Anthropic's API has no audio input. Set <code>SYNDATIS_SKIP_CAPABILITY_PROBE=1</code>, or <code>metadata.skipCapabilityProbe</code> on a connection, to skip the probe.</p>
 
 <h2 id="quirks">Provider quirks</h2>
 <p>Some endpoints need an extra header. A static header needs no code: put it in the connection's <code>metadata.headers</code>. Anything more goes into a small adapter object in <code>packages/core/src/services/ConnectionAdapters.ts</code> rather than a new executor. One ships: OpenCode gateways get an <code>x-opencode-session</code> header.</p>

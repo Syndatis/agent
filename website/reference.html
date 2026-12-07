@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Reference · Syndatis Agent</title>
-<meta name="description" content="Syndatis Agent reference: the ~/.synagent directory, the environment variables that matter, the HTTP API at a glance, security notes and troubleshooting.">
+<meta name="description" content="Syndatis Agent reference: the ~/.synagent directory, the main environment variables, the HTTP API, security notes and troubleshooting.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -35,17 +35,17 @@
         <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
         <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
         <li><a href="reference.html" aria-current="page"><span class="num">13</span>Reference</a>
-          <ul class="sub"><li><a href="#synagent">The ~/.synagent directory</a></li><li><a href="#env">Environment variables</a></li><li><a href="#api">The HTTP API at a glance</a></li><li><a href="#security">Security notes</a></li><li><a href="#troubleshooting">Troubleshooting</a></li></ul></li>
+          <ul class="sub"><li><a href="#synagent">The ~/.synagent directory</a></li><li><a href="#env">Environment variables</a></li><li><a href="#api">The HTTP API</a></li><li><a href="#security">Security notes</a></li><li><a href="#troubleshooting">Troubleshooting</a></li></ul></li>
       </ul>
     </details>
   </nav>
   <main id="main">
     <article>
 <h1>Reference</h1>
-<p class="lead">Where things are stored, the settings you can change from the environment, how the server protects itself, and what to do when something does not work.</p>
+<p class="lead">Where the server keeps its data, the settings you can set through the environment, how the server protects itself, and what to do when something fails.</p>
 
 <h2 id="synagent">The <code>~/.synagent</code> directory</h2>
-<p>Everything per user lives here. Back up this directory and you have backed up the system.</p>
+<p>All per-user data lives here. Backing up this directory backs up the system.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Path</th><th>What it holds</th></tr></thead>
 <tbody>
@@ -65,14 +65,14 @@
 <tr><td><code>artifacts/</code></td><td>Artifacts, by scope.</td></tr>
 <tr><td><code>logs/</code></td><td>Run transcripts written on request, the CLI-started server's log.</td></tr>
 <tr><td><code>dashboard/</code></td><td>The dashboard chat's working directory.</td></tr>
-<tr><td><code>server.runtime.json</code></td><td>Written by the tray manager: where its server runs and that launch's token (mode 0600).</td></tr>
+<tr><td><code>server.runtime.json</code></td><td>The tray manager writes it: where its server runs and that launch's token (mode 0600).</td></tr>
 <tr><td><code>server-manager.json</code></td><td>The tray manager's settings.</td></tr>
 <tr><td><code>cli-server.json</code></td><td>The token of a server the CLI started (mode 0600).</td></tr>
 <tr><td><code>repo-skills.json</code></td><td>Your decisions about repository skills.</td></tr>
 <tr><td><code>disk.json</code>, <code>disk-cleanup.log</code></td><td>Disk watch settings; every removal a cleanup made.</td></tr>
 </tbody>
 </table></div>
-<p>Inside a working directory, the server keeps its working data under <code>.synagent/</code>: <code>history/</code> (compacted conversation history), <code>deliverables/</code>, <code>reports/</code> (long coding-agent reports), <code>notes.md</code>, <code>artifacts/&lt;task&gt;/</code> (results and evidence agents keep), <code>skills/</code> (materialised skill files), <code>scratch/</code> and <code>logs/</code>. The <a href="upkeep.html#cleanup">disk cleanup</a> may remove <code>scratch/</code> and <code>logs/</code> and never touches the rest; a <code>.synagent-keep</code> file protects the folder it is in (see <a href="upkeep.html#survive">Where files survive</a>). Add <code>.synagent/</code> to the project's <code>.gitignore</code>.</p>
+<p>In a working directory, the server keeps its data under <code>.synagent/</code>: <code>history/</code> (compacted conversation history), <code>deliverables/</code>, <code>reports/</code> (long coding-agent reports), <code>notes.md</code>, <code>artifacts/&lt;task&gt;/</code> (results and evidence agents keep), <code>skills/</code> (unpacked skill files), <code>scratch/</code> and <code>logs/</code>. The <a href="upkeep.html#cleanup">disk cleanup</a> may remove <code>scratch/</code> and <code>logs/</code> and never touches the rest. A <code>.synagent-keep</code> file protects the folder it is in (see <a href="upkeep.html#survive">Where files survive</a>). Add <code>.synagent/</code> to the project's <code>.gitignore</code>.</p>
 
 <h2 id="env">Environment variables</h2>
 <p>The server reads its environment and <code>packages/server/.env</code>.</p>
@@ -80,15 +80,15 @@
 <div class="table-wrap"><table>
 <thead><tr><th>Variable</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>SESSION_SECRET</code></td><td>Required, at least 32 characters. Signs session cookies and deliverable and artifact links; changing it invalidates existing links.</td></tr>
+<tr><td><code>SESSION_SECRET</code></td><td>Required, at least 32 characters. Signs session cookies and deliverable and artifact links. Changing it breaks existing links.</td></tr>
 <tr><td><code>SIDECAR_AUTH_TOKEN</code></td><td>A launch token accepted as an API key.</td></tr>
 <tr><td><code>PORT</code>, <code>HOST</code></td><td>Where to listen. Defaults: <code>4040</code>, <code>127.0.0.1</code>.</td></tr>
 <tr><td><code>SYNDATIS_TLS_CERT_FILE</code>, <code>SYNDATIS_TLS_KEY_FILE</code></td><td>Serve HTTPS directly. Both are required.</td></tr>
-<tr><td><code>TRUST_PROXY</code></td><td>Which fronting proxies to trust: a hop count, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code> or an IP/CIDR list. Production trusts one hop by default; <code>true</code> is refused.</td></tr>
+<tr><td><code>TRUST_PROXY</code></td><td>Which reverse proxies to trust: a hop count, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code> or an IP/CIDR list. Production trusts one hop by default; the server refuses <code>true</code>.</td></tr>
 <tr><td><code>CORS_ALLOWED_ORIGINS</code></td><td>Extra trusted origins, comma-separated.</td></tr>
 <tr><td><code>SYNDATIS_PUBLIC_URL</code></td><td>The address deliverable and artifact links are built on.</td></tr>
 <tr><td><code>SYNDATIS_KB_MCP_URL</code></td><td>The knowledge bridge's address as the coding agents reach it. Must be HTTPS unless it is on loopback.</td></tr>
-<tr><td><code>WEB_BUNDLE_DIR</code></td><td>Serve the web app from another folder than <code>packages/server/public</code>.</td></tr>
+<tr><td><code>WEB_BUNDLE_DIR</code></td><td>Serve the web app from a folder other than <code>packages/server/public</code>.</td></tr>
 </tbody>
 </table></div>
 <h3 id="env-features">Features and stores</h3>
@@ -111,7 +111,7 @@
 <tr><td><code>SYNDATIS_MCP_TIMEOUT_MS</code></td><td>Per-call timeout for MCP tools (default five minutes).</td></tr>
 <tr><td><code>SYNDATIS_AUTO_RESUME=0</code></td><td>Do not resume running tasks after a restart.</td></tr>
 <tr><td><code>SYNDATIS_HOT_RELOAD=1</code></td><td>Restart when core's build output changes.</td></tr>
-<tr><td><code>SYNDATIS_RESTART_SUPERVISED=1</code></td><td>Set by the tray manager: a restart exits with code 75, and the manager starts the server again.</td></tr>
+<tr><td><code>SYNDATIS_RESTART_SUPERVISED=1</code></td><td>The tray manager sets it: a restart exits with code 75, and the manager starts the server again.</td></tr>
 <tr><td><code>SYNDATIS_RESTART_METHOD=reexec</code></td><td>Always restart by starting a replacement process, never through systemd.</td></tr>
 <tr><td><code>OPENAI_API_KEY</code>, <code>SYSTEM_ONE_API_KEY</code></td><td>Keys for the permission decision model, when none is saved in the settings.</td></tr>
 </tbody>
@@ -129,8 +129,8 @@
 </tbody>
 </table></div>
 
-<h2 id="api">The HTTP API at a glance</h2>
-<p>Every client uses the same API; anything the apps do, a script can do. All routes need a key except where noted.</p>
+<h2 id="api">The HTTP API</h2>
+<p>Every client uses the same API, so a script can do anything the apps do. All routes need a key except where noted.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Route</th><th>What it serves</th></tr></thead>
 <tbody>
@@ -149,15 +149,15 @@
 
 <h2 id="security">Security notes</h2>
 <ul>
-<li><strong>Local by default.</strong> The server binds to <code>127.0.0.1</code>. Set <code>HOST</code> to expose it (for the phone, say), and put it behind HTTPS, directly or through a proxy, when the network is not yours alone. Everything the agents do runs as the server's user account, whichever client asked.</li>
+<li><strong>Local by default.</strong> The server binds to <code>127.0.0.1</code>. Set <code>HOST</code> to expose it (for the phone, say). On a network you share, put it behind HTTPS, directly or through a proxy. Agents run everything as the server's user account, whichever client asked.</li>
 <li><strong>Every API route needs a key</strong>: the launch token or a key from <code>api_keys.sqlite</code>, as <code>x-api-key</code> or exchanged for a session cookie. Browsers' event streams use short-lived, path-scoped stream tickets instead.</li>
 <li><strong>Cross-site requests are refused.</strong> A state-changing request authenticated only by the cookie gets 403 when it comes from another site or another port of the same host, unless its origin is trusted (the Tauri shells, <code>CORS_ALLOWED_ORIGINS</code>). Such clients send the key in the header instead.</li>
-<li><strong>Saved keys stay on the server.</strong> Connection reads return <code>********stored-key:&lt;id&gt;</code> in place of the key; only an explicit export includes it. MCP server reads return <code>********stored-value:</code> placeholders for <code>env</code> and <code>headers</code> values. Permission settings never return the decision key.</li>
-<li><strong>Agent-written pages are sandboxed.</strong> Deliverables and artifacts are served with <code>Content-Security-Policy: sandbox</code>, so their scripts cannot reach the API. Their links carry a signed token: <strong>anyone holding a link can open it.</strong></li>
-<li><strong>Tool permissions are a guard, not a sandbox.</strong> They match tool calls, not what a command does. Claude Code and Codex keep their own permission systems: read-only Claude Code cannot run commands; Codex runs in its sandbox and asks before escalating. Antigravity runs in its own approval mode. A Mistral Agents chat's file and shell tools are native tools and pass these settings.</li>
-<li><strong>The knowledge bridge</strong> takes a random bearer token per run, limited to that run's project and task, revoked when the run ends. It is not an API key, and it is never saved.</li>
+<li><strong>Saved keys stay on the server.</strong> Connection reads return <code>********stored-key:&lt;id&gt;</code> in place of the key. Only an explicit export includes it. MCP server reads return <code>********stored-value:</code> placeholders for <code>env</code> and <code>headers</code> values. Permission settings never return the decision key.</li>
+<li><strong>Agent-written pages are sandboxed.</strong> The server serves deliverables and artifacts with <code>Content-Security-Policy: sandbox</code>, so their scripts cannot reach the API. Their links carry a signed token: <strong>anyone holding a link can open it.</strong></li>
+<li><strong>Tool permissions are a guard, not a sandbox.</strong> They match tool calls, not what a command does. Claude Code and Codex keep their own permission systems: read-only Claude Code cannot run commands; Codex runs in its sandbox and asks before escalating. Antigravity runs in its own approval mode. A Mistral Agents chat's file and shell tools are native tools, so these settings apply to them.</li>
+<li><strong>The knowledge bridge</strong> takes a random bearer token per run, limited to that run's project and task, revoked when the run ends. It is not an API key, and the server never saves it.</li>
 <li><strong>Repository skills</strong> are scanned and need your approval before any agent sees them.</li>
-<li><strong>Spawned processes</strong> (MCP servers, coding CLIs) die with the server, even when it is killed outright, on Linux.</li>
+<li><strong>Spawned processes</strong> (MCP servers, coding CLIs) die with the server on Linux, even when it is killed outright.</li>
 </ul>
 <p>Report vulnerabilities as described in the repository's <code>SECURITY.md</code>.</p>
 
@@ -166,13 +166,13 @@
 <dt>The server exits with "SESSION_SECRET is required"</dt>
 <dd>Export one of at least 32 characters, or put it in <code>packages/server/.env</code>: <code>openssl rand -hex 32</code>.</dd>
 <dt>The web app keeps showing "Connect to a Syndatis server"</dt>
-<dd>The key was refused. Use the server's <code>SIDECAR_AUTH_TOKEN</code> or an active key from the tray manager. A new key works at once; a revoked one stops working within a minute.</dd>
+<dd>The server refused the key. Use the server's <code>SIDECAR_AUTH_TOKEN</code> or an active key from the tray manager. A new key works at once. A revoked one stops working within a minute.</dd>
 <dt>The web app on port 4040 does not show a change you just built</dt>
 <dd>The server serves <code>packages/server/public/</code>, which only <code>pnpm desktop:web:build</code> updates. For development use <code>pnpm dev:web</code> (port 3333).</dd>
 <dt>The tray manager's window says it cannot connect to 127.0.0.1</dt>
 <dd>It was built with <code>cargo build</code>. Rebuild with <code>pnpm manager:build</code>.</dd>
 <dt>The tray says the server is missing</dt>
-<dd>Run <code>pnpm build</code> at the repository root; the manager runs <code>packages/server/dist/src/server/main.js</code>.</dd>
+<dd>Run <code>pnpm build</code> at the repository root. The manager runs <code>packages/server/dist/src/server/main.js</code>.</dd>
 <dt>Agents say the knowledge base is unavailable</dt>
 <dd>Install Grizabella 0.8.1 or later so <code>grizabella-mcp</code> is on the server's <code>PATH</code> (or set <code>SYNDATIS_KB_COMMAND</code>). The <code>/api/knowledge</code> routes answer 503 with the reason. To run without it, set <code>SYNDATIS_KB_DISABLED=1</code>.</dd>
 <dt>Every turn of a chat fails with a credit or quota error</dt>
@@ -180,9 +180,9 @@
 <dt>A Codex session fails to start</dt>
 <dd>Check that <code>codex</code> is installed and signed in for the server's user, and set <code>SYNDATIS_CODEX_BIN</code> if the server's <code>PATH</code> lacks it. "Could not start Codex (ENOENT)" can also mean the session's working directory no longer exists.</dd>
 <dt>An Antigravity session fails to start</dt>
-<dd>Check that <code>agy</code> is installed and signed in for the server's user (<code>agy acp --login</code>), and set <code>SYNDATIS_AGY_BIN</code> if the server's <code>PATH</code> lacks it. Antigravity takes one delegated assignment at a time: a delegate start is refused while another Antigravity delegate or chat runs. Your own Antigravity chats are never refused.</dd>
+<dd>Check that <code>agy</code> is installed and signed in for the server's user (<code>agy acp --login</code>), and set <code>SYNDATIS_AGY_BIN</code> if the server's <code>PATH</code> lacks it. Antigravity takes one delegated assignment at a time: no delegate can start while another Antigravity delegate or chat runs. It never refuses your own Antigravity chats.</dd>
 <dt>A Mistral Agents session says the key is missing, or <code>uv</code> was not found</dt>
-<dd>The key comes from the connection, another active Mistral Agents connection, or <code>MISTRAL_API_KEY</code>. Install <code>uv</code> or point <code>SYNDATIS_UV_BIN</code> at it; the first run resolves the SDK's dependency tree from the index, so it takes a minute and needs network access. To use a virtualenv you manage, set <code>SYNDATIS_MISTRAL_AGENTS_CMD</code>.</dd>
+<dd>The key comes from the connection, another active Mistral Agents connection, or <code>MISTRAL_API_KEY</code>. Install <code>uv</code> or point <code>SYNDATIS_UV_BIN</code> at it. The first run fetches the SDK's dependencies from the package index, so it takes a minute and needs network access. To use a virtualenv you manage, set <code>SYNDATIS_MISTRAL_AGENTS_CMD</code>.</dd>
 <dt>A coding agent cannot be read from <code>coding_agent_wait</code> after a restart</dt>
 <dd>Nothing to do: <code>wait</code> reads the stored session when the in-memory record is gone.</dd>
 <dt>Claude Code does not offer a model the installed CLI has</dt>
