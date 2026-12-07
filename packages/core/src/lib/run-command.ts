@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 
 import { reapChild, reapProcessGroup } from './child-reaper.js';
 
 export interface RunCommandOptions {
-    /** The executable, or with `shell`, a script for `/bin/sh -c`. */
+    /** The executable, or with `shell`, a script for `sh -c` (`/bin/sh`; Git for Windows' sh.exe on Windows). */
     command: string;
     /** Arguments, passed as they are (with `shell`, as the script's `$1`, `$2`, ...). */
     args?: string[];
@@ -81,6 +83,38 @@ export function outputWindow(maxChars: number = DEFAULT_MAX_OUTPUT_CHARS): { pus
  * parsed by a shell: with `shell`, `args` reach the script as positional
  * parameters.
  */
+/**
+ * The POSIX shell a `shell` command runs in. Windows has no /bin/sh, so there
+ * it is `SYNDATIS_SH` when set, else Git for Windows' sh.exe.
+ */
+export function posixShell(
+    platform: NodeJS.Platform = process.platform,
+    env: NodeJS.ProcessEnv = process.env,
+    exists: (file: string) => boolean = existsSync,
+): string {
+    if (platform !== 'win32') return '/bin/sh';
+    if (env.SYNDATIS_SH) return env.SYNDATIS_SH;
+    const win = path.win32;
+    // Git for Windows puts its cmd\ (or bin\) folder on PATH; sh.exe is in bin\ beside it.
+    const onPath = (env.PATH ?? env.Path ?? '').split(';')
+        .map((dir) => dir.replace(/[\\/]+$/, ''))
+        .filter((dir) => /[\\/](cmd|bin)$/i.test(dir))
+        .map((dir) => win.dirname(dir));
+    const roots = [
+        env.ProgramFiles && win.join(env.ProgramFiles, 'Git'),
+        env.LOCALAPPDATA && win.join(env.LOCALAPPDATA, 'Programs', 'Git'),
+        ...onPath,
+    ].filter((root): root is string => !!root);
+    for (const root of roots) {
+        for (const sh of [win.join(root, 'bin', 'sh.exe'), win.join(root, 'usr', 'bin', 'sh.exe')]) {
+            if (exists(sh)) return sh;
+        }
+    }
+    throw new Error('A shell command on Windows needs a POSIX sh: install Git for Windows (https://git-scm.com/download/win), or set SYNDATIS_SH to an sh.exe.');
+}
+
+let windowsShell: string | undefined;
+
 export function runCommand(options: RunCommandOptions): Promise<RunCommandResult> {
     const started = Date.now();
     const stdout = outputWindow(options.maxOutputChars);
@@ -96,8 +130,16 @@ export function runCommand(options: RunCommandOptions): Promise<RunCommandResult
         return Promise.resolve(finish({ exitCode: null, signal: null, stoppedBy: 'interrupt' }));
     }
 
+    let shell = '/bin/sh';
+    if (options.shell && process.platform === 'win32') {
+        try {
+            shell = windowsShell ??= posixShell();
+        } catch (error) {
+            return Promise.resolve(finish({ exitCode: null, signal: null, stoppedBy: null, spawnError: (error as Error).message }));
+        }
+    }
     const [file, argv] = options.shell
-        ? ['/bin/sh', ['-c', options.command, 'sh', ...(options.args ?? [])]]
+        ? [shell, ['-c', options.command, 'sh', ...(options.args ?? [])]]
         : [options.command, options.args ?? []];
 
     return new Promise<RunCommandResult>((resolve) => {
