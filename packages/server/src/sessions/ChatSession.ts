@@ -32,6 +32,7 @@ import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-q
 import { appendRules } from '@syndatis-agent/core/services/rules';
 import { appendStorageGuidance } from '@syndatis-agent/core/services/storage-guidance';
 import { appendTodoProtocol, getTodoHost, runWithTodoRun, todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
+import type { HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -48,7 +49,7 @@ import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARAL
 import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal } from './event-journal.js';
 import type { McpConnection } from './mcp-attach.js';
-import { PendingInput } from './pending-input.js';
+import { type InputAnswer, PendingInput } from './pending-input.js';
 import { RepoSkillReviewer } from './repo-skill-review.js';
 import { Session, SessionConflictError, type ShutdownOptions } from './Session.js';
 import type { ChatGoal, MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
@@ -1199,13 +1200,21 @@ export class ChatSession extends Session {
     finally { unsubscribe(); this.permissionInput = undefined; }
   }
 
-  provideInput(option: string, _params?: Record<string, unknown>): boolean {
+  /**
+   * Put a question to the user mid-turn and wait for the answer (a workflow
+   * the chat runs as a tool stopping at a HumanInTheLoop state).
+   */
+  askUser(prompt: string, options: HumanInputOption[], signal: AbortSignal, answer: InputAnswer): Promise<string | null> {
+    return this.question.ask(prompt, options, signal, answer);
+  }
+
+  provideInput(option: string, params?: Record<string, unknown>): boolean {
     const permission = /^permission:(allow|deny):(.+)$/.exec(option);
     if (permission) {
       const row = nativePermissions.snapshot().pending.find(item => item.id === permission[2] && item.sessionId === this.id);
       return !!row && nativePermissions.decide(row.id, permission[1] === 'allow');
     }
-    return this.question.provide(option);
+    return this.question.provide(option, params);
   }
   /** Whether the current executor prompt carries an injected AGENTS.md block. */
   private agentsMdInjected = false;

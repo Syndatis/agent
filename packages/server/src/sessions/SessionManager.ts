@@ -327,6 +327,7 @@ export class SessionManager {
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
+    workflowRunner.setAsker((prompt, options, signal, answer) => session.askUser(prompt, options, signal, answer));
     this.sessions.set(id, session);
     if (agentFallback) session.pushEvent({ type: 'notice', data: { level: 'info', message: agentFallback } });
     return id;
@@ -778,6 +779,7 @@ export class SessionManager {
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
+    workflowRunner.setAsker((prompt, options, signal, answer) => session.askUser(prompt, options, signal, answer));
     this.sessions.set(id, session);
     if (synthesized.length > 0) await session.storeEvents(synthesized);
     settleInterruptedTurn(session, storedTail.length > 0 ? storedTail : synthesized, runEvents);

@@ -108,3 +108,75 @@ describe('ChatWorkflowRunner report extraction', () => {
     expect(r.report).toBe('The analysis is complete.');
   });
 });
+
+/**
+ * A non-iterative run started from a chat that stops at a HumanInTheLoop
+ * state used to show nothing in the chat: model_optimizer's correctness
+ * question waited three hours until the user found the run's own view.
+ */
+describe('ChatWorkflowRunner questions', () => {
+  function askingManager() {
+    let awaiting = true;
+    let status = 'running';
+    const manager = fakeManager({
+      getExecutionStatus: vi.fn(() => ({ status, result: { report: 'done' } })),
+      isAwaitingInput: vi.fn(() => awaiting),
+      getPendingHumanInputEvent: vi.fn(() => awaiting ? {
+        type: 'human_input_required',
+        data: {
+          prompt: 'Bit-exact or a budget?',
+          options: [
+            { name: 'bit_exact', label: 'Bit-exact only', transition: 'stage_loop' },
+            { name: 'budget', label: 'Budget', requiredParams: [{ name: 'kldMax', type: 'number' }] },
+          ],
+        },
+      } : null),
+      provideHumanInput: vi.fn((_id: string, option: string) => {
+        if (!awaiting || option === 'nope') return false;
+        awaiting = false;
+        setTimeout(() => { status = 'completed'; }, 10);
+        return true;
+      }),
+    });
+    return { manager, answerElsewhere: () => { awaiting = false; status = 'completed'; } };
+  }
+
+  test('puts the question to the chat and hands the answer and its fields to the run', async () => {
+    const { manager } = askingManager();
+    const runner = new ChatWorkflowRunner(manager);
+    runner.setEmitter(() => {});
+    const asked: any[] = [];
+    runner.setAsker(async (prompt, options, _signal, answer) => {
+      asked.push({ prompt, options });
+      expect(answer('nope')).toBeUndefined();
+      return answer('budget', { kldMax: 0.002 }) ?? null;
+    });
+
+    const out = await runner.run({ workflowId: 'model_optimizer', inputs: {}, iterative: false });
+
+    expect(out).toEqual({ ok: true, report: 'done' });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].prompt).toMatch(/model_optimizer workflow asks:[\s\S]*Bit-exact or a budget\?/);
+    expect(asked[0].options).toEqual([
+      { name: 'bit_exact', label: 'Bit-exact only' },
+      { name: 'budget', label: 'Budget', requiredParams: [{ name: 'kldMax', type: 'number' }] },
+    ]);
+    expect(manager.provideHumanInput).toHaveBeenCalledWith('exec-1', 'budget', { kldMax: 0.002 });
+  });
+
+  test('withdraws the question when it is answered from the run\'s own view', async () => {
+    const { manager, answerElsewhere } = askingManager();
+    const runner = new ChatWorkflowRunner(manager);
+    runner.setEmitter(() => {});
+    let withdrawn = false;
+    runner.setAsker((_prompt, _options, signal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => { withdrawn = true; resolve(null); }, { once: true });
+      setTimeout(answerElsewhere, 20);
+    }));
+
+    const out = await runner.run({ workflowId: 'model_optimizer', inputs: {}, iterative: false });
+
+    expect(withdrawn).toBe(true);
+    expect(out.ok).toBe(true);
+  });
+});
