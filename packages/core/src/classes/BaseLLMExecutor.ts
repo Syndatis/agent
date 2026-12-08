@@ -17,6 +17,7 @@ import {
 import type { TokenUsage, ContextLimitCheck, ContextCondensationResult } from "../lib/token-counting/types.js";
 import { getToolAbortSignal, runWithToolAbortSignal } from '../lib/tool-abort.js';
 import { mapToolCalls } from '../lib/tool-batch.js';
+import { runAsToolCaller } from '../lib/tool-caller.js';
 import { authorizeToolCall } from '../lib/tool-permissions.js';
 import { toolParametersSchema } from '../lib/tool-schema.js';
 import { recoveryPrompt, resumePoint } from '../lib/turn-recovery.js';
@@ -301,6 +302,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     protected abortController: AbortController | null = null;
     /** One per tool call in flight; {@link interrupt} aborts them (see lib/tool-abort). */
     private readonly toolCallAborts = new Set<AbortController>();
+    /** This agent's id in the chain of callers its tool calls publish (`lib/tool-caller.ts`). */
+    private readonly toolCallerId = `agent_${randomBytes(6).toString('hex')}`;
 
     // Token tracking: on by default, so the executor counts tokens after
     // every response and emits TokenUsageUpdated for the UI's context-usage
@@ -1509,7 +1512,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         const signal = enclosing ? AbortSignal.any([enclosing, controller.signal]) : controller.signal;
         this.toolCallAborts.add(controller);
         try {
-            return await runWithToolAbortSignal(signal, fn);
+            return await runWithToolAbortSignal(signal, () => runAsToolCaller(this.toolCallerId, fn));
         } finally {
             this.toolCallAborts.delete(controller);
         }

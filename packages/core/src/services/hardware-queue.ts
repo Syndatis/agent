@@ -51,6 +51,12 @@ export interface HardwareQueueAcquireOptions {
   signal?: AbortSignal;
   /** Bind before exposing the grant; release waits for this workload to stop. */
   releaseGuard?: HardwareReleaseGuardFactory;
+  /**
+   * The agents making the request, outermost first and the asking one last
+   * (`lib/tool-caller.ts`). The asking agent never waits behind a grant it or
+   * an agent above it holds: it gets that grant back, or a grant nested in it.
+   */
+  holders?: readonly string[];
 }
 
 export interface RoundRobinHardwareQueueOptions {
@@ -70,6 +76,14 @@ export interface HardwareGrant {
   acquiredAt: string;
   workload?: string;
   releasePending?: boolean;
+  /** The agent that holds it, when the request named one. */
+  holder?: string;
+  /** That agent and the agents it ran under, outermost first. */
+  holderChain?: string[];
+  /** Set on a grant made inside another one's slot: an agent above the asking one held the resource. */
+  nestedIn?: string;
+  /** On an answer only: the asking agent already held this grant, or took over one its own subagent left. */
+  reused?: boolean;
 }
 
 export interface HardwareQueueWaiter {
@@ -168,6 +182,7 @@ interface Waiter {
   slots: number;
   label?: string;
   releaseGuard?: HardwareReleaseGuardFactory;
+  holders?: readonly string[];
   /** Monotonic enqueue sequence — the FIFO order within a session. */
   seq: number;
   enqueuedAt: number;
@@ -262,11 +277,41 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     }
     const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS);
 
+    // An agent never queues behind its own grant: the ones that did waited up
+    // to 30 minutes at a time for a slot only they could free.
+    const chain = options.holders ?? [];
+    const own = chain[chain.length - 1];
+    if (own) {
+      const held = this.heldBy(s, chain);
+      if (held && held.relation !== 'above' && held.grant.slots < slots) {
+        return Promise.reject(new Error(
+          `This agent already holds ${held.grant.slots} slot(s) of '${resource}' (grant ${held.grant.id}); release it before asking for ${slots}.`,
+        ));
+      }
+      if (held?.relation === 'own') return Promise.resolve({ ...held.grant, reused: true });
+      if (held?.relation === 'below') {
+        // Left by a subagent that has finished: this agent now holds it.
+        held.grant.holder = own;
+        held.grant.holderChain = [...chain];
+        return Promise.resolve({ ...held.grant, reused: true });
+      }
+      if (held?.relation === 'above') {
+        try {
+          const nested = this.grant(s, sessionId, resource, 0, options.label, options.releaseGuard, chain);
+          nested.nestedIn = held.grant.id;
+          return Promise.resolve(nested);
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      }
+    }
+
     // The session asking again after a timeout: what was granted meanwhile is
     // handed over, and a parked waiter resumes its place.
-    const reservation = this.takeReservation(s, sessionId, slots, options.releaseGuard?.identity);
+    const reservation = this.takeReservation(s, sessionId, slots, options.releaseGuard?.identity, own);
     if (reservation) return Promise.resolve(reservation.grant);
-    const parked = s.waiters.get(sessionId)?.find((w) => !w.pending && w.slots === slots && w.releaseGuard?.identity === options.releaseGuard?.identity);
+    const parked = s.waiters.get(sessionId)?.find((w) => !w.pending && w.slots === slots
+      && w.releaseGuard?.identity === options.releaseGuard?.identity && lastOf(w.holders) === own);
 
     // Fairness: when anyone is already waiting, a new request joins the back
     // of its own session's queue rather than jumping the queue.
@@ -274,7 +319,7 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     if (!parked && !hasWaiters && this.freeSlots(s) >= slots) {
       let g: HardwareGrant;
       try {
-        g = this.grant(s, sessionId, resource, slots, options.label, options.releaseGuard);
+        g = this.grant(s, sessionId, resource, slots, options.label, options.releaseGuard, chain);
       } catch (error) {
         return Promise.reject(error);
       }
@@ -300,6 +345,7 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
           slots,
           label: options.label,
           releaseGuard: options.releaseGuard,
+          ...(chain.length ? { holders: chain } : {}),
           seq: this.seq++,
           enqueuedAt: Date.now(),
         };
@@ -358,8 +404,12 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     if (s) {
       s.holders.delete(grantId);
       this.dropReservation(s, grant);
-      this.grantWaiters(s);
     }
+    // A grant made inside this one's slot has nothing left to stand on.
+    for (const nested of [...this.grants.values()]) {
+      if (nested.nestedIn === grantId) this.release(nested.id);
+    }
+    if (s) this.grantWaiters(s);
     return true;
   }
 
@@ -456,6 +506,23 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     }
   }
 
+  /**
+   * The grant on this resource that the asking agent (last of `chain`) holds
+   * already (`own`), that one of its finished subagents left (`below`), or that
+   * an agent it runs under holds (`above`), in that order of preference.
+   */
+  private heldBy(s: ResourceState, chain: readonly string[]): { grant: HardwareGrant; relation: 'own' | 'below' | 'above' } | undefined {
+    const own = chain[chain.length - 1];
+    const live = [...s.holders.values()].filter((g) => !g.releasePending && g.holder);
+    const mine = live.find((g) => g.holder === own);
+    if (mine) return { grant: mine, relation: 'own' };
+    const below = live.find((g) => g.holderChain?.includes(own) && !g.nestedIn);
+    if (below) return { grant: below, relation: 'below' };
+    const above = live.find((g) => chain.includes(g.holder!));
+    if (above) return { grant: above, relation: 'above' };
+    return undefined;
+  }
+
   private freeSlots(s: ResourceState): number {
     if (this.recoveryGuards.size) return 0;
     const used = [...s.holders.values()].reduce((sum, g) => sum + g.slots, 0);
@@ -469,6 +536,7 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     slots: number,
     label?: string,
     factory?: HardwareReleaseGuardFactory,
+    holders?: readonly string[],
   ): HardwareGrant {
     const guard = factory?.create();
     const g: HardwareGrant = {
@@ -479,6 +547,7 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
       label,
       acquiredAt: new Date().toISOString(),
       ...(guard ? { workload: guard.identity } : {}),
+      ...(holders?.length ? { holder: holders[holders.length - 1], holderChain: [...holders] } : {}),
     };
     if (guard) this.guards.set(g.id, guard);
     s.holders.set(g.id, g);
@@ -510,7 +579,7 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
       const pending = this.settleWaiter(waiter);
       let g: HardwareGrant;
       try {
-        g = this.grant(s, sid, waiter.resource, waiter.slots, waiter.label, waiter.releaseGuard);
+        g = this.grant(s, sid, waiter.resource, waiter.slots, waiter.label, waiter.releaseGuard, waiter.holders);
       } catch (error) {
         pending?.reject(error instanceof Error ? error : new Error(String(error)));
         continue;
@@ -571,9 +640,10 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     s.reserved.set(waiter.sessionId, list);
   }
 
-  private takeReservation(s: ResourceState, sessionId: string, slots: number, workload?: string): Reservation | undefined {
+  private takeReservation(s: ResourceState, sessionId: string, slots: number, workload?: string, holder?: string): Reservation | undefined {
     const list = s.reserved.get(sessionId);
-    const idx = list?.findIndex((r) => r.grant.slots === slots && r.grant.workload === workload && !r.grant.releasePending) ?? -1;
+    const idx = list?.findIndex((r) => r.grant.slots === slots && r.grant.workload === workload && !r.grant.releasePending
+      && r.grant.holder === holder) ?? -1;
     if (!list || idx < 0) return undefined;
     const [reservation] = list.splice(idx, 1);
     if (list.length === 0) s.reserved.delete(sessionId);
@@ -613,6 +683,10 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     return out;
   }
 
+}
+
+function lastOf(chain: readonly string[] | undefined): string | undefined {
+  return chain?.length ? chain[chain.length - 1] : undefined;
 }
 
 function abortError(resource: HardwareResource): Error {
