@@ -47,6 +47,8 @@
 <h2 id="quickstart">Quick start</h2>
 <p>On Linux, in a terminal, as your own user (not root):</p>
 <pre class="terminal"><code>curl -fsSL https://syndatis.github.io/agent/install.sh | sh</code></pre>
+<p>On macOS, in Terminal, as your own user:</p>
+<pre class="terminal"><code>curl -fsSL https://syndatis.github.io/agent/install-macos.sh | sh</code></pre>
 <p>On Windows 10 or 11, in PowerShell (no administrator rights needed):</p>
 <pre class="terminal"><code>irm https://syndatis.github.io/agent/install.ps1 | iex</code></pre>
 <div class="note warn"><p>Native Windows support is newer and less tested than Linux. Agents run their shell commands through Git for Windows' <code>sh.exe</code>.</p></div>
@@ -55,26 +57,27 @@
 <p>It checks for these first, and names the packages to install when one is missing:</p>
 <ul>
 <li><strong>Linux:</strong> git 2.29 or newer (the repository uses SHA-256 object ids), Node.js 22 to 26, <code>make</code>, a C++ compiler and Python 3, which build the native modules. On Debian or Ubuntu: <code>sudo apt install git build-essential python3</code>, plus Node.js from <a href="https://nodejs.org">nodejs.org</a>.</li>
+<li><strong>macOS:</strong> the Xcode Command Line Tools (<code>xcode-select --install</code>), which bring git, <code>make</code>, clang and Python 3, and Node.js 22 to 26 from <a href="https://nodejs.org">nodejs.org</a> or Homebrew (<code>brew install node@24</code>).</li>
 <li><strong>Windows:</strong> Git for Windows (<code>winget install --id Git.Git -e</code>), Node.js 22 to 26 (<code>winget install --id OpenJS.NodeJS.LTS -e</code>), Python 3, and the Visual Studio C++ build tools.</li>
-<li><strong>For the desktop app</strong> (optional): a Rust toolchain from <a href="https://rustup.rs">rustup.rs</a>, and on Linux the WebKitGTK 4.1, libsoup 3 and JavaScriptCore development packages (<code>sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev pkg-config</code>). Without them the installer skips the desktop app and says what to install; the web app works without it.</li>
+<li><strong>For the desktop app</strong> (optional): a Rust toolchain from <a href="https://rustup.rs">rustup.rs</a>, and on Linux the WebKitGTK 4.1, libsoup 3 and JavaScriptCore development packages (macOS needs nothing more than the Command Line Tools) (<code>sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev pkg-config</code>). Without them the installer skips the desktop app and says what to install; the web app works without it.</li>
 </ul>
 
 <h3 id="installer-does">What it does</h3>
 <div class="table-wrap"><table>
-<thead><tr><th></th><th>Linux</th><th>Windows</th></tr></thead>
+<thead><tr><th></th><th>Linux</th><th>macOS</th><th>Windows</th></tr></thead>
 <tbody>
-<tr><td>The checkout, installed and built</td><td><code>~/.local/share/syndatis-agent</code></td><td><code>%LOCALAPPDATA%\SyndatisAgent\app</code></td></tr>
-<tr><td>The server, on <code>http://127.0.0.1:4040</code>, started now and at login</td><td>the systemd user service <code>syndatis-agent</code></td><td>the scheduled task <strong>Syndatis Agent server</strong> (a Startup folder shortcut where tasks are not allowed)</td></tr>
-<tr><td>An API key, for the web app and the clients</td><td colspan="2">created once and saved as <code>SYNDATIS_API_KEY</code> in <code>~/.synagent/.env</code>, where <code>syndatis-cli</code> finds it; the installer prints it</td></tr>
-<tr><td>The commands</td><td><code>syndatis-cli</code> and <code>syndatis-desktop</code> in <code>~/.local/bin</code>, and a menu entry</td><td><code>syndatis-cli</code> and <code>syndatis-desktop</code> in <code>%LOCALAPPDATA%\SyndatisAgent\bin</code>, added to your PATH, and a Start menu entry</td></tr>
+<tr><td>The checkout, installed and built</td><td colspan="2"><code>~/.local/share/syndatis-agent</code></td><td><code>%LOCALAPPDATA%\SyndatisAgent\app</code></td></tr>
+<tr><td>The server, on <code>http://127.0.0.1:4040</code>, started now and at login</td><td>the systemd user service <code>syndatis-agent</code></td><td>the launchd user agent <code>com.syndatis.syndatis-agent</code></td><td>the scheduled task <strong>Syndatis Agent server</strong> (a Startup folder shortcut where tasks are not allowed)</td></tr>
+<tr><td>An API key, for the web app and the clients</td><td colspan="3">created once and saved as <code>SYNDATIS_API_KEY</code> in <code>~/.synagent/.env</code>, where <code>syndatis-cli</code> finds it; the installer prints it</td></tr>
+<tr><td>The commands</td><td><code>syndatis-cli</code> and <code>syndatis-desktop</code> in <code>~/.local/bin</code>, and a menu entry</td><td><code>syndatis-cli</code> and <code>syndatis-desktop</code> in <code>~/.local/bin</code>, and <strong>Syndatis Agent</strong> in <code>~/Applications</code></td><td><code>syndatis-cli</code> and <code>syndatis-desktop</code> in <code>%LOCALAPPDATA%\SyndatisAgent\bin</code>, added to your PATH, and a Start menu entry</td></tr>
 </tbody>
 </table></div>
-<p>Options, passed as <code>curl -fsSL …/install.sh | sh -s -- --no-desktop</code> or <code>iex "&amp; { $(irm …/install.ps1) } -NoDesktop"</code>:</p>
+<p>Options, passed as <code>curl -fsSL …/install.sh | sh -s -- --no-desktop</code> (the same for <code>install-macos.sh</code>) or <code>iex "&amp; { $(irm …/install.ps1) } -NoDesktop"</code>:</p>
 <ul>
 <li><code>--no-desktop</code> / <code>-NoDesktop</code> skips the desktop app; <code>--desktop</code> / <code>-Desktop</code> builds it and fails if it cannot.</li>
 <li><code>--no-service</code> / <code>-NoService</code> installs no service; start the server yourself.</li>
 <li><code>--port</code>, <code>--dir</code>, <code>--bin-dir</code>, <code>--ref</code> (and <code>-Port</code>, <code>-Dir</code>, <code>-BinDir</code>, <code>-Ref</code>) change the port, the checkout folder, the commands folder and the branch.</li>
-<li><code>--uninstall</code> / <code>-Uninstall</code> removes the service, the commands and the menu entry. It keeps the checkout and your data in <code>~/.synagent</code>.</li>
+<li><code>--uninstall</code> / <code>-Uninstall</code> removes the service, the commands and the menu entry (on macOS, the application). It keeps the checkout and your data in <code>~/.synagent</code>.</li>
 </ul>
 <p>Running the installer again updates the installation: it pulls the branch, rebuilds and restarts the server, and keeps your API key.</p>
 
@@ -88,12 +91,17 @@
 <pre><code>systemctl --user status syndatis-agent     # also restart, stop, start
 journalctl --user -u syndatis-agent -f     # its log
 loginctl enable-linger                     # keep it running after you log out</code></pre>
+<p>On macOS:</p>
+<pre><code>launchctl print gui/$(id -u)/com.syndatis.syndatis-agent       # its state
+launchctl kickstart -k gui/$(id -u)/com.syndatis.syndatis-agent # restart
+launchctl bootout gui/$(id -u)/com.syndatis.syndatis-agent      # stop until the next login
+tail -f ~/Library/Logs/syndatis-agent.log                       # its log</code></pre>
 <p>On Windows, the task is in Task Scheduler (<code>Start-ScheduledTask</code> / <code>Stop-ScheduledTask -TaskName 'Syndatis Agent server'</code>), and its log is in <code>%LOCALAPPDATA%\SyndatisAgent\logs</code>.</p>
 <p>The rest of this page installs Syndatis Agent by hand.</p>
 
 <h2 id="requirements">Requirements</h2>
 <ul>
-<li><strong>Linux.</strong> It is developed and tested there.</li>
+<li><strong>Linux or macOS.</strong> It is developed and tested on Linux, and runs on macOS too.</li>
 <li><strong>Node.js 22 to 26</strong> and <strong>pnpm 11</strong>. <code>corepack enable</code> picks the pinned pnpm version.</li>
 <li>For the desktop shell and the tray manager: a Rust toolchain and the Tauri 2 system packages (WebKitGTK, GTK and their dependencies on Linux).</li>
 <li>For the Android app: JDK 17, the Android SDK with an NDK, and rustup with the Android targets. See <a href="clients.html#android">Clients</a>.</li>

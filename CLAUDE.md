@@ -108,11 +108,13 @@ node packages/core/scripts/install.js --force-overwrite  # replace installed cop
 node packages/core/scripts/install.js --check            # report differences, write nothing
 ```
 
-The one-line installers are `website/install.sh` (Linux, POSIX `sh`) and
+The one-line installers are `website/install.sh` (Linux, POSIX `sh`),
+`website/install-macos.sh` (macOS, POSIX `sh`, a launchd user agent) and
 `website/install.ps1` (Windows, PowerShell 5.1 and later), served from GitHub
-Pages with the rest of `website/`. Test a change to `install.sh` end to end in a
-throwaway `HOME`, with `SYNDATIS_PORT`, `SYNDATIS_SERVICE_NAME` and
-`SYNDATIS_BIN_DIR` set so it cannot touch an existing installation.
+Pages with the rest of `website/`. A fix to one of the two `sh` installers
+usually belongs in the other too. Test a change end to end in a throwaway
+`HOME`, with `SYNDATIS_PORT`, `SYNDATIS_SERVICE_NAME` and `SYNDATIS_BIN_DIR`
+set so it cannot touch an existing installation.
 
 A single test file: `cd packages/<pkg> && pnpm vitest run test/unit/<file>.test.ts`.
 On a phone-sized layout in a desktop browser, append `?surface=mobile` to the URL.

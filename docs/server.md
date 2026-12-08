@@ -9,9 +9,10 @@ from `packages/server/src/routes/index.ts`.
 ## Production deployment
 
 For one user on one machine, the one-line installers (`website/install.sh`,
-`website/install.ps1`, served at `https://syndatis.github.io/agent/`) do the
-steps below: they write `SESSION_SECRET` to `packages/server/.env`, run the
-server on `127.0.0.1:4040` as a systemd user service (Windows: a logon
+`website/install-macos.sh`, `website/install.ps1`, served at
+`https://syndatis.github.io/agent/`) do the steps below: they write
+`SESSION_SECRET` to `packages/server/.env`, run the server on `127.0.0.1:4040`
+as a systemd user service (macOS: a launchd user agent; Windows: a logon
 scheduled task), and create an API key. See the README's Quick start.
 
 Set a high-entropy `SESSION_SECRET` of at least 32 characters. The server

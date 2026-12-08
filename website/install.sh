@@ -297,7 +297,7 @@ EOF
 }
 
 main() {
-	[ "$(uname -s)" = Linux ] || die "this installer is for Linux; on Windows use install.ps1."
+	[ "$(uname -s)" = Linux ] || die "this installer is for Linux; on macOS use install-macos.sh, on Windows install.ps1."
 	[ "$(id -u)" -ne 0 ] || die "run the installer as your own user, not as root: it installs for you alone."
 	REPO=${SYNDATIS_REPO:-https://github.com/Syndatis/agent.git}
 	REF=${SYNDATIS_REF:-main}
