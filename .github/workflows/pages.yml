@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment-retry.outputs.page_url }}
     steps:
       # v6 checks out SHA-256 repositories (the public one is); v4 cannot.
       - uses: actions/checkout@v6
@@ -30,5 +30,14 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: website
+      # deploy-pages looks the artifact up once, right after the upload, and the
+      # artifact service sometimes does not list it yet ("No artifacts named
+      # github-pages"). One more try after a minute covers that lag.
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+      - id: deployment-retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
