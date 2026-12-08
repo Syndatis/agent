@@ -31,6 +31,9 @@
         "mainConnection": "",
         "councilConnection": ""
       }
+    },
+    {
+      "workflowId": "model_optimizer"
     }
   ]
 }

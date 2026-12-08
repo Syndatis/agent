@@ -45,7 +45,7 @@
 <p class="lead">A workflow is a state machine written in JSON. Each state gives the model one job, the tools for it, and the ways out. Use one when a task has steps you want done the same way every time: a review with several angles, a research pass that ends in a report, a cleanup with fixed rules.</p>
 
 <h2 id="shipped">Shipped workflows</h2>
-<p>Twelve workflows ship in <code>packages/core/workflows/</code> and install into <code>~/.synagent/workflows/</code>:</p>
+<p>Thirteen workflows ship in <code>packages/core/workflows/</code> and install into <code>~/.synagent/workflows/</code>:</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Workflow</th><th>What it does</th></tr></thead>
 <tbody>
@@ -58,12 +58,13 @@
 <tr><td><code>file-researcher</code></td><td>Reports on one source file in short, medium or long form, optionally focused on a topic.</td></tr>
 <tr><td><code>security-auditor</code></td><td>Scans a repository's architecture, looks up known issues online, and audits it.</td></tr>
 <tr><td><code>kernel-optimizer</code></td><td>Optimizes one GPU kernel on a ROCm GPU, profiling each candidate. Needs a GPU profiler MCP server.</td></tr>
+<tr><td><code>model_optimizer</code></td><td>Makes a model that already works run faster in its runtime (Transformers, vLLM, llama.cpp, HRX+Loom or a standalone runtime), optionally against a reference implementation. Profiles every layer type for prefill and decode, finds the slow kernels and their causes, asks whether changes must be bit-exact, then optimizes each slow stage in an isolated lab and reports why each stage stopped.</td></tr>
 <tr><td><code>workflow-reviewer</code></td><td>Reviews the transcript log of an earlier workflow run.</td></tr>
 <tr><td><code>disk-cleanup</code></td><td>Maintenance: frees space on a low disk (see <a href="upkeep.html#disk">Disk space</a>).</td></tr>
 <tr><td><code>knowledge-consolidator</code></td><td>Maintenance: merges near-duplicate knowledge entries (see <a href="knowledge.html#consolidation">Consolidation</a>).</td></tr>
 </tbody>
 </table></div>
-<p>Some need abilities that only an MCP server you configure provides: <code>internet:browse</code> (a browser automation server) for the researchers, the council and the auditor; <code>profiler:*</code> for the kernel optimizer. A state whose ability nothing provides still runs, and the run shows a notice saying so. See <a href="mcp.html#abilities">Abilities</a>.</p>
+<p>Some need abilities that only an MCP server you configure provides: <code>internet:browse</code> (a browser automation server) for the researchers, the council and the auditor; <code>profiler:*</code> for the kernel and model optimizers. A state whose ability nothing provides still runs, and the run shows a notice saying so. See <a href="mcp.html#abilities">Abilities</a>.</p>
 
 <h2 id="run">Running a workflow</h2>
 <p>Press <strong>Run Workflow</strong> in the sidebar, or pick <strong>Workflow</strong> in the launcher. Choose the workflow, the connection, the project and task to file it under, and fill in its parameters. The form follows each parameter's declared type, allowed values, default and whether it is required. A <code>connection</code> parameter gets a connection picker, and a <code>projectDirectory</code> parameter a folder picker. <strong>Descriptive mode</strong> has the model describe each tool call in plain words, so the log reads "Read the cart module" rather than a tool name. <strong>Log full transcript to file</strong> writes every step, subagents included, to <code>~/.synagent/logs/&lt;execution id&gt;/transcript.jsonl</code>.</p>

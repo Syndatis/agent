@@ -267,8 +267,8 @@ from MCP servers you configure:
     "abilities": { "internet:browse": ["browser_*"] } }
   ```
 
-- `profiler:profile`, `profiler:read`, `profiler:tune` (kernel-optimizer): a
-  GPU profiler server. Optional.
+- `profiler:profile`, `profiler:read`, `profiler:tune` (kernel-optimizer,
+  model_optimizer): a GPU profiler server. Optional.
 
 An ability's tool list takes exact names, patterns with `*` and `?`, or `[]`
 for every tool of the server. A state whose ability no tool provides still runs, and the run
