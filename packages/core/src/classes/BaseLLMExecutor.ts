@@ -1032,6 +1032,11 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * shell command can edit files too, so a different one counts; the same
      * command repeated does not.
      */
+    /** The file tools whose success answer only names the file written. */
+    private static isFileWrite(toolName: string): boolean {
+        return /^fs_(?:write|edit)$/i.test(toolName);
+    }
+
     private static isMutationTool(toolName: string): boolean {
         return /^(?:fs_(?:write|edit)|shell_exec$|(?:create|update|delete|save|apply|patch)_|transition_to_)/i.test(toolName);
     }
@@ -1615,7 +1620,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         progress.failures = 0;
         progress.lastResultRepeat = 0;
         // The same long answer, whatever call produced it: see RESULT_REPEAT_STOP_AT.
-        if (comparable.length >= BaseLLMExecutor.RESULT_REPEAT_MIN_CHARS) {
+        // A file write's answer is the same for every edit to one file, so it is not counted.
+        if (comparable.length >= BaseLLMExecutor.RESULT_REPEAT_MIN_CHARS && !BaseLLMExecutor.isFileWrite(toolCall.name)) {
             const hash = BaseLLMExecutor.hashResult(comparable);
             const count = (progress.results.get(hash) ?? 0) + 1;
             if (progress.results.size >= BaseLLMExecutor.PROGRESS_RESULT_CAP && !progress.results.has(hash)) progress.results.clear();

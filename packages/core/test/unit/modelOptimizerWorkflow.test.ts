@@ -23,11 +23,15 @@ const BASE_URL = 'http://fake-model.local/v1';
 type Call = { name: string; args?: Record<string, unknown> };
 type Seen = { tools: string[]; prompt: string; history: string[] };
 
+/** Arguments a test puts in place of the scripted ones, by the tool that ends a state. */
+let overrides: Record<string, Record<string, unknown>> = {};
+const args = (tool: string, scripted: Record<string, unknown>) => ({ ...scripted, ...(overrides[tool] ?? {}) });
+
 /** What the scripted model does in each state, recognised by the tool that ends it. */
 function respond(tools: string[], prompt: string): Call[] {
   const has = (name: string) => tools.includes(name);
   if (has('submit_runs')) {
-    return [{ name: 'submit_runs', args: { runsOk: true, runReport: 'RUN-REPORT', artifactDir: '/art', scratchDir: '/scratch', campaignBranch: 'BRANCH', baselineDeterministic: true } }];
+    return [{ name: 'submit_runs', args: args('submit_runs', { runsOk: true, runReport: 'RUN-REPORT', artifactDir: '/art', scratchDir: '/scratch', campaignBranch: 'BRANCH', worktreeDir: '/worktree', protectedTrees: 'PROTECTED-TREES', baselineDeterministic: true }) }];
   }
   if (has('submit_tools')) return [{ name: 'submit_tools', args: { toolsOk: true, toolsReport: 'TOOLS-REPORT', missingTools: '', profilingOverhead: 'OVERHEAD-NOTE' } }];
   if (has('submit_profile')) return [{ name: 'submit_profile', args: { profileSummary: 'PROFILE-SUMMARY', layerTypes: ['moe'], e2eBaseline: 'E2E-BASELINE' } }];
@@ -41,13 +45,13 @@ function respond(tools: string[], prompt: string): Call[] {
     ];
   }
   if (has('submit_lab')) {
-    return [{ name: 'submit_lab', args: { labOk: true, labReport: 'LAB-REPORT', labBaselineMs: 10, labTargetMs: 5, noiseFloorPct: 1, stageDir: '/art/stages/0-moe-decode' } }];
+    return [{ name: 'submit_lab', args: args('submit_lab', { labOk: true, labReport: 'LAB-REPORT', labBaselineMs: 10, modelMs: 10, labTargetMs: 5, noiseFloorPct: 1, stageDir: '/art/stages/0-moe-decode' }) }];
   }
   if (has('report')) return [{ name: 'report', args: { findings: 'IDEA-LIST' } }];
   if (has('submit_choice')) return [{ name: 'submit_choice', args: { exhausted: false, chosenOption: 'OPTION-A' } }];
   if (has('submit_change')) return [{ name: 'submit_change', args: { built: true, changeSummary: 'CHANGE-A' } }];
   if (has('submit_verification')) return [{ name: 'submit_verification', args: { verifyOk: true, verifyEvidence: 'VERIFIED' } }];
-  if (has('submit_measurement')) return [{ name: 'submit_measurement', args: { kept: true, newBestMs: 4, deltaPct: 60, measureEvidence: 'MEASURED' } }];
+  if (has('submit_measurement')) return [{ name: 'submit_measurement', args: args('submit_measurement', { kept: true, newBestMs: 4, deltaPct: 60, measureEvidence: 'MEASURED' }) }];
   if (has('submit_final')) return [{ name: 'submit_final', args: { finalSummary: 'FINAL-SUMMARY' } }];
   if (has('submit_report')) return [{ name: 'submit_report', args: { report: 'CAMPAIGN-REPORT' } }];
   if (has('next') && prompt.includes('Find the MAIN CAUSE')) {
@@ -55,13 +59,17 @@ function respond(tools: string[], prompt: string): Call[] {
   }
   if (has('next') && prompt.includes('All diagnoses are in')) {
     return [
-      { name: 'memory_set', args: { key: 'stages', value: JSON.stringify([{ id: 'moe-decode', layerType: 'moe', stages: ['decode-deep'], fixIdeas: [] }]) } },
+      { name: 'memory_set', args: { key: 'stages', value: JSON.stringify(stageQueue) } },
       { name: 'memory_set', args: { key: 'findings_summary', value: 'FINDINGS-SUMMARY' } },
       { name: 'next' },
     ];
   }
   if (has('next') && prompt.includes('Close stage')) {
-    return [{ name: 'memory_set', args: { key: 'stage_result_0', value: '{"id":"moe-decode"}' } }, { name: 'next' }];
+    return [
+      { name: 'memory_set', args: { key: 'lab_lessons', value: 'LAB-LESSON' } },
+      { name: 'memory_set', args: { key: 'stage_result_0', value: '{"id":"moe-decode"}' } },
+      { name: 'next' },
+    ];
   }
   throw new Error(`No scripted answer for a request offering: ${tools.join(', ')}`);
 }
@@ -104,6 +112,9 @@ const inputs = {
   hardware: 'HW',
 };
 
+const oneStage = [{ id: 'moe-decode', layerType: 'moe', stages: ['decode-deep'], ourMs: 2, targetMs: 1, fixIdeas: [] }];
+let stageQueue: unknown[] = oneStage;
+
 async function runWorkflow(extra: Record<string, unknown>, humanInputHandler?: HumanInputHandler) {
   const seen = stubModel();
   const config = JSON.parse(fs.readFileSync(workflowPath, 'utf8')) as StateGraphConfig;
@@ -129,7 +140,11 @@ async function runWorkflow(extra: Record<string, unknown>, humanInputHandler?: H
 }
 
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  overrides = {};
+  stageQueue = oneStage;
+});
 
 describe('model_optimizer context', () => {
   it('starts every state on its own prompt and hands values on through variables', async () => {
@@ -156,6 +171,60 @@ describe('model_optimizer context', () => {
     expect(prompt('submit_verification')).toContain('OPTION-A');
     expect(prompt('submit_measurement')).toContain('CHANGE-A');
     expect(prompt('submit_report')).toContain('CHECKS-REPORT');
+
+    // The campaign's own worktree and the trees it must leave alone reach every step that changes or measures code.
+    for (const tool of ['submit_lab', 'submit_change', 'submit_verification', 'submit_measurement', 'submit_final']) {
+      expect(prompt(tool)).toContain('PROTECTED-TREES');
+    }
+    expect(prompt('submit_change')).toContain('/worktree');
+    expect(params.get('timingSource')).toBe('lab');
+  });
+
+  it('times candidates in the model when the lab does not reproduce the model time', async () => {
+    // A replay lab three times slower than the model: the stage goes on, timed in the model, target scaled to it.
+    overrides = { submit_lab: { labBaselineMs: 30, modelMs: 10, labTargetMs: 15 }, submit_measurement: { newBestMs: 4 } };
+    const { seen, visited, params } = await runWorkflow({ correctnessPolicy: 'bit-exact' });
+
+    expect(visited).toContain('stage_ideas');
+    const measure = seen.find((s) => s.tools.includes('submit_measurement'))!.prompt;
+    expect(measure).toContain('TIMING IN THE MODEL');
+    expect(measure).toContain('best version so far (10 ms). Target: 5 ms.');
+    expect(params.get('timingSource')).toBe('model');
+  });
+
+  it('closes a stage as failed only when nothing can check or time it', async () => {
+    overrides = { submit_lab: { labOk: false } };
+    const { visited } = await runWorkflow({ correctnessPolicy: 'bit-exact' });
+    expect(visited).not.toContain('stage_ideas');
+    expect(visited).toContain('stage_close');
+  });
+
+  it('does not close a stage as already at target while the stage queue still shows a gap', async () => {
+    overrides = { submit_lab: { labBaselineMs: 4, modelMs: 4, labTargetMs: 5 } };
+    const { visited } = await runWorkflow({ correctnessPolicy: 'bit-exact' });
+    expect(visited).toContain('stage_ideas');
+  });
+
+  it('keeps a gain short of the target and reports it as a partial success', async () => {
+    overrides = { submit_measurement: { kept: true, newBestMs: 8, deltaPct: 20 } };
+    const { seen, visited } = await runWorkflow({ correctnessPolicy: 'bit-exact', maxStageIterations: 1 });
+
+    expect(visited).toContain('stage_close');
+    const measure = seen.find((s) => s.tools.includes('submit_measurement'))!.prompt;
+    expect(measure).toContain('keep it even when it falls short of the target');
+    const close = seen.find((s) => s.prompt.includes('Close stage'))!.prompt;
+    expect(close).toContain('best 8 ms');
+    expect(close).toContain('PARTIAL SUCCESS');
+    expect(close).toContain('"partial"');
+  });
+
+  it('hands what one stage learned about labs to the next', async () => {
+    stageQueue = [oneStage[0], { ...oneStage[0], id: 'moe-prefill' }];
+    const { seen } = await runWorkflow({ correctnessPolicy: 'bit-exact' });
+    const labs = seen.filter((s) => s.tools.includes('submit_lab')).map((s) => s.prompt);
+    expect(labs).toHaveLength(2);
+    expect(labs[0]).toContain('nothing yet');
+    expect(labs[1]).toContain('LAB-LESSON');
   });
 
   it('asks the correctness question only when no policy was given', async () => {

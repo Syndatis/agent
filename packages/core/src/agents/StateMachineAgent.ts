@@ -209,7 +209,7 @@ export default class StateMachineAgent extends LLMAgent {
     private autoToolRoundLimit: number | null;
     private iterationCount: number;
     private inherentTools: Tool[] = [];
-    private globalPromptGenerator: ((state: AgentState, params: Map<string, any>) => Promise<string> | string) | undefined;
+    private globalPromptGenerator: ((state: AgentState, params: Map<string, any>, memory?: WorkflowMemory) => Promise<string> | string) | undefined;
 
     // State management
     private currentState: string;
@@ -419,7 +419,7 @@ export default class StateMachineAgent extends LLMAgent {
         tools: Tool[] = [],
         executor: LLMExecutor,
         name = "StateMachineAgent",
-        globalPromptGenerator?: (state: AgentState, params: Map<string, any>) => Promise<string> | string,
+        globalPromptGenerator?: (state: AgentState, params: Map<string, any>, memory?: WorkflowMemory) => Promise<string> | string,
         instrumentation?: Instrumentation,
         abortOnError: boolean = false,
         autoToolRoundLimit?: number | null,
@@ -2422,7 +2422,7 @@ export default class StateMachineAgent extends LLMAgent {
             return withMemory(await currentState.promptGenerator(this.stateParams));
         }
         if (this.globalPromptGenerator) {
-            return withMemory(await this.globalPromptGenerator(currentState, this.stateParams));
+            return withMemory(await this.globalPromptGenerator(currentState, this.stateParams, this.workflowMemory));
         }
         if (this.stateParams.has('prompt')) {
             return withMemory(String(this.stateParams.get('prompt')));

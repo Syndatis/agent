@@ -348,12 +348,13 @@ export class StateBasedAgentFactory {
    */
   private createGlobalPromptGenerator(): (
     state: AgentState,
-    params: Map<string, unknown>
+    params: Map<string, unknown>,
+    memory?: WorkflowMemory
   ) => Promise<string> | string {
-    return (state: AgentState, params: Map<string, unknown>) => {
+    return (state: AgentState, params: Map<string, unknown>, memory?: WorkflowMemory) => {
       // Check if state has a custom prompt
       if (state.prompt) {
-        return substituteExpressions(state.prompt, params, this.expressionOptions());
+        return substituteExpressions(state.prompt, params, this.expressionOptions(memory));
       }
 
       // Generate a default prompt based on state type

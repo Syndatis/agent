@@ -146,6 +146,15 @@ describe('TODO host', () => {
     expect(outcome.ok).toBe(false);
   });
 
+  test('an element named from the caller\'s task list is refused with where it is and what to do', async () => {
+    const own = topLevelTodoRun('chat-wide', 'Chat');
+    const chat: TodoRun = { ...own, scope: { ...own.scope, writableLists: [own.scope.defaultList, 'task:proj:t1'] } };
+    await call(chat, 'todo_add', { list: 'task:proj:t1', receipt: receipt(), items: [{ title: 'Pin workflow inputs' }] });
+    const refused = await assignDelegate({ caller: chat, runId: 'run-wide', actorId: 'codex', label: 'Codex', titles: [], element: 'Pin workflow inputs' });
+    expect(refused.element).toBeUndefined();
+    expect(refused.error).toMatch(/is in the list task:proj:t1, not in session:chat-wide.*leave out "todo"/);
+  });
+
   test('an existing element can be the assignment, when it is open and in the caller\'s list', async () => {
     const chat = topLevelTodoRun('chat-5', 'Chat');
     await call(chat, 'todo_add', { receipt: receipt(), items: [{ title: 'Measure the cold start' }, { title: 'Closed already', status: 'new' }] });

@@ -251,6 +251,20 @@ describe('the same answer coming back while the calls in between change', () => 
     expect(e.ended()).toBeNull();
   });
 
+  it('does not count the answers of many edits to one file, even when the path makes them long', async () => {
+    const path = `/work/.synagent/artifacts/model-optimizer/campaign/stages/4-full-attention-prefill-deep/lab/${'x'.repeat(60)}.cpp`;
+    const ack = JSON.stringify({ ok: true, path, replacements: 1 }, null, 2);
+    expect(ack.length).toBeGreaterThanOrEqual(200);
+    const fileEdit: Tool = { name: 'fs_edit', description: '', parameters: [], executor: async () => ack };
+    const build: Tool = { name: 'shell_exec', description: '', parameters: [], executor: async (args) => `built ${String(args.command)}` };
+    const e = executorWith(fileEdit, build);
+    for (let i = 0; i < 30; i++) {
+      await e.executeTool({ name: 'fs_edit', arguments: { path, old_string: `a${i}`, new_string: `b${i}` } });
+      await e.executeTool({ name: 'shell_exec', arguments: { command: `make lab-${i}` } });
+    }
+    expect(e.ended()).toBeNull();
+  });
+
   it('counts a tool\'s own failure answer as a failure, not as progress', async () => {
     const missing: Tool = { name: 'fs_read', description: '', parameters: [], executor: async (args) => `{"ok":false,"error":"ENOENT: no such file ${String(args.path)}"}` };
     const e = executorWith(missing);

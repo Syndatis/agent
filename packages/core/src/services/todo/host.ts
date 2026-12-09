@@ -216,7 +216,13 @@ export async function assignDelegate(options: {
         if (options.element) {
             let target;
             try { target = resolveElement(current.elements, options.element); }
-            catch (error) { return { run: run(), error: error instanceof Error ? error.message : String(error) }; }
+            catch (error) {
+                const elsewhere = await listHolding(store, options.element, list, [...(caller.scope.readableLists ?? []), ...caller.scope.writableLists]);
+                if (elsewhere) {
+                    return { run: run(), error: `"${options.element}" is in the list ${elsewhere}, not in ${list}. A delegation can carry out only an element of ${list}: leave out "todo" and it gets an element of its own there, or add the item to ${list} first.` };
+                }
+                return { run: run(), error: error instanceof Error ? error.message : String(error) };
+            }
             // A caller writes its whole list, so it may bind any element of that
             // list — the subtree rule here went with the write rule.
             if (isClosed(target.status)) return { run: run(), error: `"${target.title}" is ${target.status}; reopen it or name an open element.` };
@@ -245,6 +251,18 @@ export async function assignDelegate(options: {
     } catch (error) {
         return { run: run(), error: error instanceof Error ? error.message : String(error) };
     }
+}
+
+/** Another list the caller can read that holds `reference` (an id or exact title), if any. */
+async function listHolding(store: TodoStore, reference: string, own: string, lists: readonly string[]): Promise<string | undefined> {
+    for (const other of new Set(lists)) {
+        if (other === own) continue;
+        try {
+            resolveElement((await store.read(other)).elements, reference);
+            return other;
+        } catch { /* not there, or not readable: try the next */ }
+    }
+    return undefined;
 }
 
 /**
