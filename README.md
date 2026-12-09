@@ -57,8 +57,10 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
   prompts in the apps.
 - **MCP servers.** Local (`stdio`) and remote (Streamable HTTP, SSE) servers,
   mapped to abilities that workflows request.
-- **Upkeep.** A disk-space watch with an agent-driven cleanup, and a hardware
-  queue so two sessions do not benchmark on one GPU at once. The cleanup removes
+- **Upkeep.** A disk-space watch with an agent-driven cleanup, a hardware
+  queue so two sessions do not benchmark on one GPU at once, and optional
+  updates: the server can watch its upstream repository and, when asked,
+  pull, rebuild and restart itself. The cleanup removes
   only scratch and log folders and git-ignored build trees, never
   `.synagent/artifacts`, and a `.synagent-keep` file protects its folder. A
   detached workload keeps its slot until it stops, not until the run that

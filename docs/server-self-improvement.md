@@ -60,6 +60,56 @@ follow it; after a supervised restart there is none. The desktop Restart server 
 preparation, then polls health for a changed boot ID for up to 90 seconds. The
 sidebar shows a timeout.
 
+## Updates from the upstream repository
+
+The server can follow the repository it was cloned from
+(`https://github.com/Syndatis/agent`, branch `main`, by default) and bring in
+commits it does not run yet. Both are off until the user turns them on, in the
+desktop's **Server updates** panel (sidebar toolbar; on the phone, Settings →
+Manage) or in `~/.synagent/updates.json`:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `watch` | `false` | Fetch the repository every `checkMinutes` and report new commits. |
+| `autoUpdate` | `false` | Update, rebuild and restart once a check finds new commits and no session is running. It checks on the same schedule even with `watch` off. |
+| `checkMinutes` | `30` | 5 to 1440. |
+| `repository` | `https://github.com/Syndatis/agent` | The checkout must have a remote whose URL is this repository, in any form (https, ssh, scp-like). |
+| `branch` | `main` | The branch fetched and fast-forwarded. |
+
+"New" is counted from the commit the server booted on, not from the
+checkout's HEAD, so a checkout pulled by hand but not restarted still shows
+the commits the running code lacks. A check fetches only that branch into the
+remote's tracking ref; `GIT_TERMINAL_PROMPT=0` makes a fetch that needs
+credentials fail at once.
+
+An update runs these steps in the checkout and stops at the first that fails:
+
+1. fetch, and fast-forward the branch to the upstream commit (`git merge --ff-only`). A checkout on another branch, or with commits the upstream lacks, is refused and must be updated by hand; nothing is ever merged or rebased;
+2. `pnpm install --frozen-lockfile`;
+3. `pnpm build`;
+4. `pnpm desktop:web:build`, when the server serves a web bundle (`packages/server/public` exists);
+5. the restart above: its type checks, then the restart itself.
+
+A failure keeps the old server running and is reported with its step and the
+end of the command's output. Updated files stay in the checkout. An automatic
+update waits while any session is running (looking again every minute) and is
+not retried for an upstream commit it failed on; **Update and restart** in the
+panel starts one at once, whatever the sessions are doing, and the restart
+pauses and resumes them as any restart does. The outcome is kept in
+`~/.synagent/update-watch.json`, so the server that comes back reports the
+update done, or failed when it booted on another commit.
+
+| Route | Behavior |
+| --- | --- |
+| `GET /api/updates` | The settings and where the server, the checkout and the upstream stood at the last check, with the last update. No fetch. |
+| `POST /api/updates/check` | Fetch and compare now; may start an automatic update. |
+| `PUT /api/updates/config` | Save the settings given; 400 for a wrong one. |
+| `POST /api/updates/update` | Start an update; 202 with the status, 409 when there is nothing to update, the checkout cannot be fast-forwarded, or one is already under way. |
+
+`SYNDATIS_UPDATE_WATCH_DISABLED=1` turns the schedule off (the vitest configs
+set it); `SYNDATIS_UPDATES_CONFIG_FILE` and `SYNDATIS_UPDATE_STATE_FILE` move
+the two files.
+
 ## Restart recovery and hot reload
 
 Graceful shutdown stores the timestamp of the pauses it creates in

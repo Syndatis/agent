@@ -483,7 +483,8 @@ working data (history archives, deliverables, notes, reports, scratch).
   and reflection chats
 - `docs/cross-session-messaging.md`: sessions writing to one another
 - `docs/hardware-queue.md`: hardware grants for detached workloads
-- `docs/server.md`, `docs/server-self-improvement.md`: deployment and restarts
+- `docs/server.md`, `docs/server-self-improvement.md`: deployment, restarts and
+  updates from the upstream repository
 - `docs/native-coding-profile.md`, `docs/speech-architecture.md`,
   `docs/mobile-release.md`
 - Package READMEs: `packages/cli`, `packages/harness`,

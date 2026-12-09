@@ -118,7 +118,7 @@ describe('MobileApp', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
     const manage = await screen.findByTestId('m-manage');
     expect(Array.from(manage.querySelectorAll('button')).map((b) => b.firstChild?.textContent)).toEqual([
-      'Permission settings', 'Connections', 'Personas', 'MCP servers', 'Workflow editor', 'Disk space', 'Self-improvement',
+      'Permission settings', 'Connections', 'Personas', 'MCP servers', 'Workflow editor', 'Disk space', 'Server updates', 'Self-improvement',
     ]);
     fireEvent.click(screen.getByRole('button', { name: /^Connections/ }));
     expect(await screen.findByTestId('m-manage-connections')).toBeTruthy();
