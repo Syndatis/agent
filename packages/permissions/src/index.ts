@@ -3,9 +3,11 @@ export type RiskDimension = typeof RISK_DIMENSIONS[number];
 export type RiskScores = Record<RiskDimension | 'needsMoreContext', number>;
 export type Thresholds = Record<RiskDimension | 'needsMoreContext', number>;
 export type PermissionMode = 'rules' | 'rules-and-decision';
+/** `ask` waits for the user to allow the call once; it never skips a deny. */
+export type RuleEffect = 'allow' | 'deny' | 'ask';
 export interface PermissionRule {
   tool: string;
-  effect: 'allow' | 'deny';
+  effect: RuleEffect;
   arguments?: Record<string, string>;
   reason: string;
 }
@@ -66,13 +68,20 @@ const SHELL_AND_DELEGATION_TOOLS = [
 ];
 /** Native tools that write or delete files: the working tree, project notes, deliverables, artifacts, the user's rules, disk cleanup, harness records. */
 const NATIVE_FILE_WRITE_TOOLS = ['fs_write', 'fs_edit', 'replace_symbol', 'notes_append', 'notes_set_section', 'deliverable_publish', 'artifact_create', 'artifact_write', 'global_rule_set', 'project_rule_set', 'disk_reclaim', 'record_entry', 'record_ids'];
+/**
+ * Moving to a folder the session has not used yet. A move back to one it has
+ * never reaches the rules (`fs_cwd` is exempt then), so this asks only about new folders.
+ */
+const ASK_FOR_NEW_FOLDER: PermissionRule = { tool: 'fs_cwd', effect: 'ask', reason: 'This pack asks before an agent moves to a folder it has not worked in yet.' };
 export const PREDEFINED_PACKS: PermissionPack[] = [
   { id: 'unrestricted', name: 'Unrestricted', description: 'No rule denials. Optional decision review still applies.', rules: [] },
-  { id: 'no-shell', name: 'No shell or delegation', description: 'Blocks the native shell, workflow harness commands, delegation and attaching MCP servers. Other tools remain allowed; add rules for your MCP servers.', rules: [
+  { id: 'no-shell', name: 'No shell or delegation', description: 'Blocks the native shell, workflow harness commands, delegation and attaching MCP servers, and asks before an agent moves to a new folder. Other tools remain allowed; add rules for your MCP servers.', rules: [
     ...SHELL_AND_DELEGATION_TOOLS.map(tool => ({ tool, effect: 'deny' as const, reason: 'This pack blocks shell execution and delegation.' })),
+    { ...ASK_FOR_NEW_FOLDER },
   ] },
-  { id: 'no-native-writes', name: 'No native file writes or shell', description: 'Blocks native tools that write or delete files (including notes, deliverables, artifacts, rules, disk cleanup and harness records), shell execution, delegation and attaching MCP servers. This is not a sandbox; MCP tools need their own rules.', rules: [
+  { id: 'no-native-writes', name: 'No native file writes or shell', description: 'Blocks native tools that write or delete files (including notes, deliverables, artifacts, rules, disk cleanup and harness records), shell execution, delegation and attaching MCP servers, and asks before an agent moves to a new folder. This is not a sandbox; MCP tools need their own rules.', rules: [
     ...[...NATIVE_FILE_WRITE_TOOLS, ...SHELL_AND_DELEGATION_TOOLS].map(tool => ({ tool, effect: 'deny' as const, reason: 'This pack blocks native file changes, shell execution and delegation.' })),
+    { ...ASK_FOR_NEW_FOLDER },
   ] },
 ];
 /** Where a decision protocol is served and which model it starts on: the settings' defaults, and what picking a protocol fills in. */
@@ -111,7 +120,7 @@ export function validatePack(input: unknown): PermissionPack {
   const rules = p.rules.map(inputRule => {
     const r = object(inputRule, 'Rule');
     keys(r, ['tool', 'effect', 'arguments', 'reason'], 'Rule');
-    if (r.effect !== 'allow' && r.effect !== 'deny') throw new Error('Rule effect must be allow or deny.');
+    if (r.effect !== 'allow' && r.effect !== 'deny' && r.effect !== 'ask') throw new Error('Rule effect must be allow, deny or ask.');
     let args: Record<string, string> | undefined;
     if (r.arguments !== undefined) {
       const raw = object(r.arguments, 'Argument patterns');
@@ -186,14 +195,17 @@ function ruleMatches(rule: PermissionRule, call: ToolInvocation): boolean {
     });
 }
 /**
- * A pack's verdict on one call. A matching deny wins, whatever the order. A
- * matching allow (and no deny) sets `skipReview`: the call is allowed without
- * decision review. A call no rule matches is allowed and still reviewed in
- * rules-and-decision mode.
+ * A pack's verdict on one call. A matching deny wins, whatever the order;
+ * then a matching ask sets `ask`: the call waits for the user, in either
+ * mode, with no decision review. A matching allow (and neither of those) sets
+ * `skipReview`: the call is allowed without decision review. A call no rule
+ * matches is allowed and still reviewed in rules-and-decision mode.
  */
-export function checkRules(pack: PermissionPack, call: ToolInvocation): { allowed: boolean; reason?: string; skipReview?: boolean } {
+export function checkRules(pack: PermissionPack, call: ToolInvocation): { allowed: boolean; reason?: string; skipReview?: boolean; ask?: boolean } {
   const denied = pack.rules.find(rule => rule.effect === 'deny' && ruleMatches(rule, call));
   if (denied) return { allowed: false, reason: denied.reason };
+  const asked = pack.rules.find(rule => rule.effect === 'ask' && ruleMatches(rule, call));
+  if (asked) return { allowed: true, ask: true, reason: asked.reason };
   return pack.rules.some(rule => rule.effect === 'allow' && ruleMatches(rule, call)) ? { allowed: true, skipReview: true } : { allowed: true };
 }
 export function exceededRisks(scores: RiskScores, thresholds: Thresholds): RiskDimension[] {
@@ -211,5 +223,5 @@ export const RISK_QUESTIONS: Record<keyof RiskScores, string> = {
 };
 
 export function permissionAssistantPrompt(pack: PermissionPack): string {
-  return `Help the user create or modify a native tool permission pack. Ask about the actions they want to allow and deny. You can only propose a pack; you cannot save or activate it.\nUnmatched calls are allowed (and still go to decision review when it is on). A matching allow rule allows the call without decision review. A matching deny always wins over allow, regardless of order. Tool patterns match the whole tool name with * and ? wildcards. Optional arguments are a map of dotted argument paths to whole-string wildcard patterns; all must match, and missing or non-string arguments do not match. These are literal string rules, not shell parsing or filesystem containment. Be explicit about tools or bypasses a proposed rule does not cover. Never claim a pack is a sandbox.\nWhen ready, show the COMPLETE final permission pack in one fenced json block with exactly id, name, description, rules. Every rule has tool, effect (allow or deny), reason, and optionally arguments. Show all permissions including what remains allowed. End by telling the user: Review the entire final permission set before saving. The model may have added unwanted permissions or left gaps. Nothing is applied until you review it and save it in Permission settings.\nCurrent pack:\n${JSON.stringify(pack, null, 2)}`;
+  return `Help the user create or modify a native tool permission pack. Ask about the actions they want to allow and deny. You can only propose a pack; you cannot save or activate it.\nUnmatched calls are allowed (and still go to decision review when it is on). A matching allow rule allows the call without decision review. A matching ask rule makes the call wait for the user to allow it once, in either mode. A matching deny always wins over ask and allow, and ask wins over allow, regardless of order. Tool patterns match the whole tool name with * and ? wildcards. Optional arguments are a map of dotted argument paths to whole-string wildcard patterns; all must match, and missing or non-string arguments do not match. These are literal string rules, not shell parsing or filesystem containment. Be explicit about tools or bypasses a proposed rule does not cover. Never claim a pack is a sandbox.\nWhen ready, show the COMPLETE final permission pack in one fenced json block with exactly id, name, description, rules. Every rule has tool, effect (allow, deny or ask), reason, and optionally arguments. Show all permissions including what remains allowed. End by telling the user: Review the entire final permission set before saving. The model may have added unwanted permissions or left gaps. Nothing is applied until you review it and save it in Permission settings.\nCurrent pack:\n${JSON.stringify(pack, null, 2)}`;
 }

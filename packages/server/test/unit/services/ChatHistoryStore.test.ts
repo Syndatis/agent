@@ -382,6 +382,19 @@ describe('ChatHistoryStore — compacted executor history survives a restart', (
     expect((await store.getHistory('profiling')).agentConfig).toEqual({ connectionId: 'c', mcpServers: ['rocprof-studio'], nativePlugins: ['knowledge-base'] });
     await store.close();
   });
+
+  test('a new working directory is added to the folders the chat may return to, with the one it replaces', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('cwd-grants'));
+    await store.initialize();
+    await store.write({ sessionId: 'old-row', agentConfig: { connectionId: 'c', projectDirectory: '/work/a' }, messages: [] });
+    await store.setWorkingDirectory('old-row', '/work/b');
+    expect((await store.getHistory('old-row')).agentConfig).toEqual({ connectionId: 'c', projectDirectory: '/work/b', grantedDirectories: ['/work/a', '/work/b'] });
+    await store.setGrantedDirectories('old-row', ['/work/a', '/work/b', '/work/c']);
+    await store.setWorkingDirectory('old-row', '/work/d');
+    await store.setWorkingDirectory('old-row', '/work/c');
+    expect((await store.getHistory('old-row')).agentConfig).toMatchObject({ projectDirectory: '/work/c', grantedDirectories: ['/work/a', '/work/b', '/work/c', '/work/d'] });
+    await store.close();
+  });
 });
 
 describe('ChatHistoryStore — what it hands back', () => {

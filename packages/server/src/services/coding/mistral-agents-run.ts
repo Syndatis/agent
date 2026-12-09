@@ -169,9 +169,12 @@ function savedEntry(entry: Entry): Entry {
 
 // ---- tools -------------------------------------------------------------------------------------
 
-/** The file and shell tools a run offers: all of them, or the reading ones only for a read-only run. */
+/**
+ * The file and shell tools a run offers: all of them, or the reading ones only for a read-only run.
+ * Not fs_cwd: each call runs in the run's directory afresh, so a move would not outlast the call.
+ */
 export function codingTools(readOnly: boolean): Tool[] {
-  const tools = [...createFileSystemPlugin().tools, ...createShellExecPlugin().tools];
+  const tools = [...createFileSystemPlugin().tools, ...createShellExecPlugin().tools].filter((tool) => tool.name !== 'fs_cwd');
   return readOnly ? tools.filter((tool) => tool.readOnly === true) : tools;
 }
 

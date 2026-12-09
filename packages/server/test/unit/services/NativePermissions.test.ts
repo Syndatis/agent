@@ -59,6 +59,26 @@ test('a matching allow rule skips decision review; deny still wins', async () =>
   expect(review).not.toHaveBeenCalled();
 });
 
+test('an ask rule waits for the user in rules-only mode too, without decision review', async () => {
+  const review = vi.fn(async (..._args: unknown[]) => scores());
+  const permissions = new NativePermissions(dir + '/permissions.json', review);
+  const settings = defaultSettings(); settings.activePackId = 'no-shell';
+  await permissions.saveSettings(settings);
+  const move = { name: 'fs_cwd', arguments: { path: '/srv/data' } };
+  const notice = vi.fn();
+  const allowed = permissions.authorize(move, { ...session, notice });
+  const request = await pending(permissions);
+  expect(request).toMatchObject({ tool: move, reason: expect.stringContaining('folder') });
+  expect(request.scores).toBeUndefined();
+  permissions.decide(request.id, true);
+  expect(await allowed).toEqual({ allowed: true });
+  const denied = permissions.authorize(move, session);
+  permissions.decide((await pending(permissions)).id, false);
+  expect((await denied).allowed).toBe(false);
+  expect(review).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining('fs_cwd needs approval'));
+});
+
 test('needsMoreContext retries once with user messages, then allows a low-risk call', async () => {
   const review = vi.fn().mockResolvedValueOnce(scores({ needsMoreContext: 0.9 })).mockResolvedValueOnce(scores());
   const permissions = await service(review);

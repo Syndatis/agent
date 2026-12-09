@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { getSubagentHost } from '@syndatis-agent/core/lib/subagent-host';
 import { getEffectiveWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
+import { createFileSystemPlugin } from '@syndatis-agent/core/plugins/builtin/file-system/index';
 import { ConnectionService, FileService, getRulesStore, getWorkspaceScope, RoundRobinHardwareQueue, RulesStore, setHardwareQueueProvider, setRulesStore, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 
 import { isEphemeralEvent } from '../../../src/instrumentation/event-log.js';
@@ -381,6 +382,76 @@ describe('ChatSession', () => {
     expect(session.getSnapshot().metadata).toMatchObject({
       projectDirectory: '/tmp/some-project',
     });
+  });
+});
+
+describe('ChatSession — fs_cwd', () => {
+  const cwdTool = () => createFileSystemPlugin().tools.find((tool) => tool.name === 'fs_cwd')!;
+  const store = () => ({
+    write: vi.fn().mockResolvedValue(undefined),
+    setWorkingDirectory: vi.fn().mockResolvedValue(undefined),
+    setGrantedDirectories: vi.fn().mockResolvedValue(undefined),
+  });
+
+  test('a move in one turn holds for the next, and the row keeps the folder and the grants', async () => {
+    const start = realpathSync(projectDir('chat-cwd-start-'));
+    const next = realpathSync(projectDir('chat-cwd-next-'));
+    const seen: unknown[] = [];
+    const cwd = cwdTool();
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn()
+        .mockImplementationOnce(async () => {
+          seen.push(getEffectiveWorkingDirectory());
+          await cwd.executor({ path: next });
+          seen.push(getEffectiveWorkingDirectory());
+          return { content: 'moved' };
+        })
+        .mockImplementationOnce(async () => {
+          seen.push(getEffectiveWorkingDirectory(), cwd.permissionExempt!({ path: start }));
+          return { content: 'back is free' };
+        }),
+    });
+    const history = store();
+    const agentConfig: Record<string, unknown> = { provider: 'openai', projectDirectory: start };
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation(), {
+      workingDirectory: start, historyStore: history as any, agentConfig,
+    });
+
+    await session.sendMessage('go elsewhere');
+    await session.sendMessage('and then');
+    expect(seen).toEqual([start, next, next, true]);
+    expect(session.getSnapshot().metadata).toMatchObject({ projectDirectory: next });
+    expect(history.setWorkingDirectory).toHaveBeenCalledWith('s1', next);
+    expect(history.setGrantedDirectories).toHaveBeenCalledWith('s1', [start, next]);
+    expect(agentConfig).toMatchObject({ projectDirectory: next, grantedDirectories: [start, next] });
+  });
+
+  test('a resumed chat may move back to the folders stored on its row, and only those', async () => {
+    const [a, b, c] = ['chat-cwd-a-', 'chat-cwd-b-', 'chat-cwd-c-'].map((prefix) => realpathSync(projectDir(prefix)));
+    let verdicts: boolean[] = [];
+    const cwd = cwdTool();
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        verdicts = [a, b, c].map((dir) => cwd.permissionExempt!({ path: dir }));
+        return { content: 'ok' };
+      }),
+    });
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation(), {
+      workingDirectory: b, historyStore: store() as any,
+      agentConfig: { provider: 'openai', projectDirectory: b, grantedDirectories: [a, 42] },
+    });
+    await session.sendMessage('where may I go?');
+    expect(verdicts).toEqual([true, true, false]);
+  });
+
+  test('the user pointing the chat at a folder grants it', async () => {
+    const [a, b] = ['chat-cwd-user-a-', 'chat-cwd-user-b-'].map((prefix) => realpathSync(projectDir(prefix)));
+    const history = store();
+    const session = new ChatSession('s1', fakeExecutor(), new SSEStreamInstrumentation(), {
+      workingDirectory: a, historyStore: history as any, agentConfig: { provider: 'openai' },
+    });
+    session.setWorkingDirectory(b);
+    expect(history.setGrantedDirectories).toHaveBeenCalledWith('s1', [a, b]);
   });
 });
 

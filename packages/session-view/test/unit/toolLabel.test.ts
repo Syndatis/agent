@@ -125,6 +125,11 @@ describe('describeToolCall', () => {
     expect(describeToolCall('Bash', { command: 'ls', description: 'List files', wfDescription: 'Narrated' })).toBe('Narrated');
   });
 
+  it('names the folder fs_cwd moves to, or that it only reports', () => {
+    expect(describeToolCall('fs_cwd', { path: '/srv/data' })).toBe('Move to /srv/data');
+    expect(describeToolCall('fs_cwd', {})).toBe('Show the working directory');
+  });
+
   it("uses a Claude Code tool's own description", () => {
     expect(describeToolCall('Bash', { command: 'cat /sys/class/hwmon/hwmon*/temp*_label', description: 'Read the GPU temperatures' }))
       .toBe('Read the GPU temperatures');

@@ -3,7 +3,7 @@ import { LLMAgent } from '../classes/LLMAgent.js';
 import { LLMExecutor, Response, StreamingChunk, Tool } from '../classes/LLMExecutor.js';
 import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
 import { isConnectionFailureMessage } from '../lib/provider-errors.js';
-import { runWithWorkingDirectory } from '../lib/working-directory.js';
+import { currentDirectoryGrants, DirectoryGrants, runWithWorkingDirectory } from '../lib/working-directory.js';
 import { appendKnowledgeContext, describeKnowledgeScope, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
 import { PROJECT_GUIDANCE_MARKER, renderProjectGuidance } from '../plugins/builtin/project-notes/index.js';
@@ -260,6 +260,10 @@ export default class StateMachineAgent extends LLMAgent {
      * server's own cwd, whose AGENTS.md / CLAUDE.md are not the run's project.
      */
     private workingDirectoryGiven = false;
+    /** See {@link directoryGrants}. */
+    private grants?: DirectoryGrants;
+    /** Where the run's first turn worked: fs_cwd may always return there. */
+    private homeDirectory?: string;
     /**
      * The project and task this run belongs to. A workflow launched from a
      * chat inherits it through the async context; one started from the API
@@ -715,6 +719,16 @@ export default class StateMachineAgent extends LLMAgent {
         this.workingDirectoryGiven = given;
     }
 
+    /**
+     * The folders this run may move to with fs_cwd without asking. Taken
+     * from the run that started it (a chat's tool call) the first time, so
+     * a workflow and its chat share one set; a run started on its own keeps
+     * a set of its own.
+     */
+    private directoryGrants(): DirectoryGrants {
+        return this.grants ??= currentDirectoryGrants() ?? new DirectoryGrants([this.workingDirectory]);
+    }
+
     /** See {@link workspaceScope}. The factory sets this from CreateAgentOptions. */
     public setWorkspaceScope(scope: WorkspaceScope | undefined): void {
         this.workspaceScope = scope;
@@ -944,7 +958,7 @@ export default class StateMachineAgent extends LLMAgent {
              // can pass project-relative paths like `src/foo.ts`
              // without thinking about cwd.
              const structuredTools = createFileStructuredTools(
-                 this.workingDirectory,
+                 () => this.workingDirectory,
                  currentStateObj.abilities,
              );
              structuredTools.forEach(registerTool);
@@ -1766,7 +1780,9 @@ export default class StateMachineAgent extends LLMAgent {
                      this.chunkHandler
                          ? this.getExecutor().executeStreaming(prompt, this.chunkHandler)
                          : this.getExecutor().execute(prompt),
-                 ),
+                 // fs_cwd moves the run, not just this turn. Grants come from the
+                 // enclosing run (the chat that started this workflow), else the run's own.
+                 { grants: this.directoryGrants(), home: this.homeDirectory ??= this.workingDirectory, onChange: (dir) => this.setWorkingDirectory(dir) }),
              ));
              // The executor's AbortController rejects with an
              // "Execution aborted" / "Execution interrupted" message

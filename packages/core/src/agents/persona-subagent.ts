@@ -614,6 +614,8 @@ export async function runPersonaSubagent(
         const delivered = report && report.trim() ? report : lastContent;
         return { ok: true, persona: personaId, report: delivered, turns };
       }),
+      // A frame of its own even with no directory: a move by the subagent is not its caller's.
+      {},
     )));
 
     host?.emit(

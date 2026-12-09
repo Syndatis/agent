@@ -32,6 +32,22 @@ describe('permission packs', () => {
     expect(checkRules(pack, { ...call, arguments: { command: 'ls' } })).toEqual({ allowed: true });
     expect(checkRules(pack, { name: 'fs_write', arguments: {} })).toEqual({ allowed: true });
   });
+  test('an ask rule makes the call wait for the user; deny wins over it and it wins over allow', () => {
+    const pack = validatePack({ id: 'custom', name: 'Custom', description: '', rules: [
+      { tool: 'fs_*', effect: 'allow', reason: 'files are fine' },
+      { tool: 'fs_cwd', effect: 'ask', reason: 'new folders need a look' },
+      { tool: 'fs_cwd', effect: 'deny', arguments: { path: '/etc*' }, reason: 'not there' },
+    ] });
+    expect(checkRules(pack, { name: 'fs_cwd', arguments: { path: '/srv/data' } })).toEqual({ allowed: true, ask: true, reason: 'new folders need a look' });
+    expect(checkRules(pack, { name: 'fs_cwd', arguments: { path: '/etc/ssh' } })).toEqual({ allowed: false, reason: 'not there' });
+    expect(checkRules(pack, { name: 'fs_read', arguments: { path: 'a' } })).toEqual({ allowed: true, skipReview: true });
+  });
+  test('the stricter predefined packs ask before an agent moves to a new folder; Unrestricted lets it', () => {
+    const packs = Object.fromEntries(defaultSettings().packs.map(p => [p.id, p]));
+    const move = { name: 'fs_cwd', arguments: { path: '/srv/data' } };
+    expect(checkRules(packs.unrestricted, move)).toEqual({ allowed: true });
+    for (const id of ['no-shell', 'no-native-writes']) expect(checkRules(packs[id], move), id).toMatchObject({ allowed: true, ask: true });
+  });
   test('patterns match whole strings, dotted paths and newlines, without regex syntax', () => {
     expect(matchesPattern('gh *', 'gh pr create\n--body text')).toBe(true);
     expect(matchesPattern('shell', 'my_shell')).toBe(false);
@@ -78,7 +94,7 @@ describe('permission packs', () => {
     expect(() => validateSettings({ ...settings, thresholds: { ...settings.thresholds, malicious: NaN } })).toThrow();
     expect(() => validateSettings({ ...settings, thresholds: { ...settings.thresholds, credentialLeak: 1.1 } })).toThrow();
     expect(() => validatePack({ ...settings.packs[0], silentlyAllowAll: true })).toThrow('unknown');
-    expect(() => validatePack({ ...settings.packs[0], rules: [{ tool: '*', effect: 'ask', reason: 'x' }] })).toThrow();
+    expect(() => validatePack({ ...settings.packs[0], rules: [{ tool: '*', effect: 'maybe', reason: 'x' }] })).toThrow('allow, deny or ask');
     expect(() => validateSettings({ ...settings, decision: { ...settings.decision, baseUrl: 'https://key@server/v1' } })).toThrow();
     expect(() => validateSettings({ ...settings, decision: { ...settings.decision, baseUrl: 'http://remote/v1' } })).toThrow();
   });
@@ -94,6 +110,7 @@ describe('permission packs', () => {
     expect(prompt).toContain('cannot save or activate');
     expect(prompt).toContain('Unmatched calls are allowed');
     expect(prompt).toContain('A matching allow rule allows the call without decision review');
+    expect(prompt).toContain('A matching ask rule makes the call wait for the user');
   });
 });
 

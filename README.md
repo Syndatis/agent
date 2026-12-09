@@ -52,9 +52,9 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
 - **Goals, queueing and steering.** Give a chat a goal it keeps working
   toward; send a message to a busy chat to run next or to fold into the
   current turn. A question can take one answer or several.
-- **Tool permissions.** Rule packs that allow or deny native tool calls, with
-  optional review of each call by a decision model and approval prompts in the
-  apps.
+- **Tool permissions.** Rule packs that allow, deny or ask about native tool
+  calls, with optional review of each call by a decision model and approval
+  prompts in the apps.
 - **MCP servers.** Local (`stdio`) and remote (Streamable HTTP, SSE) servers,
   mapped to abilities that workflows request.
 - **Upkeep.** A disk-space watch with an agent-driven cleanup, and a hardware

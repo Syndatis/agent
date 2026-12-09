@@ -128,13 +128,15 @@ export class NativePermissions {
       session.notice?.(`Denied ${call.name}: ${rule.reason}`);
       return rule;
     }
-    if (settings.mode === 'rules' || rule.skipReview) return { allowed: true };
     let scores: RiskScores | undefined;
     let reason: string;
-    // The review judges the call as it will run: the shortened copy is for the
-    // person reading the question, not for the model grading the risk.
-    const graded: ToolInvocation = { name: call.name, ...(call.description ? { description: call.description } : {}), arguments: call.arguments };
-    try {
+    // An ask rule goes to the user in either mode; the decision model has no say.
+    if (rule.ask) reason = rule.reason ?? 'The active permission pack asks before this call.';
+    else if (settings.mode === 'rules' || rule.skipReview) return { allowed: true };
+    else try {
+      // The review judges the call as it will run: the shortened copy is for the
+      // person reading the question, not for the model grading the risk.
+      const graded: ToolInvocation = { name: call.name, ...(call.description ? { description: call.description } : {}), arguments: call.arguments };
       if (JSON.stringify(graded).length > 24000) throw new Error('Tool arguments exceed the decision review limit.');
       const config = { ...settings.decision, apiKey: decisionApiKey(settings.decision) };
       scores = await this.review(config, graded, [], signal);
