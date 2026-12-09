@@ -146,6 +146,13 @@ pnpm build
 pnpm desktop:web:build  # bundles the web app into packages/server/public/
 ```
 
+If every `pnpm` command fails at once with
+`ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING`, your corepack is too old for pnpm 11
+(the one in Debian's and Ubuntu's `node-corepack` package can be). Run
+`export DISABLE_V8_COMPILE_CACHE=1` in that shell, and add it to `~/.profile`
+to keep it, or install a newer corepack (`npm install -g corepack@latest`) and
+run `corepack enable` again.
+
 Start the server. It needs a session secret of at least 32 characters, and the
 launch token below doubles as your first API key:
 
