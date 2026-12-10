@@ -99,10 +99,31 @@ credentials fail at once.
 An update runs these steps in the checkout and stops at the first that fails:
 
 1. fetch, and fast-forward the branch to the upstream commit (`git merge --ff-only`). A checkout on another branch, or with commits the upstream lacks, is refused and must be updated by hand; nothing is ever merged or rebased;
-2. `pnpm install --frozen-lockfile`;
+2. `pnpm install --frozen-lockfile`, or `--no-frozen-lockfile` in a checkout with local packages (below);
 3. `pnpm build`;
 4. `pnpm desktop:web:build`, when the server serves a web bundle (`packages/server/public` exists);
 5. the restart above: its type checks, then the restart itself.
+
+A checkout can hold workspace packages the repository does not track: a
+private extension checked out into `packages/`, gitignored there. pnpm lists
+them in `pnpm-lock.yaml`, so the lockfile on disk always differs from the
+committed one, and a frozen install would refuse them. The status names them
+(`localPackages`), and an update then:
+
+- sets the local lockfile aside when the new upstream commits change it (git
+  would refuse to fast-forward over it): a copy goes to
+  `~/.synagent/pnpm-lock.before-update.yaml`, the committed version goes back
+  in place, and the copy is put back if the merge fails. When the upstream
+  leaves the lockfile alone, it stays as it is;
+- installs with `--no-frozen-lockfile`: pnpm keeps the versions the lockfile
+  pins and adds what the local packages need, writing them into the lockfile
+  again. After a lockfile was set aside, a local package's dependencies are
+  resolved afresh within their ranges.
+
+`pnpm build` builds the local packages with the rest. A lockfile marked
+`skip-worktree` reads as unchanged to git, so it is not set aside; clear the
+flag on a checkout that updates this way. The local packages' own
+repositories are not updated.
 
 A failure keeps the old server running and is reported with its step and the
 end of the command's output. Updated files stay in the checkout. An automatic

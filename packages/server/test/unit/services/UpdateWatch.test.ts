@@ -207,6 +207,79 @@ describe('UpdateWatch', () => {
     expect((await h.watch.check()).error).toContain('git remote add upstream https://github.com/Syndatis/agent');
   });
 
+  describe('a checkout with a package the repository does not track', () => {
+    const lockfile = () => readFileSync(join(checkout, 'pnpm-lock.yaml'), 'utf8');
+    const copy = () => join(dir, 'pnpm-lock.before-update.yaml');
+    const push = () => { git(author, 'push', '--quiet', 'origin', 'main'); return git(author, 'rev-parse', 'HEAD'); };
+
+    /** As a server with a private extension has it: the package ignored, and listed in the lockfile. */
+    function withLocalPackage(): void {
+      writeFileSync(join(author, '.gitignore'), 'packages/private/\n');
+      writeFileSync(join(author, 'pnpm-lock.yaml'), 'lock v1\n');
+      mkdirSync(join(author, 'packages', 'core'), { recursive: true });
+      writeFileSync(join(author, 'packages', 'core', 'package.json'), '{}\n');
+      git(author, 'add', '.');
+      git(author, 'commit', '--quiet', '-m', 'workspace');
+      push();
+      git(checkout, 'pull', '--quiet', '--ff-only');
+      mkdirSync(join(checkout, 'packages', 'private'), { recursive: true });
+      writeFileSync(join(checkout, 'packages', 'private', 'package.json'), '{}\n');
+      writeFileSync(join(checkout, 'pnpm-lock.yaml'), 'lock v1\nprivate\n');
+    }
+
+    test('updates over an upstream lockfile change, keeping the local lockfile aside, and installs unfrozen', async () => {
+      withLocalPackage();
+      const h = harness();
+      commit(author, 'pnpm-lock.yaml', 'lock v2');
+      const tip = push();
+      expect(await h.watch.check()).toMatchObject({ behind: 1, dirty: true, localPackages: ['packages/private'] });
+      await h.watch.updateNow();
+      expect(await settled(h)).toMatchObject({ state: 'restarting', to: tip });
+      expect(lockfile()).toBe('lock v2\n');
+      expect(readFileSync(copy(), 'utf8')).toBe('lock v1\nprivate\n');
+      expect(h.steps[0]).toEqual(['pnpm', 'install', '--no-frozen-lockfile']);
+    });
+
+    test('keeps the local lockfile when the upstream leaves it alone', async () => {
+      withLocalPackage();
+      const h = harness();
+      upstreamCommits('second');
+      await h.watch.updateNow();
+      expect(await settled(h)).toMatchObject({ state: 'restarting' });
+      expect(lockfile()).toBe('lock v1\nprivate\n');
+      expect(existsSync(copy())).toBe(false);
+      expect(h.steps[0]).toEqual(['pnpm', 'install', '--no-frozen-lockfile']);
+    });
+
+    test('puts the local lockfile back when the merge is refused for another file', async () => {
+      withLocalPackage();
+      writeFileSync(join(checkout, 'README.md'), 'edited here\n');
+      const h = harness();
+      commit(author, 'README.md', 'edited upstream');
+      commit(author, 'pnpm-lock.yaml', 'lock v2');
+      push();
+      await h.watch.updateNow();
+      expect(await settled(h)).toMatchObject({ state: 'failed', step: 'Merging' });
+      expect(lockfile()).toBe('lock v1\nprivate\n');
+      expect(h.steps).toEqual([]);
+    });
+
+    test('without one, a changed lockfile is left alone and the install stays frozen', async () => {
+      commit(author, 'pnpm-lock.yaml', 'lock v1');
+      push();
+      git(checkout, 'pull', '--quiet', '--ff-only');
+      writeFileSync(join(checkout, 'pnpm-lock.yaml'), 'lock v1\nedited\n');
+      const h = harness();
+      commit(author, 'pnpm-lock.yaml', 'lock v2');
+      push();
+      await h.watch.updateNow();
+      expect(await settled(h)).toMatchObject({ state: 'failed', step: 'Merging' });
+      expect(lockfile()).toBe('lock v1\nedited\n');
+      expect(h.watch.status().localPackages).toBeUndefined();
+      expect(existsSync(copy())).toBe(false);
+    });
+  });
+
   test('the routes report, save settings, refuse bad ones and start an update', async () => {
     const h = harness();
     const app = express();

@@ -96,4 +96,11 @@ describe('UpdatesPanel', () => {
     expect(screen.getByText('TS2305: no exported member')).toBeTruthy();
     await waitFor(() => expect(api.getUpdateStatus).toHaveBeenCalled());
   });
+
+  it('names the local packages an update keeps', async () => {
+    api.getUpdateStatus.mockResolvedValue(status({ dirty: true, localPackages: ['packages/private'] }));
+    render(<UpdatesPanel onClose={vi.fn()} />);
+    expect(await screen.findByText('packages/private')).toBeTruthy();
+    expect(screen.getByText('Local packages')).toBeTruthy();
+  });
 });

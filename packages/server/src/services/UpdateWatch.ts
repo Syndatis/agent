@@ -13,6 +13,9 @@
  *   `pnpm install --frozen-lockfile`, `pnpm build`, the web bundle when the
  *   server serves one, and the restart checks (ServerRestart). A checkout
  *   with commits the upstream lacks is reported, never merged.
+ * - A checkout with workspace packages the repository does not track (a
+ *   private extension in `packages/`) has a lockfile that lists them: it is
+ *   set aside when the upstream changes it, and the install is not frozen.
  * - An automatic update waits until no session is running; one that failed
  *   is not tried again for the same upstream commit.
  */
@@ -92,6 +95,8 @@ export interface UpdateStatus {
   diverged: boolean;
   /** Tracked files changed in the checkout. */
   dirty: boolean;
+  /** Workspace packages the repository does not track; with any, the install is not frozen. */
+  localPackages?: string[];
   /** Running sessions an automatic update waits for. */
   waitingFor: number;
   update?: UpdateRun;
@@ -125,6 +130,7 @@ const WAITING_RECHECK_MS = 60_000;
 const GIT_TIMEOUT_MS = 120_000;
 const STEP_TIMEOUT_MS = 30 * 60_000;
 const MAX_COMMITS = 20;
+const LOCKFILE = 'pnpm-lock.yaml';
 const OUTPUT_TAIL = 12_000;
 const STDOUT_LIMIT = 1_000_000;
 
@@ -399,9 +405,11 @@ export class UpdateWatch {
       return { sha, subject, author, date };
     });
     const dirty = (await this.git(['status', '--porcelain', '--untracked-files=no'])).length > 0;
+    const localPackages = await this.localPackages();
     this.last = {
       config, checkedAt: new Date(this.now()).toISOString(), root: this.rootDir, remote, checkoutBranch,
       checkout, upstream, behind, commits, diverged: headBehind > 0 && headAhead > 0, dirty,
+      ...(localPackages.length ? { localPackages } : {}),
     };
   }
 
@@ -433,16 +441,25 @@ export class UpdateWatch {
       await this.inspect(config, true);
       if (this.last.diverged) throw new StepError(job.step, divergedMessage(this.last));
       job.to = this.last.upstream!;
+      const local = this.last.localPackages ?? [];
       if (this.last.checkout !== this.last.upstream && !(await this.contains(this.last.checkout!, this.last.upstream!))) {
         job.step = 'Merging';
         if (this.last.checkoutBranch !== config.branch) {
           throw new StepError(job.step, `The checkout has ${this.last.checkoutBranch ? `branch ${this.last.checkoutBranch}` : 'a detached HEAD'} out, not ${config.branch}; update it by hand.`);
         }
-        await this.step(job, 'git', ['merge', '--ff-only', '--quiet', `refs/remotes/${this.last.remote}/${config.branch}`], GIT_TIMEOUT_MS);
+        const aside = local.length ? await this.setLockfileAside(this.last.upstream!) : undefined;
+        try {
+          await this.step(job, 'git', ['merge', '--ff-only', '--quiet', `refs/remotes/${this.last.remote}/${config.branch}`], GIT_TIMEOUT_MS);
+        } catch (err) {
+          // The merge's own failure is the one to report; the copy stays where it was kept.
+          if (aside) await fs.copyFile(aside, path.join(root, LOCKFILE)).catch((copyErr) => console.warn(`[updates] could not put ${LOCKFILE} back from ${aside}:`, copyErr));
+          throw err;
+        }
       }
       job.to = await this.git(['rev-parse', 'HEAD']);
       job.step = 'Installing dependencies';
-      await this.step(job, 'pnpm', ['install', '--frozen-lockfile'], STEP_TIMEOUT_MS);
+      // The committed lockfile lacks the local packages, and a frozen install refuses a workspace member it does not list.
+      await this.step(job, 'pnpm', ['install', local.length ? '--no-frozen-lockfile' : '--frozen-lockfile'], STEP_TIMEOUT_MS);
       job.step = 'Building';
       await this.step(job, 'pnpm', ['build'], STEP_TIMEOUT_MS);
       if (existsSync(path.join(root, 'packages', 'server', 'public'))) {
@@ -475,6 +492,49 @@ export class UpdateWatch {
   private async step(job: UpdateRun, command: string, args: string[], timeoutMs: number): Promise<void> {
     const result = await this.run(command, args, this.rootDir!, timeoutMs);
     if (result.exitCode !== 0) throw new StepError(job.step!, `${command} ${args.join(' ')} failed (exit ${result.exitCode}).`, result.output);
+  }
+
+  /**
+   * Workspace packages (pnpm-workspace.yaml's `packages/*`) whose package.json
+   * the repository does not track: ignored or untracked, such as a private
+   * extension checked out into `packages/`.
+   */
+  private async localPackages(): Promise<string[]> {
+    const root = this.rootDir!;
+    let names: string[];
+    try {
+      names = await fs.readdir(path.join(root, 'packages'));
+    } catch {
+      return [];
+    }
+    const present = names.filter((name) => existsSync(path.join(root, 'packages', name, 'package.json'))).map((name) => `packages/${name}`);
+    if (!present.length) return [];
+    const tracked = new Set((await this.git(['ls-files', '--', ...present.map((p) => `${p}/package.json`)])).split('\n').filter(Boolean));
+    return present.filter((p) => !tracked.has(`${p}/package.json`)).sort();
+  }
+
+  /**
+   * Local packages put themselves into the lockfile, so it differs from the
+   * committed one, and git refuses to fast-forward over an upstream change to
+   * it. The lockfile is derived: the committed version goes back in place and
+   * the install adds the local packages again. The local copy is kept beside
+   * the update state (put back if the merge fails); when the upstream leaves
+   * the lockfile alone it stays as it is, with its versions.
+   */
+  private async setLockfileAside(upstream: string): Promise<string | undefined> {
+    if (!(await this.differs(['HEAD', '--', LOCKFILE])) || !(await this.differs(['HEAD', upstream, '--', LOCKFILE]))) return undefined;
+    const copy = path.join(path.dirname(this.stateFile), 'pnpm-lock.before-update.yaml');
+    await fs.mkdir(path.dirname(copy), { recursive: true });
+    await fs.copyFile(path.join(this.rootDir!, LOCKFILE), copy);
+    await this.git(['checkout', 'HEAD', '--', LOCKFILE], `Could not restore the committed ${LOCKFILE}`);
+    return copy;
+  }
+
+  /** Whether `git diff` finds a difference for `args`. */
+  private async differs(args: string[]): Promise<boolean> {
+    const result = await this.run('git', ['-C', this.rootDir!, 'diff', '--quiet', ...args], this.rootDir!, GIT_TIMEOUT_MS);
+    if (result.exitCode === 0 || result.exitCode === 1) return result.exitCode === 1;
+    throw new Error(`git diff ${args.join(' ')} failed: ${result.output.trim().split('\n').slice(-3).join(' ')}`);
   }
 
   private async contains(commit: string, ancestor: string): Promise<boolean> {

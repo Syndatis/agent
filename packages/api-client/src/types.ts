@@ -731,6 +731,8 @@ export interface UpdateStatus {
   /** The checkout has commits of its own and lacks upstream ones: no fast-forward. */
   diverged: boolean;
   dirty: boolean;
+  /** Workspace packages the repository does not track (a private extension); with any, the install is not frozen. */
+  localPackages?: string[];
   /** Running sessions an automatic update waits for. */
   waitingFor: number;
   update?: UpdateRun;

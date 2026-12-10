@@ -110,6 +110,7 @@ export default function UpdatesPanel({ onClose }: { onClose: () => void }) {
         {status && <dl className={styles.facts}>
           <dt>Running</dt><dd className={styles.sha}>{short(status.running)}</dd>
           <dt>Checkout</dt><dd><span className={styles.sha}>{short(status.checkout)}</span>{status.checkoutBranch ? ` on ${status.checkoutBranch}` : status.checkout ? ' (detached)' : ''}{status.dirty ? ', with uncommitted changes' : ''}</dd>
+          {!!status.localPackages?.length && <><dt>Local packages</dt><dd title="Not in the repository: the update keeps them, and installs without a frozen lockfile">{status.localPackages.join(', ')}</dd></>}
           <dt>Upstream</dt><dd><span className={styles.sha}>{short(status.upstream)}</span>{status.remote ? ` (${status.remote}/${status.config.branch})` : ''}</dd>
           <dt>Checked</dt><dd>{when(status.checkedAt)}</dd>
         </dl>}
