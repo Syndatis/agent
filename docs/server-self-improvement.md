@@ -44,7 +44,21 @@ abort the shutdown before the running tasks were recorded. With a saved
 `INVOCATION_ID` but no identifiable service, the server refuses rather than
 guess a unit name.
 
-Outside systemd, a detached process starts with the same executable, arguments,
+On macOS a server that a launchd job runs restarts through launchd. launchd
+names the job's label in `XPC_SERVICE_NAME`, but children inherit it and
+Terminal and editors set it too, so the label counts only when
+`launchctl print gui/<uid>/<label>` (or `user/<uid>/<label>`) reports this
+process's own pid. The server then shuts down itself, starts a detached shell
+that waits for its pid to go and runs `launchctl kickstart` on the job, and
+exits 0. Re-executing would leave the replacement outside the job: launchd
+records the job as exited, no longer keeps it alive, and loading it again
+starts a second server on a port already taken. Shutting down before the
+kickstart, rather than `kickstart -k`, keeps the graceful shutdown off
+launchd's exit timeout, which sends SIGKILL after a few seconds. The checks
+before a restart run `pnpm` with node's own directory first on `PATH`, since a
+launchd job gets `/usr/bin:/bin:/usr/sbin:/sbin` unless its plist sets one.
+
+Otherwise, a detached process starts with the same executable, arguments,
 directory and environment. It confirms module loading over IPC before 202.
 After the response finishes, the old process drains sessions and closes its
 listener. The child waits for the port to be free, initializes its stores and
