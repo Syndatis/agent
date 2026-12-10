@@ -21,6 +21,16 @@ const LLAMA_SERVER_MSG = 'Context size has been exceeded.';
 // compaction path really runs rather than declaring the history already fit.
 const LLAMA_PY_MSG = 'Requested tokens (153692) exceed context window of 4096';
 
+// Word text, not 'a'.repeat(n): js-tiktoken is quadratic on a run of one
+// character (~45 ms per 1,000 chars), which took these tests past 5 s on CI.
+function words(chars: number): string {
+    let text = '';
+    for (let i = 0; text.length < chars; i++) text += `word${i} `;
+    return text.slice(0, chars);
+}
+const STEP_BODY = words(1500);
+const BIG = words(40_000);
+
 function makeCompletingStream(chunks: string[]) {
     let i = 0;
     return {
@@ -46,7 +56,7 @@ function largeHistory(): any[] {
         { role: 'user', content: 'Read program.c includes header section' },
         ...Array.from({ length: 40 }, (_, i) => ({
             role: 'assistant',
-            content: `step ${i}: ` + 'a'.repeat(1500),
+            content: `step ${i}: ` + STEP_BODY,
         })),
         { role: 'assistant', content: 'Now I have everything I need.' },
         { role: 'user', content: 'continue' },
@@ -136,17 +146,17 @@ describe('numberless context overflow in the shared streaming path', () => {
         // No ceiling was stated and none was declared, so none was invented.
         expect(executor.getMaxContextSize()).toBeNull();
         expect(provider.payloads[1].length).toBeLessThan(provider.payloads[0].length);
-        expect(provider.payloads[1]).not.toContain('a'.repeat(1500));
+        expect(provider.payloads[1]).not.toContain(STEP_BODY);
     });
 
     it('streaming: falls back to the deterministic collapse when condensing cannot shrink', async () => {
         // One oversized message leaves the planner no middle to summarise;
         // the collapse path caps it at 20 K chars without needing a ceiling.
-        (executor as any).messages = [{ role: 'user', content: 'b'.repeat(40_000) }];
+        (executor as any).messages = [{ role: 'user', content: BIG }];
         const provider = mockProvider(executor, http500(LLAMA_SERVER_MSG));
 
         const response = await (executor as any).doExecPromptStreaming(
-            [{ role: 'user', content: 'b'.repeat(40_000) }],
+            [{ role: 'user', content: BIG }],
             () => {},
         );
 
@@ -276,7 +286,7 @@ describe('numberless context overflow in the shared streaming path', () => {
         expect(shortCollapse[0].data.collapsedChars).toBeGreaterThan(shortCollapse[0].data.originalChars);
 
         // A 40K history is capped at 20K chars and the full text is persisted.
-        (executor as any).messages = [{ role: 'user', content: 'b'.repeat(40_000) }];
+        (executor as any).messages = [{ role: 'user', content: BIG }];
         expect(await (executor as any).collapseAfterOverflow()).toBe(true);
         const capped = events.filter((e) => e.type === InstrumentationEventType.ContextCondensed).at(-1);
         expect(capped.data.collapsedChars).toBeLessThanOrEqual(20_000);
@@ -284,9 +294,9 @@ describe('numberless context overflow in the shared streaming path', () => {
 
         // The streaming path announces both the overflow and the fallback.
         events.length = 0;
-        (executor as any).messages = [{ role: 'user', content: 'b'.repeat(40_000) }];
+        (executor as any).messages = [{ role: 'user', content: BIG }];
         const provider = mockProvider(executor, http500(LLAMA_SERVER_MSG));
-        await (executor as any).doExecPromptStreaming([{ role: 'user', content: 'b'.repeat(40_000) }], () => {});
+        await (executor as any).doExecPromptStreaming([{ role: 'user', content: BIG }], () => {});
         expect(provider.calls).toBe(2);
         expect(events.some((e) => e.type === InstrumentationEventType.PromptExecutionError &&
             String(e.data).includes('Context overflow at provider'))).toBe(true);
