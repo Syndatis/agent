@@ -371,6 +371,10 @@ describe('StateMachineAgent - Context Overflow Handling', () => {
 
     expect(parse('request (217134 tokens) exceeds available context (140032)')).toBe(140032);
     expect(parse('maximum context length is 128000 tokens')).toBe(128000);
+    // Verbatim llama.cpp-server wording from the native-chat failure.
+    expect(parse('400 request (153692 tokens) exceeds the available context size (153600 tokens), try increasing it')).toBe(153600);
+    expect(parse('exceeds maximum context length (131072 tokens)')).toBe(131072);
+    expect(parse('Prompt 338826 > 262144 maximum context length')).toBe(262144);
     expect(parse('Internal server error')).toBeNull();
   });
 });

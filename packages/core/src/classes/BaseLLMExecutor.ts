@@ -7,7 +7,7 @@ import { convertToMarkdown } from '../lib/fileConverter.js';
 import { appendHistory, type ArchivedRange } from '../lib/history-archive.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
 import { InstrumentationEventType } from '../lib/instrumentation.js';
-import { isRateLimitError, isTransientProviderError } from '../lib/provider-errors.js';
+import { isContextOverflowMessage, isRateLimitError, isTransientProviderError, parseContextOverflowSizes } from '../lib/provider-errors.js';
 import { getSessionContext } from '../lib/session-context.js';
 import { COMPACTION_SUMMARY_PREFIX, isCompactionSummary, TikTokenService } from "../lib/token-counting/TikTokenService.js";
 import {
@@ -734,7 +734,13 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 if (this.isInterrupted) throw this.interruptError();
                 if (error instanceof Error && error.name === 'AbortError') throw error;
                 if (this.recoverFromRequestError(error)) continue;
-                if (compactions < 2 && await this.looksLikeContextOverflow(error)) {
+                // Overflow wins over the transient branch even when the
+                // provider sent a 5xx (llama.cpp server's "Context size has
+                // been exceeded."): waiting cannot make an over-long payload
+                // fit. Once the two compaction passes are spent, surface the
+                // error instead of retrying the same payload as a 5xx.
+                if (options.canRetry?.() !== false && await this.looksLikeContextOverflow(error)) {
+                    if (compactions >= 2) throw error;
                     compactions++;
                     if (!(await this.compactAfterOverflow(error))) throw error;
                     options.afterCompaction?.();
@@ -2642,10 +2648,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         const e = err as { code?: unknown; error?: { code?: unknown }; message?: unknown } | null;
         const code = e?.code ?? e?.error?.code;
         if (code === 'context_length_exceeded') return true;
-        const msg = String(e?.message ?? err ?? '');
-        return /maximum context length|context[ _-]?length[ _-]?exceeded|exceeds? the (available |maximum )?context|too many tokens|reduce the length of the messages|input is too long/i.test(
-            msg,
-        );
+        return isContextOverflowMessage(e?.message ?? err);
     }
 
     /**
@@ -2678,15 +2681,34 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      */
     protected overflowCompactionTarget(err: unknown): number {
         const msg = String((err as { message?: unknown } | null)?.message ?? err ?? '');
-        // OpenAI-style "maximum context length is N"; Mistral's "Prompt P > N maximum context length".
-        const stated = msg.match(/maximum context length is (\d+)/i)?.[1] ?? msg.match(/(\d+) maximum context length/i)?.[1];
-        const requested = msg.match(/requested (\d+) tokens/i)?.[1] ?? msg.match(/prompt (\d+) >/i)?.[1];
-        const limit = stated ? parseInt(stated, 10) : this.maxContextSize ?? 0;
+        const { ceiling, requested } = parseContextOverflowSizes(msg);
+        // The provider's own ceiling is authoritative. Teach it to this
+        // executor when the connection never declared one, so later turns
+        // get preflight and follow-up compaction instead of failing again.
+        if (ceiling && !this.maxContextSize) this.setMaxContextSize(ceiling);
+        const limit = ceiling ?? this.maxContextSize ?? 0;
         if (limit > 0) return Math.max(1024, Math.floor(limit * 0.5));
         // No stated or configured limit — the request size is the only
         // number we have; halving it is the best available guess.
-        if (requested) return Math.max(1024, Math.floor(parseInt(requested, 10) * 0.5));
+        if (requested) return Math.max(1024, Math.floor(requested * 0.5));
         return 0;
+    }
+
+    /**
+     * Our own calibrated estimate of the request currently in `messages`.
+     * `checkContextLimit` cannot supply it without a declared window: its
+     * `checkAgainst(null)` short-circuits to zero. Used only on the reactive
+     * overflow path, where the provider has told us the payload was too big
+     * even though it gave us no number to aim at.
+     */
+    private async estimatedPromptTokens(): Promise<number> {
+        try {
+            const model = this.getModel() || 'gpt-3.5-turbo';
+            const raw = await this.requestOverheadTokens(model) + await this.estimateTokensForMessages(this.messages);
+            return Math.ceil(raw * this.calibrationStore.getRatio(model));
+        } catch {
+            return 0;
+        }
     }
 
     /**
@@ -2695,10 +2717,19 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * the target derived from the error and reports whether anything
      * shrank (callers rebuild the request payload and retry only when
      * it did — retrying an identical payload would loop forever).
+     *
+     * A numberless error ("Context size has been exceeded.") has no stated
+     * ceiling and no request size, so the target comes from halving our own
+     * calibrated estimate of the refused payload. If that compaction cannot
+     * shrink the history, the deterministic collapse is the last resort.
      */
     protected async compactAfterOverflow(err: unknown): Promise<boolean> {
-        const target = this.overflowCompactionTarget(err);
-        if (target <= 0) return false;
+        let target = this.overflowCompactionTarget(err);
+        if (target <= 0) {
+            const estimate = await this.estimatedPromptTokens();
+            if (estimate > 0) target = Math.max(1024, Math.floor(estimate * 0.5));
+        }
+        if (target <= 0) return this.collapseAfterOverflow();
         this.instrumentation?.emit({
             type: InstrumentationEventType.PromptExecutionError,
             data: `Context overflow at provider — compacting history to ~${target} tokens and retrying`,
@@ -2706,11 +2737,42 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         });
         try {
             const result = await this.condenseContextIfNeeded('', { targetTokenLimit: target });
-            return result.condensingApplied;
+            if (!result.condensingApplied) return this.collapseAfterOverflow();
+            // A strategy that reports success but leaves the payload the
+            // same size has made no progress; try the deterministic path.
+            if (
+                typeof result.originalTokens === 'number' && typeof result.condensedTokens === 'number' &&
+                result.condensedTokens >= result.originalTokens
+            ) {
+                return this.collapseAfterOverflow();
+            }
+            return true;
         } catch (condenseErr) {
             console.warn(
                 `[${this.getName()}] overflow compaction failed:`,
                 condenseErr instanceof Error ? condenseErr.message : condenseErr,
+            );
+            return this.collapseAfterOverflow();
+        }
+    }
+
+    /**
+     * Last-resort overflow recovery with no ceiling and no planner: render
+     * the history into one capped user message, as StateMachineAgent does.
+     * Returns true only when the payload actually got smaller, so the caller
+     * never resends an identical request.
+     */
+    private async collapseAfterOverflow(): Promise<boolean> {
+        if (this.messages.length === 0) return false;
+        try {
+            const result = await this.collapseHistoryToSingleUserMessage('Compacted on overflow recovery');
+            // Fewer messages is not enough: the rendered roles and header can
+            // make a short history longer. Only a smaller payload is progress.
+            return result.collapsedChars < result.originalChars;
+        } catch (collapseErr) {
+            console.warn(
+                `[${this.getName()}] overflow history collapse failed:`,
+                collapseErr instanceof Error ? collapseErr.message : collapseErr,
             );
             return false;
         }
