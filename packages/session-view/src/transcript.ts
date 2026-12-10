@@ -97,6 +97,7 @@ export type Entry =
       before: number | null;
       after: number | null;
       strategy: string;
+      path?: GroupPath;
     }
   | {
       kind: 'notice';
@@ -111,6 +112,12 @@ export type Entry =
        * a new turn, so they auto-clear on the next send and carry a dismiss X.
        */
       transient?: boolean;
+      /**
+       * A status line rewritten in place while a run streams (a subagent
+       * still generating). It marks no moment in the flow, so work after it
+       * stays in the bubble above it.
+       */
+      live?: boolean;
     }
   | {
       /**
@@ -778,24 +785,18 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     case 'context_compacted':
     // The executor's own event, as a workflow run forwards it.
     case 'context_condensed': {
-      const marker: Extract<Entry, { kind: 'compaction' }> = {
+      // In the flow where it happened: the turn's next round opens a bubble
+      // after it (`bubbleAfterMarkers`). It used to go above the turn's
+      // bubble, so a compaction between two late rounds showed at the turn's top.
+      state.entries.push({
         kind: 'compaction',
         id: nextId(),
         ts,
         before: num(data.originalTokens),
         after: num(data.condensedTokens),
         strategy: str(data.strategy),
-      };
-      // Compaction can happen inside a provider's streaming retry. Keep the
-      // active assistant bubble last so subsequent deltas and the final
-      // message continue the same turn; placing the marker after it used to
-      // split one answer into two bubbles and duplicate the final text.
-      const last = state.entries[state.entries.length - 1];
-      if (last?.kind === 'assistant' && last.streaming) {
-        state.entries.splice(state.entries.length - 1, 0, marker);
-      } else {
-        state.entries.push(marker);
-      }
+        path: rootStep(state, event.emitter) ?? currentPath(state),
+      });
       return state;
     }
 
@@ -1253,7 +1254,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
           existing.content = content;
           existing.ts = ts;
         } else {
-          state.entries.push({ kind: 'notice', id: nextId(), ts, level: 'info', content, path });
+          state.entries.push({ kind: 'notice', id: nextId(), ts, level: 'info', content, path, live: true });
         }
         return state;
       }
@@ -1342,20 +1343,53 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
 
 // ---- helpers ----
 
+/**
+ * An entry that records a moment in a turn: a compaction, a notice, a live
+ * update. Work that comes after one is shown after it (`bubbleAfterMarkers`).
+ */
+function marksMoment(entry: Entry): boolean {
+  return entry.kind === 'compaction' || entry.kind === 'narration' || (entry.kind === 'notice' && !entry.live);
+}
+
+/**
+ * Whether work arriving after a marker may still go into `bubble`, above the
+ * marker. Only a reply still streaming its text or reasoning keeps it, so one
+ * answer is not cut in two (the marker then shows after that round). A bubble
+ * whose round ended in tool calls, or that was finalised, is closed: the next
+ * round opens its own bubble after the marker. Before, later rounds went back
+ * into the turn's first bubble and every notice of a long turn sat below it.
+ */
+function bubbleAfterMarkers(bubble: Assistant, marked: boolean): boolean {
+  if (!marked) return true;
+  const last = bubble.segments[bubble.segments.length - 1];
+  if (bubble.streaming && last !== undefined && last.kind !== 'tools') return true;
+  bubble.streaming = false;
+  return false;
+}
+
 /** The trailing streaming bubble for `source`, opening one if needed. */
 function streamingBubble(
   state: ViewState,
   source: string | undefined,
   path?: GroupPath,
 ): Extract<Entry, { kind: 'assistant' }> {
-  const last = state.entries[state.entries.length - 1];
-  if (
-    last?.kind === 'assistant' &&
-    last.streaming &&
-    last.source === source &&
-    samePath(last.path, path)
-  ) {
-    return last;
+  let marked = false;
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    const entry = state.entries[i];
+    if (marksMoment(entry) && samePath((entry as { path?: GroupPath }).path, path)) {
+      marked = true;
+      continue;
+    }
+    if (
+      entry.kind === 'assistant' &&
+      entry.streaming &&
+      entry.source === source &&
+      samePath(entry.path, path) &&
+      bubbleAfterMarkers(entry, marked)
+    ) {
+      return entry;
+    }
+    break;
   }
   const created: Extract<Entry, { kind: 'assistant' }> = {
     kind: 'assistant',
@@ -1671,8 +1705,10 @@ function currentPath(state: ViewState): GroupPath | undefined {
   for (let i = state.entries.length - 1; i >= 0; i--) {
     const path = (state.entries[i] as { path?: GroupPath }).path;
     if (path && path.length) return path;
-    // A root-level entry means the run has come back out of any nested box.
-    if (state.entries[i].kind === 'user') return undefined;
+    // A root-level turn or reply means the run has come back out of any
+    // nested box: a chat's notice after a subagent's box is the chat's own.
+    const kind = state.entries[i].kind;
+    if (kind === 'user' || kind === 'assistant') return undefined;
   }
   return undefined;
 }
@@ -1812,16 +1848,21 @@ function stepAssistant(
   path: GroupPath | undefined,
   source: string | undefined,
 ): Assistant {
+  let marked = false;
   for (let i = state.entries.length - 1; i >= 0; i--) {
     const entry = state.entries[i];
     if (entry.kind === 'assistant') {
-      if (samePath(entry.path, path)) return entry;
+      if (samePath(entry.path, path)) {
+        if (bubbleAfterMarkers(entry, marked)) return entry;
+        break;
+      }
       // A concurrent sibling's bubble is looked past: the step's own bubble
       // is further up, and its calls belong together.
       if (isSibling(state, entry.path, path)) continue;
       break;
     }
     if (entry.kind === 'user') break;
+    if (marksMoment(entry) && samePath((entry as { path?: GroupPath }).path, path)) marked = true;
   }
   return streamingBubble(state, source, path);
 }
