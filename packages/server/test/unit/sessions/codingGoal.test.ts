@@ -190,10 +190,12 @@ describe('a Claude Code chat', () => {
 describe('a Codex chat', () => {
   let log: string;
   let goals: string;
+  let slow: string;
   beforeEach(() => {
     // Codex's app-server, keeping thread goals in a file; every request is logged.
     log = join(dir, 'app-server.log');
     goals = join(dir, 'goals.json');
+    slow = join(dir, 'slow-get');
     const bin = join(dir, 'codex.cjs');
     writeFileSync(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -202,6 +204,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   const m = JSON.parse(line);
   if (m.method === 'initialized') return;
   if (m.method === 'initialize') { console.log(JSON.stringify({ id: m.id, result: {} })); return; }
+  // A test that leaves this file makes reading the goal take a while.
+  if (m.method === 'thread/goal/get' && fs.existsSync(${JSON.stringify(slow)})) setTimeout(() => answer(m), 400);
+  else answer(m);
+});
+function answer(m) {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ method: m.method, params: m.params }) + '\\n');
   const all = read(); const p = m.params || {}; let result = {};
   if (m.method === 'thread/goal/get') result = { goal: all[p.threadId] || null };
@@ -212,7 +219,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   if (m.method === 'thread/goal/clear') { result = { cleared: !!all[p.threadId] }; delete all[p.threadId]; }
   if (m.method !== 'thread/goal/get') fs.writeFileSync(${JSON.stringify(goals)}, JSON.stringify(all));
   console.log(JSON.stringify({ id: m.id, result }));
-});
+}
 `, { mode: 0o700 });
     vi.stubEnv('SYNDATIS_CODEX_BIN', bin);
   });
@@ -329,6 +336,22 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     await session.sendMessage('/goal Ship the parser');
     await rest(session);
     expect(runs.map((r) => [r.prompt, r.goal])).toEqual([['', { status: 'active', objective: 'Ship the parser' }]]);
+  });
+
+  it('shutdown waits for the goal read-back a finished run leaves running', async () => {
+    // The read-back starts a short-lived app-server after the run has ended;
+    // closing without it let that process write into a directory being removed.
+    let ran = false;
+    const session = await make('cx-shut', 'codex', async (run) => {
+      setOnThread('thread-7', run);
+      writeFileSync(slow, '');
+      ran = true;
+    }, { providerSessionId: 'thread-7' });
+    await session.sendMessage('/goal Ship the parser');
+    // Closed as soon as the run is over, without waiting for the session's save timer as `rest` does.
+    await vi.waitFor(() => expect(ran && (session as unknown as { active?: unknown }).active === undefined).toBe(true));
+    await session.shutdown();
+    expect(requests().map((r) => r.method)).toContain('thread/goal/get');
   });
 
   it('continuations answered with nothing pause the goal, on the thread too', async () => {

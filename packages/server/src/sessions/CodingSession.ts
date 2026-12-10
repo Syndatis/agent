@@ -147,6 +147,12 @@ export class CodingSession extends Session {
   /** See CodingRun.idleEndMs: set for an unattended (delegated) session. */
   private idleEndMs?: number;
   private writes: Promise<void> = Promise.resolve();
+  /**
+   * Goal bookkeeping left running after a run (a read-back through a
+   * short-lived Codex app-server): shutdown waits for it, or it writes to a
+   * store or directory that is already gone.
+   */
+  private readonly background = new Set<Promise<void>>();
   private checkpoint?: NodeJS.Timeout;
   private closed = false;
   private permissionQueue: Promise<unknown> = Promise.resolve();
@@ -342,7 +348,7 @@ export class CodingSession extends Session {
     const now = Date.now();
     if (now - this.lastGoalRefresh < 30_000) return;
     this.lastGoalRefresh = now;
-    void this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err));
+    this.inBackground(this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err)));
   }
   private lastGoalRefresh = 0;
   /** User goal changes in flight through a live run: Codex's echo of them is theirs, not the agent's. */
@@ -465,14 +471,19 @@ export class CodingSession extends Session {
       // Once the chat is free again, so a reply sent meanwhile is not refused.
       // The queue moves on after the goal's bookkeeping: a write it makes from
       // a short-lived app-server is refused while a new run holds the thread.
-      void this.goalAfterRun().finally(() => {
+      this.inBackground(this.goalAfterRun().finally(() => {
         // An agent that has just refused a run (quota, sign-in) is not sent the queue behind it: each message
         // would be one more request against the same refusal. They are handed back as not sent.
         if (this.status === 'error' && !resumesQueueAfterFailure(this.params.provider)) this.deliveries.clear('failed');
         else this.drainQueue();
-      });
+      }));
     });
     return this.active;
+  }
+
+  private inBackground(work: Promise<unknown>): void {
+    const settled: Promise<void> = work.then(() => {}, () => {}).finally(() => { this.background.delete(settled); });
+    this.background.add(settled);
   }
 
   /** A turn starts with `content`: what the goal's bookkeeping needs of it. */
@@ -676,7 +687,7 @@ export class CodingSession extends Session {
       const reason = goalCheckReason(text, this._goal?.text);
       this.emit({ type: 'notice', data: { level: 'info', message: reason ? `Goal not met yet: ${reason}` : `A stop hook sent Claude Code back to work: ${text}` } });
       // A goal the user set by typing /goal, or replaced: take it up now rather than when the run ends.
-      if (!reason) void this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err));
+      if (!reason) this.inBackground(this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err)));
     } else if (event.type === 'coding_delivered') {
       // The CLI took messages sent while it was busy: into the running turn
       // (steer) or as the turn it starts now (queue).
@@ -704,7 +715,7 @@ export class CodingSession extends Session {
       this.emit({ type: 'human_input_received', data: {} });
       this.emit({ type: 'done', data: { status: 'completed' } });
       // The run stays open for its background work; the goal's verdict is in already.
-      void this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err));
+      this.inBackground(this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err)));
     } else if (event.type === 'coding_turn_start') {
       // A finished background task woke the agent (a message the user sent
       // has already done this).
@@ -1140,6 +1151,7 @@ export class CodingSession extends Session {
     this.closed = true;
     this.interrupt();
     await this.active;
+    await Promise.all(this.background);
     await this.writes;
     await this.skills.dispose().catch(() => {});
     this.sseInstrumentation.closeAll();
