@@ -42,6 +42,9 @@ ver_ge() {
 
 random_hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
+# A word as it goes into a generated sh script.
+sh_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
 health() {
 	"$NODE" -e "fetch('http://127.0.0.1:$PORT/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))" 2>/dev/null
 }
@@ -64,6 +67,9 @@ check_prerequisites() {
 	fi
 	if have node; then
 		NODE=$(command -v node)
+		# fnm's node is in a per-shell directory that is deleted later, and the
+		# agent and the commands need a path that lasts.
+		case $NODE in */fnm_multishells/*) NODE=$("$NODE" -p 'process.execPath') ;; esac
 		nv=$("$NODE" -p 'process.versions.node')
 		major=${nv%%.*}
 		{ [ "$major" -ge 22 ] && [ "$major" -le 26 ]; } || die "Node.js $nv found; Syndatis Agent needs Node.js 22 to 26 (https://nodejs.org)."
@@ -78,6 +84,7 @@ check_prerequisites() {
 		say "Missing:$missing"
 		say "Install them, for example:"
 		say "  Node.js 22 to 26: https://nodejs.org, or: brew install node@24"
+		say "  (Homebrew does not link node@24; put it on PATH: export PATH=\"\$(brew --prefix node@24)/bin:\$PATH\")"
 		die "then run the installer again."
 	fi
 	say "git $gv, Node.js $nv, build tools: ok"
@@ -101,21 +108,27 @@ fetch_code() {
 choose_pnpm() {
 	pnpm_version=$("$NODE" -p "(require('$DIR/package.json').packageManager || '').split('@')[1].split('+')[0]")
 	export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+	# An older corepack runs pnpm through v8-compile-cache, which cannot run the
+	# dynamic import() in pnpm 11's entry file.
+	export DISABLE_V8_COMPILE_CACHE=1
 	if have corepack; then
 		PNPM="corepack pnpm@$pnpm_version"
+		runner="$(sh_quote "$(command -v corepack)") pnpm@$pnpm_version"
 	elif have pnpm && [ "$(pnpm --version 2>/dev/null)" = "$pnpm_version" ]; then
 		PNPM="pnpm"
 	else
 		PNPM="npx --yes pnpm@$pnpm_version"
+		runner="$(sh_quote "$(command -v npx)") --yes pnpm@$pnpm_version"
 	fi
-	# Package scripts call a bare `pnpm` (e.g. "build": "pnpm turbo build"), so
-	# put one on PATH for the build when the right version is not there already.
+	# Package scripts (e.g. "build": "pnpm turbo build") and the server's own
+	# restart and update steps call a bare `pnpm`: keep one beside the checkout.
+	PNPM_DIR=""
 	if [ "$PNPM" != pnpm ]; then
-		shim_dir=$(mktemp -d "${TMPDIR:-/tmp}/syndatis-pnpm.XXXXXX")
-		trap 'rm -rf "$shim_dir"' EXIT
-		printf '#!/bin/sh\nexec %s "$@"\n' "$PNPM" > "$shim_dir/pnpm"
-		chmod 755 "$shim_dir/pnpm"
-		PATH="$shim_dir:$PATH"
+		PNPM_DIR="$DIR/.synagent/bin"
+		mkdir -p "$PNPM_DIR"
+		printf '#!/bin/sh\nexport COREPACK_ENABLE_DOWNLOAD_PROMPT=0 DISABLE_V8_COMPILE_CACHE=1\nexec %s "$@"\n' "$runner" > "$PNPM_DIR/pnpm"
+		chmod 755 "$PNPM_DIR/pnpm"
+		PATH="$PNPM_DIR:$PATH"
 		export PATH
 	fi
 }
@@ -125,7 +138,8 @@ build() {
 	cd "$DIR"
 	# Node.js 24+ headers need C++20, but some native modules (tree-sitter 0.25)
 	# pin c++17 in their macOS xcode_settings and ship no darwin prebuilds.
-	# CXXFLAGS comes last on clang's command line, so this -std wins.
+	# CXXFLAGS comes last on clang's command line, so this -std wins. The agent
+	# gets it too, for the pnpm install of an in-app update.
 	CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-std=c++20"
 	export CXXFLAGS
 	step "Installing dependencies (pnpm $pnpm_version)"
@@ -198,10 +212,11 @@ install_service() {
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>HOME</key><string>$(xml_escape "$HOME")</string>
-		<key>PATH</key><string>$(xml_escape "$(dirname "$NODE"):$ORIG_PATH")</string>
+		<key>PATH</key><string>$(xml_escape "${PNPM_DIR:+$PNPM_DIR:}$(dirname "$NODE"):$ORIG_PATH")</string>
 		<key>HOST</key><string>127.0.0.1</string>
 		<key>PORT</key><string>$PORT</string>
 		<key>NODE_ENV</key><string>production</string>
+		<key>CXXFLAGS</key><string>$(xml_escape "$CXXFLAGS")</string>
 	</dict>
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -219,20 +234,35 @@ EOF
 		return
 	fi
 	loaded=no
-	launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 && loaded=yes
-	if [ "$loaded" = no ] && health; then
+	running=no
+	if job=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null); then
+		loaded=yes
+		printf '%s\n' "$job" | grep -q '^[[:space:]]*state = running$' && running=yes
+	fi
+	# Reload, so a changed plist (a new Node.js, port or path) takes effect.
+	if [ "$loaded" = yes ]; then
+		launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+		# bootout returns at once, while the server may take 15 s to shut down and
+		# launchd 20 s more to kill it; bootstrap fails until the job is gone.
+		i=0
+		while [ "$i" -lt 40 ] && { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || { [ "$running" = yes ] && health; }; }; do
+			i=$((i + 1))
+			sleep 1
+		done
+	fi
+	# This agent is unloaded now, so whatever still answers is something else.
+	if health; then
 		warn "something else already answers on port $PORT, so the agent was written but not started."
 		say "Stop that server, or choose another --port, then: launchctl bootstrap $DOMAIN \"$PLIST\""
 		SERVICE_STATE="agent written, not started: port $PORT is in use"
 		return
 	fi
-	# Reload, so a changed plist (a new Node.js, port or path) takes effect.
-	[ "$loaded" = yes ] && launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+	# A label once turned off with `launchctl disable` stays off until enabled.
+	launchctl enable "$DOMAIN/$LABEL" 2>/dev/null || true
 	i=0
-	# bootout returns before the old job is gone, and bootstrap fails until it is.
-	until launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; do
+	until err=$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1); do
 		i=$((i + 1))
-		[ "$i" -le 10 ] || die "launchctl could not load $PLIST; try: launchctl bootstrap $DOMAIN \"$PLIST\""
+		[ "$i" -le 10 ] || die "launchctl could not load $PLIST: $err"
 		sleep 1
 	done
 	i=0
@@ -269,8 +299,16 @@ install_desktop() {
 		DESKTOP_STATE="build failed"
 		return
 	fi
-	binary="$DIR/packages/desktop/src-tauri/target/release/syndatis-desktop-spike"
-	[ -x "$binary" ] || die "the desktop build finished without $binary."
+	# CARGO_TARGET_DIR or a build.target-dir in cargo's config moves the binary.
+	target_dir=$(cd "$DIR/packages/desktop/src-tauri" && cargo metadata --format-version 1 --no-deps 2>/dev/null |
+		"$NODE" -e "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { try { process.stdout.write(JSON.parse(s).target_directory); } catch {} })") || true
+	binary="${target_dir:-$DIR/packages/desktop/src-tauri/target}/release/syndatis-desktop-spike"
+	if [ ! -x "$binary" ]; then
+		[ "$DESKTOP" = yes ] && die "the desktop build finished without $binary."
+		warn "the desktop build finished without $binary; the web app at http://127.0.0.1:$PORT works without it."
+		DESKTOP_STATE="built, but $binary is missing"
+		return
+	fi
 	cat > "$BIN/syndatis-desktop" <<EOF
 #!/bin/sh
 # Joins the server the installer set up, signed in with the installer's API key.
@@ -309,7 +347,7 @@ EOF
 <dict>
 	<key>CFBundleName</key><string>$(xml_escape "$APP_NAME")</string>
 	<key>CFBundleDisplayName</key><string>$(xml_escape "$APP_NAME")</string>
-	<key>CFBundleIdentifier</key><string>com.syndatis.$SERVICE.desktop</string>
+	<key>CFBundleIdentifier</key><string>com.syndatis.$(printf '%s' "$SERVICE" | tr _ -).desktop</string>
 	<key>CFBundleExecutable</key><string>syndatis-desktop</string>
 	<key>CFBundleIconFile</key><string>icon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
@@ -392,6 +430,9 @@ main() {
 		shift
 	done
 	case "$PORT" in *[!0-9]*|'') die "--port takes a number." ;; esac
+	# The checkout's path goes into require(), the agent and the commands.
+	case $DIR in /*) ;; *) DIR=$PWD/$DIR ;; esac
+	case $BIN in /*) ;; *) BIN=$PWD/$BIN ;; esac
 	# It names the launchd label, the log and the application.
 	case "$SERVICE" in *[!A-Za-z0-9._-]*|'') die "SYNDATIS_SERVICE_NAME takes letters, digits, '.', '_' and '-'." ;; esac
 	if [ "$UNINSTALL" = yes ]; then uninstall; return; fi

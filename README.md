@@ -72,7 +72,9 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
   (newer, less tested), git 2.29 or newer, Node.js 22 to 26 and pnpm 11 (`corepack
   enable` picks the pinned version).
 - A C++ compiler, `make` and Python 3, which build the native modules (on
-  macOS: the Xcode Command Line Tools; on Windows: Python 3 and the Visual
+  macOS: the Xcode Command Line Tools, and with Node.js 24 or newer
+  `export CXXFLAGS=-std=c++20` before `pnpm install`, which the installer
+  does for you; on Windows: Python 3 and the Visual
   Studio C++ build tools). On Windows, agents
   run shell commands through Git for Windows' `sh.exe` (or `SYNDATIS_SH`).
 - For the desktop app and the tray manager: a Rust toolchain and the Tauri 2
