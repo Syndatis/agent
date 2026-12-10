@@ -52,13 +52,15 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
 - **Goals, queueing and steering.** Give a chat a goal it keeps working
   toward; send a message to a busy chat to run next or to fold into the
   current turn. A question can take one answer or several.
-- **Tool permissions.** Rule packs that allow or deny native tool calls, with
-  optional review of each call by a decision model and approval prompts in the
-  apps.
+- **Tool permissions.** Rule packs that allow, deny or ask about native tool
+  calls, with optional review of each call by a decision model and approval
+  prompts in the apps.
 - **MCP servers.** Local (`stdio`) and remote (Streamable HTTP, SSE) servers,
   mapped to abilities that workflows request.
-- **Upkeep.** A disk-space watch with an agent-driven cleanup, and a hardware
-  queue so two sessions do not benchmark on one GPU at once. The cleanup removes
+- **Upkeep.** A disk-space watch with an agent-driven cleanup, a hardware
+  queue so two sessions do not benchmark on one GPU at once, and optional
+  updates: the server can watch its upstream repository and, when asked,
+  pull, rebuild and restart itself. The cleanup removes
   only scratch and log folders and git-ignored build trees, never
   `.synagent/artifacts`, and a `.synagent-keep` file protects its folder. A
   detached workload keeps its slot until it stops, not until the run that
@@ -143,6 +145,13 @@ pnpm install            # also installs the shipped personas and workflows into 
 pnpm build
 pnpm desktop:web:build  # bundles the web app into packages/server/public/
 ```
+
+If every `pnpm` command fails at once with
+`ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING`, your corepack is too old for pnpm 11
+(the one in Debian's and Ubuntu's `node-corepack` package can be). Run
+`export DISABLE_V8_COMPILE_CACHE=1` in that shell, and add it to `~/.profile`
+to keep it, or install a newer corepack (`npm install -g corepack@latest`) and
+run `corepack enable` again.
 
 Start the server. It needs a session secret of at least 32 characters, and the
 launch token below doubles as your first API key:

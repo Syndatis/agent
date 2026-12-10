@@ -254,6 +254,8 @@ function byTool(tool: string, a: Record<string, unknown>): string | undefined {
       const where = pathArg(a.path);
       return `Search for "${clip(pattern, 60)}"${where ? ` in ${where}` : ''}`;
     }
+    case 'fs_cwd':
+      return withPath('Move to', a.path) ?? 'Show the working directory';
     case 'Glob':
     case 'fs_glob': {
       const pattern = text(a.pattern);

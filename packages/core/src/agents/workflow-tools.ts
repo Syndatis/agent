@@ -17,6 +17,7 @@
 
 import type { LLMExecutor, Tool, ToolParameter } from '../classes/LLMExecutor.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
+import { getExplicitWorkingDirectory } from '../lib/working-directory.js';
 import type { StateGraphConfig, WorkflowParameter } from '../types/state-machine.js';
 
 import { packageReport, runReport } from './workflow-report.js';
@@ -178,8 +179,10 @@ export function createWorkflowTools(
         // Precedence: pinned defaults < auto-filled project dir < LLM args.
         // `request` is fed to the HITL, not passed as a startWorkflow input.
         const inputs: Record<string, unknown> = { ...pinned };
+        // Where the caller works now: fs_cwd may have moved it since the tool was built.
+        const workingDirectory = getExplicitWorkingDirectory() ?? ctx.workingDirectory;
         for (const name of dirParamNames) {
-          if (ctx.workingDirectory) inputs[name] = ctx.workingDirectory;
+          if (workingDirectory) inputs[name] = workingDirectory;
         }
         for (const p of exposed) {
           if (p.name in args && args[p.name] !== undefined) {
@@ -199,7 +202,7 @@ export function createWorkflowTools(
 
           return JSON.stringify({
             ok: true,
-            output: packageReport(r.report ?? '', workflowId, ctx.workingDirectory, args.save_report_to),
+            output: packageReport(r.report ?? '', workflowId, workingDirectory, args.save_report_to),
           });
         }
 
@@ -213,7 +216,7 @@ export function createWorkflowTools(
         }
         const result = await spawnWorkflowOnExecutor(ctx.executor, config, inputs, {
           instrumentation: ctx.instrumentation,
-          workingDirectory: ctx.workingDirectory,
+          workingDirectory,
           descriptiveMode: ctx.descriptiveMode,
           answerAsHuman: ctx.answerAsHuman,
           registerChild: ctx.registerWorkflowChild,
@@ -230,7 +233,7 @@ export function createWorkflowTools(
           ok: true,
           output: {
             ...result.output,
-            ...packageReport(runReport(result.output), workflowId, ctx.workingDirectory, args.save_report_to),
+            ...packageReport(runReport(result.output), workflowId, workingDirectory, args.save_report_to),
           },
         });
       },

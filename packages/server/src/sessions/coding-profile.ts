@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import type { LLMExecutor, Tool, ToolExecutionResult } from '@syndatis-agent/core/classes/LLMExecutor';
 import OpenAILLMExecutor from '@syndatis-agent/core/classes/OpenAILLMExecutor';
+import { getExplicitWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 
 const CODING_TOOLS = new Set([
   'fs_read', 'fs_write', 'fs_edit', 'fs_search', 'fs_glob', 'shell_exec',
@@ -52,7 +53,9 @@ export function compactFileRead(tool: Tool, directory?: string): Tool {
       const lines = content === '' ? [] : content.split(/\r?\n/);
       if (content.endsWith('\n')) lines.pop();
       const file = typeof result.path === 'string' ? result.path : String(args.path);
-      const label = directory ? path.relative(directory, file) || path.basename(file) : file;
+      // Where the chat works now: fs_cwd may have moved it since the profile was applied.
+      const base = getExplicitWorkingDirectory() ?? directory;
+      const label = base ? path.relative(base, file) || path.basename(file) : file;
       const next = result.next_start_line ? `; next_start_line=${result.next_start_line}` : '';
       const range = lines.length ? `${first}-${first + lines.length - 1}` : 'empty';
       return {

@@ -102,6 +102,12 @@ export type Tool = {
      * what the model sees keep them.
      */
     volatileResultFields?: readonly string[];
+    /**
+     * True when this call reaches nothing the run does not have already, so
+     * the permission gate is not asked: `fs_cwd` back into a directory the
+     * session was given or granted.
+     */
+    permissionExempt?: (args: Record<string, unknown>) => boolean;
 }
 
 export type NormalMessage = {

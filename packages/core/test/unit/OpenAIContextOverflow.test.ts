@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import OpenAILLMExecutor from '../../src/classes/OpenAILLMExecutor.js';
+import { parseContextOverflowSizes } from '../../src/lib/provider-errors.js';
 
 /**
  * Reactive context-overflow compaction (OpenAILLMExecutor).
@@ -17,6 +18,12 @@ const OVERFLOW_MSG =
   "400 This model's maximum context length is 262144 tokens. However, you requested " +
   '338826 tokens (338826 in the messages, 0 in the completion). ' +
   'Please reduce the length of the messages or completion.';
+
+// Verbatim llama.cpp-server wording from the native-chat failure: the
+// ceiling is stated as "available context size", and the request size as
+// "request (N tokens)" — neither of the old OpenAI-only regexes matched.
+const LLAMA_CPP_OVERFLOW_MSG =
+  '400 request (153692 tokens) exceeds the available context size (153600 tokens), try increasing it';
 
 function makeCompletingStream(chunks: string[]) {
   let i = 0;
@@ -91,6 +98,71 @@ describe('OpenAILLMExecutor context-overflow auto-compaction', () => {
     const retried = JSON.stringify(payloads[1]);
     expect(retried).toContain('[compacted summary]');
     expect(retried).not.toContain('x'.repeat(500));
+  });
+
+  it('streaming: learns the llama.cpp window from the error, compacts to half and retries', async () => {
+    // The connection declared no contextWindow: the only way this request
+    // can recover is by parsing the ceiling out of the provider's error.
+    expect(executor.getMaxContextSize()).toBeNull();
+    const condense = vi.fn(async () => {
+      (executor as any).messages = [
+        { role: 'user', content: '[compacted summary]' },
+        { role: 'user', content: 'the question' },
+      ];
+      return { condensingApplied: true };
+    });
+    (executor as any).condenseContextIfNeeded = condense;
+
+    let attempt = 0;
+    const payloads: any[] = [];
+    (executor as any).openai = {
+      chat: {
+        completions: {
+          create: (params: any) => {
+            attempt++;
+            payloads.push(params.messages);
+            if (attempt === 1) return Promise.reject(new Error(LLAMA_CPP_OVERFLOW_MSG));
+            return Promise.resolve(makeCompletingStream(['recovered']));
+          },
+        },
+      },
+    };
+
+    const response = await (executor as any).doExecPromptStreaming(
+      [{ role: 'user', content: 'oversized payload' }],
+      () => {},
+    );
+
+    expect(response.content).toBe('recovered');
+    expect(attempt).toBe(2);
+    // Half of the 153600-token window the provider stated.
+    expect(condense).toHaveBeenCalledWith('', { targetTokenLimit: 76800 });
+    expect((executor as any).overflowCompactionTarget(new Error(LLAMA_CPP_OVERFLOW_MSG))).toBe(76800);
+    expect(executor.getMaxContextSize()).toBe(153600);
+    // The retry was rebuilt from the compacted history, not resent verbatim.
+    const retried = JSON.stringify(payloads[1]);
+    expect(retried).toContain('[compacted summary]');
+    expect(retried).not.toContain('x'.repeat(500));
+  });
+
+  it('does not learn a window from errors that merely contain a number', async () => {
+    // The two numbers in llama.cpp's message must not be confused: the
+    // ceiling is the smaller one, the refused request the larger one.
+    expect(parseContextOverflowSizes(LLAMA_CPP_OVERFLOW_MSG)).toEqual({
+      ceiling: 153600,
+      requested: 153692,
+    });
+
+    for (const message of [
+      '400 Bad Request: invalid parameter max_tokens at position 153692 (expected integer)',
+      '429 rate limit exceeded: 153692 requests per minute, retry after 60 seconds',
+      'prompt_execution_error: failed to parse tool arguments at character position 153692',
+    ]) {
+      const error = new Error(message);
+      await expect((executor as any).looksLikeContextOverflow(error)).resolves.toBe(false);
+      expect((executor as any).overflowCompactionTarget(error)).toBe(0);
+    }
+    expect(executor.getMaxContextSize()).toBeNull();
   });
 
   it('streaming: surfaces the original error when compaction cannot shrink anything', async () => {

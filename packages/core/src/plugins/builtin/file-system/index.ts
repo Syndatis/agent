@@ -7,7 +7,9 @@ import { StringDecoder } from 'string_decoder';
 import type { Tool } from '../../../classes/LLMExecutor.js';
 import { searchInWorker } from '../../../lib/regex-search.js';
 import { getToolAbortSignal } from '../../../lib/tool-abort.js';
-import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
+import {
+  changeWorkingDirectory, getEffectiveWorkingDirectory, getExplicitWorkingDirectory, switchableDirectories, workingDirectoryCovers,
+} from '../../../lib/working-directory.js';
 import { READ_TOOL_MAX_BYTES } from '../../../services/LongOutputStore.js';
 import { resolveInsideRoot } from '../../../services/path-confinement.js';
 import type { NativePlugin } from '../../types.js';
@@ -851,6 +853,62 @@ function createGlobTool(): Tool {
   };
 }
 
+/**
+ * `requested` when it is an absolute path with no `.`, `..` or doubled
+ * separators, else why not. Permission rules match the path as written and
+ * the user approves what they read, so both must name the folder the call
+ * goes to.
+ */
+function cwdTarget(requested: string): string | { error: string } {
+  // Not trimmed: a rule matching "/etc*" must not be passed by " /etc".
+  if (!path.isAbsolute(requested)) return { error: `Give an absolute path; the working directory is ${getEffectiveWorkingDirectory()}.` };
+  // A trailing separator is dropped unless the root is all there is ("/", "C:\\").
+  const bare = (p: string) => { const cut = p.replace(/[\\/]+$/, ''); return cut && path.isAbsolute(cut) ? cut : p; };
+  const normalized = bare(path.normalize(requested));
+  if (normalized !== bare(requested)) return { error: `Write the path without ".", ".." or doubled separators: ${normalized}` };
+  return normalized;
+}
+
+function createCwdTool(): Tool {
+  return {
+    name: 'fs_cwd',
+    description:
+      'Change your working directory: the folder the fs_* tools are confined to, relative paths resolve against, ' +
+      'and shell_exec runs in by default. Use it to work on files outside the current folder. ' +
+      'Moving to a folder you started in or already moved to (or anything inside one) needs no approval; ' +
+      'a new folder may need the user\'s approval, depending on their permission settings. ' +
+      'The move holds for the rest of the session until you move again. Without `path` it reports where you are and where you can move freely.',
+    parameters: [
+      { name: 'path', type: 'string', description: 'Absolute path of the folder to move to. Omit to see where you are.', required: false },
+    ],
+    // Reporting reaches nothing, a path the call refuses reaches nothing, and a folder the session has is not new.
+    permissionExempt: (args) => {
+      if (typeof args.path !== 'string' || !args.path.trim()) return true;
+      const target = cwdTarget(args.path);
+      return typeof target !== 'string' || workingDirectoryCovers(target);
+    },
+    executor: async (args: Record<string, unknown>) => {
+      const requested = typeof args.path === 'string' ? args.path : '';
+      if (!requested.trim()) {
+        return succeed({ cwd: getExplicitWorkingDirectory() ?? null, switchable: switchableDirectories() });
+      }
+      const target = cwdTarget(requested);
+      if (typeof target !== 'string') return fail(target.error);
+      const stat = await fs.stat(target).catch(() => null);
+      if (!stat) return fail(`No such folder: ${target}`);
+      if (!stat.isDirectory()) return fail(`Not a folder: ${target}`);
+      // The real path, so a grant and the confinement check agree on one name for the folder.
+      const real = await fs.realpath(target);
+      try {
+        const { previous } = changeWorkingDirectory(real);
+        return succeed({ cwd: real, previous: previous ?? null, switchable: switchableDirectories() });
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
 export function createFileSystemPlugin(): NativePlugin {
   const tools = [
     createReadTool(),
@@ -858,19 +916,21 @@ export function createFileSystemPlugin(): NativePlugin {
     createWriteTool(),
     createEditTool(),
     createGlobTool(),
+    createCwdTool(),
   ];
   return {
     name: 'file-system',
-    version: '0.3.0',
+    version: '0.4.0',
     description:
-      'Lightweight, in-process file system tools (read / search / write / edit / glob). ' +
-      'Provides file:read, file:search, file:write, file:edit and file:list abilities without an MCP server.',
+      'Lightweight, in-process file system tools (read / search / write / edit / glob / change directory). ' +
+      'Provides file:read, file:search, file:write, file:edit, file:list and file:cwd abilities without an MCP server.',
     abilities: {
       'file:read': ['fs_read', 'fs_search', 'fs_glob'],
       'file:search': ['fs_search', 'fs_glob'],
       'file:write': ['fs_write'],
       'file:edit': ['fs_edit'],
       'file:list': ['fs_glob'],
+      'file:cwd': ['fs_cwd'],
     },
     tools,
   };

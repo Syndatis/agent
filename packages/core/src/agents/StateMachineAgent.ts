@@ -2,8 +2,8 @@ import { getAbilityRegistry , AbilityRegistry } from '../abilities/AbilityRegist
 import { LLMAgent } from '../classes/LLMAgent.js';
 import { LLMExecutor, Response, StreamingChunk, Tool } from '../classes/LLMExecutor.js';
 import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
-import { isConnectionFailureMessage } from '../lib/provider-errors.js';
-import { runWithWorkingDirectory } from '../lib/working-directory.js';
+import { isConnectionFailureMessage, isContextOverflowMessage, parseContextWindowFromError } from '../lib/provider-errors.js';
+import { currentDirectoryGrants, DirectoryGrants, runWithWorkingDirectory } from '../lib/working-directory.js';
 import { appendKnowledgeContext, describeKnowledgeScope, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
 import { PROJECT_GUIDANCE_MARKER, renderProjectGuidance } from '../plugins/builtin/project-notes/index.js';
@@ -260,6 +260,10 @@ export default class StateMachineAgent extends LLMAgent {
      * server's own cwd, whose AGENTS.md / CLAUDE.md are not the run's project.
      */
     private workingDirectoryGiven = false;
+    /** See {@link directoryGrants}. */
+    private grants?: DirectoryGrants;
+    /** Where the run's first turn worked: fs_cwd may always return there. */
+    private homeDirectory?: string;
     /**
      * The project and task this run belongs to. A workflow launched from a
      * chat inherits it through the async context; one started from the API
@@ -715,6 +719,16 @@ export default class StateMachineAgent extends LLMAgent {
         this.workingDirectoryGiven = given;
     }
 
+    /**
+     * The folders this run may move to with fs_cwd without asking. Taken
+     * from the run that started it (a chat's tool call) the first time, so
+     * a workflow and its chat share one set; a run started on its own keeps
+     * a set of its own.
+     */
+    private directoryGrants(): DirectoryGrants {
+        return this.grants ??= currentDirectoryGrants() ?? new DirectoryGrants([this.workingDirectory]);
+    }
+
     /** See {@link workspaceScope}. The factory sets this from CreateAgentOptions. */
     public setWorkspaceScope(scope: WorkspaceScope | undefined): void {
         this.workspaceScope = scope;
@@ -944,7 +958,7 @@ export default class StateMachineAgent extends LLMAgent {
              // can pass project-relative paths like `src/foo.ts`
              // without thinking about cwd.
              const structuredTools = createFileStructuredTools(
-                 this.workingDirectory,
+                 () => this.workingDirectory,
                  currentStateObj.abilities,
              );
              structuredTools.forEach(registerTool);
@@ -1349,64 +1363,20 @@ export default class StateMachineAgent extends LLMAgent {
      * Detect whether an error message indicates a context window overflow.
      */
     private isContextOverflowError(errorMessage: string): boolean {
-        const lowerMessage = errorMessage.toLowerCase();
-        // Plain-substring fast path for the well-known OpenAI / API
-        // error codes. These appear verbatim in the wrapped error and
-        // give the cheapest possible check before falling through to
-        // the more permissive regex below.
-        const substrings = [
-            'context_length_exceeded',
-            'exceed_context_size',
-            'reduce the length of the messages',
-        ];
-        if (substrings.some((p) => lowerMessage.includes(p))) return true;
-
-        // Regex-form patterns for messages where the provider hand-rolled
-        // the prose:
-        //   - "exceeds the available context size (N tokens)" — llama.cpp / Syndatis
-        //   - "exceeds available context (N)"                  — older format
-        //   - "exceeds maximum context length (N)"             — OpenAI
-        //   - "model's maximum context length is N"            — OpenAI variant
-        //   - "context window of N tokens exceeded"            — Anthropic variant
-        // The intermediate words ("the", "available", "maximum", "size",
-        // "length", "window") all become optional via `(?: ...)?` groups
-        // so a future provider tweak doesn't silently slip past.
-        const patterns: RegExp[] = [
-            /exceeds?\s+(?:the\s+)?(?:available\s+|maximum\s+)?context(?:\s+size|\s+length|\s+window)?/i,
-            /context(?:\s+size|\s+length|\s+window)\s+(?:of\s+\d+\s+tokens\s+)?(?:is\s+)?exceeded/i,
-            /model'?s?\s+maximum\s+context\s+length/i,
-        ];
-        return patterns.some((re) => re.test(lowerMessage));
+        // The regexes live in lib/provider-errors.ts so the workflow agent
+        // and the executor recognise the same provider wordings, including
+        // llama.cpp server's numberless "Context size has been exceeded.".
+        return isContextOverflowMessage(errorMessage);
     }
 
     /**
      * Try to parse the available context size from a context overflow error message.
      * Returns the available context token count, or null if not parseable.
+     * The regexes live in lib/provider-errors.ts so the executor parses the
+     * same provider wordings as this agent.
      */
     private parseAvailableContextFromError(errorMessage: string): number | null {
-        // Most-permissive form first: `exceeds [the] [available] context
-        // [size|length] (N [tokens])`. Matches every variant we've seen
-        // from OpenAI ("exceeds maximum context length"),
-        // llama.cpp-server ("exceeds the available context size (130048 tokens)"),
-        // and lmstudio. The `\s*` between every word makes the
-        // intermediate "the"/"size" tokens optional without needing
-        // multiple regexes.
-        const match1 = errorMessage.match(
-            /exceeds\s+(?:the\s+)?(?:available\s+)?context(?:\s+size|\s+length)?\s*\(\s*(\d+)/i,
-        );
-        if (match1) return parseInt(match1[1], 10);
-
-        // Pattern: "maximum context length is N tokens"
-        const match2 = errorMessage.match(/maximum\s*context\s*length\s*is\s*(\d+)/i);
-        if (match2) return parseInt(match2[1], 10);
-
-        // Provider-specific: llama.cpp returns a structured payload
-        // with `n_ctx` alongside the message — surface it if the SDK
-        // serialised it into the message string.
-        const match3 = errorMessage.match(/n_ctx['"\s:=]+(\d+)/i);
-        if (match3) return parseInt(match3[1], 10);
-
-        return null;
+        return parseContextWindowFromError(errorMessage);
     }
 
     /**
@@ -1766,7 +1736,9 @@ export default class StateMachineAgent extends LLMAgent {
                      this.chunkHandler
                          ? this.getExecutor().executeStreaming(prompt, this.chunkHandler)
                          : this.getExecutor().execute(prompt),
-                 ),
+                 // fs_cwd moves the run, not just this turn. Grants come from the
+                 // enclosing run (the chat that started this workflow), else the run's own.
+                 { grants: this.directoryGrants(), home: this.homeDirectory ??= this.workingDirectory, onChange: (dir) => this.setWorkingDirectory(dir) }),
              ));
              // The executor's AbortController rejects with an
              // "Execution aborted" / "Execution interrupted" message
