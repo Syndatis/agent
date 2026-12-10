@@ -92,6 +92,9 @@ fetch_code() {
 choose_pnpm() {
 	pnpm_version=$("$NODE" -p "(require('$DIR/package.json').packageManager || '').split('@')[1].split('+')[0]")
 	export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+	# An older corepack (Debian/Ubuntu's node-corepack) runs pnpm through v8-compile-cache,
+	# which cannot run the dynamic import() in pnpm 11's entry file.
+	export DISABLE_V8_COMPILE_CACHE=1
 	if have corepack; then
 		PNPM="corepack pnpm@$pnpm_version"
 	elif have pnpm && [ "$(pnpm --version 2>/dev/null)" = "$pnpm_version" ]; then

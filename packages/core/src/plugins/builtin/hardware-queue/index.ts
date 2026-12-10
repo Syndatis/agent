@@ -1,6 +1,7 @@
 import type { Tool } from '../../../classes/LLMExecutor.js';
 import { getSessionContext } from '../../../lib/session-context.js';
 import { getToolAbortSignal } from '../../../lib/tool-abort.js';
+import { getToolCallerChain } from '../../../lib/tool-caller.js';
 import {
   getHardwareQueueProvider,
   type HardwareGrant,
@@ -74,8 +75,9 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
     'Queue for a shared hardware resource (gpu, cpu, disk, or any named resource) and wait until the ' +
     'scheduler grants it. The queue is shared by every session and grants round-robin ACROSS sessions, ' +
     'so no session hogs a resource: if session A queues tasks 1,2,3 and session B queues 4,5, they run ' +
-    '1,4,2,5,3. Actions: "acquire" (blocks until granted — do the work, then "release"), "release" ' +
-    '(free a grant by id, or every grant this session holds on a resource), "status" (queue depth and ' +
+    '1,4,2,5,3. Actions: "acquire" (blocks until granted — do the work, then "release"; asking again for a ' +
+    'resource you or the agent that started you already hold answers at once), "release" ' +
+    '(free a grant by id, or every grant you hold on a resource), "status" (queue depth and ' +
     'holders, returns immediately). For work that may outlive this turn, start a paused systemd user scope ' +
     'and pass its name as scope when acquiring each resource. The scope must be named syndatis-hw-<first 16 hex ' +
     'characters of SHA256(session ID)>-<unique-name>.scope, beside the server service with BindsTo and After ' +
@@ -138,6 +140,8 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
     const action = String(args.action ?? '').trim();
     const sessionId = getSessionContext()?.sessionId ?? 'anonymous';
     const resource = String(args.resource ?? '').trim();
+    const callers = getToolCallerChain();
+    const caller = callers[callers.length - 1];
 
     try {
       if (action === 'acquire') {
@@ -155,10 +159,18 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
             label: args.label ? String(args.label) : undefined,
             signal: getToolAbortSignal(),
             releaseGuard: args.scope ? hardwareScopeGuard(sessionId, String(args.scope)) : undefined,
+            holders: callers,
           });
+          const { reused, ...shown } = grant;
+          const note = reused
+            ? `You already held this grant (since ${grant.acquiredAt}); it is still yours. Release it once, when this work ends.`
+            : grant.nestedIn
+              ? `An agent you run under holds '${resource}' (grant ${grant.nestedIn}), so this grant shares its slot. Release it when your work ends; the outer grant stays held.`
+              : undefined;
           return JSON.stringify({
             ok: true,
-            grant,
+            grant: shown,
+            ...(note ? { note } : {}),
             queue: withOwnGrantIds(queue.status(resource), sessionId)[0],
           });
         } catch (err) {
@@ -190,8 +202,10 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
           return JSON.stringify({ ok, released: ok ? 1 : 0, ...(ok ? {} : { error: `No active grant '${grantId}'.` }) });
         }
         if (!resource) return fail('`release` needs either a `grant` id or a `resource` (frees every grant this session holds on it).');
-        // Free every grant this session holds on the resource.
-        const holders = (queue.status(resource)[0]?.holders ?? []).filter((h) => h.sessionId === sessionId);
+        // Free every grant this session holds on the resource, except one a
+        // parallel branch holds: its work is still running on the resource.
+        const holders = (queue.status(resource)[0]?.holders ?? []).filter((h) => h.sessionId === sessionId
+          && (!caller || !h.holder || h.holder === caller || h.holderChain?.includes(caller) === true));
         let released = 0;
         let pending = 0;
         for (const h of holders) {

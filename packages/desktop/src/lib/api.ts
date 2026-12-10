@@ -25,6 +25,7 @@ import {
   type ModelProvider,
   type RecordUpdates,
   type RequestOptions,
+  type UpdateConfigPatch,
   type WorkflowEditorSnapshot as WireWorkflowEditorSnapshot,
   type WorkflowEditResult,
   type WorkflowRegistryEntry as WireWorkflowRegistryEntry,
@@ -87,6 +88,10 @@ export type {
   TodoScopeKind,
   TodoSnapshot,
   TodoStatus,
+  UpdateCommit,
+  UpdateConfig,
+  UpdateRun,
+  UpdateStatus,
   WorkflowEditorMessage,
   WorkspaceOverviewData,
   WorkspaceScope,
@@ -512,6 +517,17 @@ export const getDiskStatus = () => sharedClient.getDiskStatus();
 export const saveDiskSettings = (patch: DiskConfigPatch) => sharedClient.saveDiskSettings(patch);
 /** Start a disk cleanup now, of `device` or of the fullest disk. */
 export const startDiskCleanup = (device?: string) => sharedClient.startDiskCleanup(device);
+
+// ---- updates from the upstream repository ----
+
+/** Where the server, its checkout and the upstream stand, as last checked. */
+export const getUpdateStatus = () => sharedClient.getUpdateStatus();
+/** Fetch the upstream repository now and compare. */
+export const checkForUpdates = () => sharedClient.checkForUpdates();
+/** Save the update settings given. */
+export const saveUpdateSettings = (patch: UpdateConfigPatch) => sharedClient.saveUpdateSettings(patch);
+/** Update, rebuild and restart the server now. */
+export const startUpdate = () => sharedClient.startUpdate();
 
 // ---- personas ----
 

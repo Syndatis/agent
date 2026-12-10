@@ -19,7 +19,7 @@ import {
 } from '@syndatis-agent/core/lib/subagent-host';
 import { runWithToolPermissionGate } from '@syndatis-agent/core/lib/tool-permissions';
 import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventCorrelator';
-import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
+import { DirectoryGrants, runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { appendKnowledgeContext, describeKnowledgeScope } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
 import { appendProjectContext, createProjectNotesPlugin } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
@@ -32,6 +32,7 @@ import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-q
 import { appendRules } from '@syndatis-agent/core/services/rules';
 import { appendStorageGuidance } from '@syndatis-agent/core/services/storage-guidance';
 import { appendTodoProtocol, getTodoHost, runWithTodoRun, todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
+import type { HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -48,7 +49,7 @@ import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARAL
 import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal } from './event-journal.js';
 import type { McpConnection } from './mcp-attach.js';
-import { PendingInput } from './pending-input.js';
+import { type InputAnswer, PendingInput } from './pending-input.js';
 import { RepoSkillReviewer } from './repo-skill-review.js';
 import { Session, SessionConflictError, type ShutdownOptions } from './Session.js';
 import type { ChatGoal, MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
@@ -188,6 +189,12 @@ export class ChatSession extends Session {
   private readonly mcpClient?: MCPClientWrapper;
   private readonly mcpConnections: McpConnection[];
   private workingDirectory?: string;
+  /**
+   * The folders this chat may move to with fs_cwd without asking: where it
+   * started, where the user pointed it, where it was allowed to go. Kept in
+   * agent_config.grantedDirectories, so a resumed chat keeps them.
+   */
+  private readonly directoryGrants: DirectoryGrants;
   /** The session that spawned this chat, when it was launched by another. */
   private readonly parentSessionId?: string;
   /** The project and task this chat is filed under; see ChatSessionOptions.scope. */
@@ -363,6 +370,11 @@ export class ChatSession extends Session {
     this._goal = options.goal ?? null;
     this.syncGoalTools();
     this.workingDirectory = options.workingDirectory;
+    const granted = options.agentConfig?.grantedDirectories;
+    this.directoryGrants = new DirectoryGrants(
+      [...(Array.isArray(granted) ? granted.filter((dir): dir is string => typeof dir === 'string') : []), options.workingDirectory],
+      (_dir, all) => this.keepGrants(all),
+    );
     this.syncHistoryArchive();
     this.parentSessionId = options.parentSessionId;
     this._scope = options.scope;
@@ -1111,6 +1123,8 @@ export class ChatSession extends Session {
           ? { ...(images.length > 0 ? { images } : {}), ...(audio.length > 0 ? { audio } : {}) }
           : undefined))),
         )),
+        // fs_cwd moves the chat, not only the rest of this turn.
+        { grants: this.directoryGrants, onChange: (dir) => this.moveTo(dir) },
       )));
       const turnTools = [...this.turnToolCalls.values()];
       // Persist ordered segments only when they add information over the
@@ -1199,13 +1213,21 @@ export class ChatSession extends Session {
     finally { unsubscribe(); this.permissionInput = undefined; }
   }
 
-  provideInput(option: string, _params?: Record<string, unknown>): boolean {
+  /**
+   * Put a question to the user mid-turn and wait for the answer (a workflow
+   * the chat runs as a tool stopping at a HumanInTheLoop state).
+   */
+  askUser(prompt: string, options: HumanInputOption[], signal: AbortSignal, answer: InputAnswer): Promise<string | null> {
+    return this.question.ask(prompt, options, signal, answer);
+  }
+
+  provideInput(option: string, params?: Record<string, unknown>): boolean {
     const permission = /^permission:(allow|deny):(.+)$/.exec(option);
     if (permission) {
       const row = nativePermissions.snapshot().pending.find(item => item.id === permission[2] && item.sessionId === this.id);
       return !!row && nativePermissions.decide(row.id, permission[1] === 'allow');
     }
-    return this.question.provide(option);
+    return this.question.provide(option, params);
   }
   /** Whether the current executor prompt carries an injected AGENTS.md block. */
   private agentsMdInjected = false;
@@ -1326,9 +1348,29 @@ export class ChatSession extends Session {
    */
   setWorkingDirectory(directory: string): void {
     this.workingDirectory = directory;
+    // Where the user points the chat is open to it from then on.
+    this.directoryGrants.add(directory);
+    if (this.historyMeta.agentConfig) this.historyMeta.agentConfig.projectDirectory = directory;
     this.syncHistoryArchive();
     this.syncNotesTools();
     this.refreshProjectContextInSystemPrompt();
+  }
+
+  /**
+   * The chat's agent moved itself with fs_cwd: the same as the user
+   * repointing it, kept on the row so a resume opens where it is now.
+   */
+  private moveTo(directory: string): void {
+    this.setWorkingDirectory(directory);
+    this.historyStore?.setWorkingDirectory(this.id, directory)
+      .catch((err) => console.warn(`[ChatSession ${this.id}] could not save the working directory:`, err));
+  }
+
+  /** The granted folders, in memory for a first write and on the row for a resume. */
+  private keepGrants(all: string[]): void {
+    if (this.historyMeta.agentConfig) this.historyMeta.agentConfig.grantedDirectories = all;
+    this.historyStore?.setGrantedDirectories(this.id, all)
+      .catch((err) => console.warn(`[ChatSession ${this.id}] could not save the granted folders:`, err));
   }
 
   /**

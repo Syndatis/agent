@@ -6,10 +6,18 @@ import {
 } from '@syndatis-agent/core/lib/instrumentation';
 import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventCorrelator';
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import type { HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { WorkflowManager } from '../services/WorkflowManager.js';
 
+import type { InputAnswer } from './pending-input.js';
 import type { SessionEvent } from './types.js';
+
+/**
+ * Put a question to the chat's user and wait: the chosen option, or null when
+ * it is withdrawn. `answer` hands the choice and its fields to the run.
+ */
+export type ChatAsker = (prompt: string, options: HumanInputOption[], signal: AbortSignal, answer: InputAnswer) => Promise<string | null>;
 
 /**
  * Runs a workflow attached to a chat as a tool, as a PROPER standalone
@@ -35,6 +43,7 @@ import type { SessionEvent } from './types.js';
  */
 export class ChatWorkflowRunner {
   private emit: (event: SessionEvent) => void = () => {};
+  private ask?: ChatAsker;
   /**
    * The execution currently running for this chat (if any). Tracked so the
    * chat's Stop button can cancel it: interrupting the chat executor alone
@@ -58,6 +67,15 @@ export class ChatWorkflowRunner {
   /** Point mirrored sub-workflow events at the owning chat session. */
   setEmitter(emit: (event: SessionEvent) => void): void {
     this.emit = emit;
+  }
+
+  /**
+   * How the run's questions reach the chat's user. A run started from a chat
+   * that stopped at a HumanInTheLoop state used to show nothing in the chat:
+   * model_optimizer's correctness question waited three hours unseen.
+   */
+  setAsker(ask: ChatAsker): void {
+    this.ask = ask;
   }
 
   /**
@@ -147,8 +165,13 @@ export class ChatWorkflowRunner {
           await this.waitUntil(() => this.workflowManager.isAwaitingInput(executionId!) || terminal());
         }
       } else {
-        // Non-iterative: run straight to a terminal status.
-        await this.waitUntil(terminal);
+        // Non-iterative: run to a terminal status, putting each question the
+        // run stops at to the chat's user.
+        for (;;) {
+          await this.waitUntil(() => terminal() || this.workflowManager.isAwaitingInput(executionId!));
+          if (terminal()) break;
+          await this.relayQuestion(workflowId, executionId, terminal);
+        }
       }
 
       const st = this.workflowManager.getExecutionStatus(executionId);
@@ -195,6 +218,39 @@ export class ChatWorkflowRunner {
       }
       this.activeExecutionId = null;
     }
+  }
+
+  /**
+   * Ask the chat's user the question the run waits on, and hand the answer to
+   * the run. Returns once the run no longer waits on it: answered here, from
+   * the run's own view, or the run ended.
+   */
+  private async relayQuestion(workflowId: string, executionId: string, terminal: () => boolean): Promise<void> {
+    const stillAsking = () => !terminal() && this.workflowManager.isAwaitingInput(executionId);
+    const pending = this.workflowManager.getPendingHumanInputEvent(executionId);
+    if (!pending || !this.ask) {
+      await this.waitUntil(() => !stillAsking());
+      return;
+    }
+    const data = pending.data as { prompt?: unknown; options?: unknown };
+    const options: HumanInputOption[] = (Array.isArray(data.options) ? data.options : []).map((o: any) => ({
+      name: String(o.name),
+      label: String(o.label ?? o.name),
+      ...(o.description ? { description: String(o.description) } : {}),
+      ...(Array.isArray(o.requiredParams) ? { requiredParams: o.requiredParams } : {}),
+    }));
+    const withdraw = new AbortController();
+    const watch = this.waitUntil(() => withdraw.signal.aborted || !stillAsking()).then(() => withdraw.abort());
+    const answer: InputAnswer = (option, params) =>
+      this.workflowManager.provideHumanInput(executionId, option, params) ? option : undefined;
+    try {
+      await this.ask(`The ${workflowId} workflow asks:\n\n${String(data.prompt ?? '')}`, options, withdraw.signal, answer);
+    } finally {
+      withdraw.abort();
+      await watch;
+    }
+    // Answered: wait for the run to take it before looking for the next question.
+    await this.waitUntil(() => !stillAsking());
   }
 
   /** Map a raw core instrumentation event to a chat `subworkflow_*` event. */

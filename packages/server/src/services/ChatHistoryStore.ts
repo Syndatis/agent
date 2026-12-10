@@ -733,15 +733,38 @@ export class ChatHistoryStore {
    * The chat's working directory lives inside agent_config.projectDirectory
    * (there is no column for it). `json_set` patches just that key so a resume
    * picks up the new directory; COALESCE guards a row with no config yet.
+   * The directory is also added to agent_config.grantedDirectories (seeded
+   * with the one it replaces) unless it is listed already, so the chat may
+   * move back to either with fs_cwd.
    */
   async setWorkingDirectory(sessionId: string, directory: string): Promise<void> {
     const db = this.assertReady();
+    const granted = `COALESCE(json_extract(agent_config, '$.grantedDirectories'), json_array(json_extract(agent_config, '$.projectDirectory')))`;
+    await db.run(
+      `UPDATE chat_history
+         SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.grantedDirectories', json_insert(${granted}, '$[#]', ?))
+       WHERE session_id = ?
+         AND NOT EXISTS (SELECT 1 FROM json_each(${granted}) WHERE value = ?)`,
+      [directory, sessionId, directory],
+    );
     await db.run(
       `UPDATE chat_history
          SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.projectDirectory', ?),
              updated_at = ${NOW}
        WHERE session_id = ?`,
       [directory, sessionId],
+    );
+  }
+
+  /** The folders a chat may move to with fs_cwd without asking (agent_config.grantedDirectories). */
+  async setGrantedDirectories(sessionId: string, directories: string[]): Promise<void> {
+    const db = this.assertReady();
+    await db.run(
+      `UPDATE chat_history
+         SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.grantedDirectories', json(?)),
+             updated_at = ${NOW}
+       WHERE session_id = ?`,
+      [JSON.stringify(directories), sessionId],
     );
   }
 

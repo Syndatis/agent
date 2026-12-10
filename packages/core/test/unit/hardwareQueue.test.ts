@@ -6,6 +6,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { ToolExecutionResult } from '../../src/classes/LLMExecutor.js';
 import { runWithSessionContext } from '../../src/lib/session-context.js';
 import { runWithToolAbortSignal } from '../../src/lib/tool-abort.js';
+import { runAsToolCaller } from '../../src/lib/tool-caller.js';
 import { createHardwareQueuePlugin, createHardwareQueueTool } from '../../src/plugins/builtin/hardware-queue/index.js';
 import {
   DEFAULT_ACQUIRE_TIMEOUT_MS,
@@ -555,5 +556,87 @@ describe('hardware_queue tool', () => {
       setHardwareQueueProvider(undefined);
     }
     expect(releaseSessionHardware('chat-2')).toBe(0);
+  });
+});
+
+/**
+ * A session id does not tell agents apart: a chat's persona subagents and a
+ * workflow's parallel branches share one. 25 stored "still queued" answers
+ * were an agent waiting behind a grant it held itself, for up to 30 minutes.
+ */
+describe('agents asking for what they or their callers hold', () => {
+  test('an agent asking again gets its own grant back at once', async () => {
+    const q = new RoundRobinHardwareQueue();
+    const first = await q.acquire('run', 'gpu', { holders: ['state'] });
+    const again = await q.acquire('run', 'gpu', { holders: ['state'], timeoutMs: 50 });
+    expect(again).toMatchObject({ id: first.id, reused: true });
+    expect(q.status('gpu')[0]).toMatchObject({ inUse: 1, waiters: [] });
+    expect(q.release(first.id)).toBe(true);
+    expect(q.status('gpu')[0].inUse).toBe(0);
+  });
+
+  test('a subagent of the holder gets a grant inside its slot, released on its own', async () => {
+    const q = new RoundRobinHardwareQueue();
+    const outer = await q.acquire('chat', 'gpu', { holders: ['chat-agent'] });
+    const inner = await q.acquire('chat', 'gpu', { holders: ['chat-agent', 'persona'], timeoutMs: 50 });
+    expect(inner).toMatchObject({ nestedIn: outer.id, slots: 0, holder: 'persona' });
+    expect(q.status('gpu')[0].inUse).toBe(1);
+    expect(q.release(inner.id)).toBe(true);
+    expect(q.getGrant(outer.id)).toBeDefined();
+    // Released with the outer grant when the subagent forgets.
+    const forgotten = await q.acquire('chat', 'gpu', { holders: ['chat-agent', 'persona'] });
+    q.release(outer.id);
+    expect(q.getGrant(forgotten.id)).toBeUndefined();
+  });
+
+  test('an agent takes over a grant its finished subagent left behind', async () => {
+    const q = new RoundRobinHardwareQueue();
+    const left = await q.acquire('chat', 'gpu', { holders: ['chat-agent', 'persona'] });
+    const taken = await q.acquire('chat', 'gpu', { holders: ['chat-agent'], timeoutMs: 50 });
+    expect(taken).toMatchObject({ id: left.id, reused: true, holder: 'chat-agent' });
+    expect(q.status('gpu')[0].inUse).toBe(1);
+  });
+
+  test('parallel branches of one session still take turns', async () => {
+    const q = new RoundRobinHardwareQueue();
+    const a = await q.acquire('run', 'gpu', { holders: ['run-agent', 'branch-1'] });
+    await expect(q.acquire('run', 'gpu', { holders: ['run-agent', 'branch-2'], timeoutMs: 20 }))
+      .rejects.toBeInstanceOf(HardwareQueueTimeoutError);
+    const b = q.acquire('run', 'gpu', { holders: ['run-agent', 'branch-2'] });
+    q.release(a.id);
+    expect((await b).holder).toBe('branch-2');
+  });
+
+  test('asking for more slots than the agent holds is refused, not queued behind itself', async () => {
+    const q = new RoundRobinHardwareQueue();
+    q.setCapacity('gpu', 2);
+    await q.acquire('run', 'gpu', { holders: ['state'] });
+    await expect(q.acquire('run', 'gpu', { holders: ['state'], slots: 2 })).rejects.toThrow(/already holds 1 slot/);
+    expect(q.status('gpu')[0].waiters).toEqual([]);
+  });
+
+  test('through the tool, release by resource leaves a parallel branch its grant', async () => {
+    const q = new RoundRobinHardwareQueue();
+    setHardwareQueueProvider(q);
+    try {
+      const tool = createHardwareQueueTool();
+      const as = (callers: string[], args: Record<string, unknown>) =>
+        runWithSessionContext({ sessionId: 'run', kind: 'workflow' }, () => {
+          const call = () => tool.executor(args);
+          const nest = callers.reduceRight<() => Promise<string | ToolExecutionResult>>(
+            (inner, id) => () => runAsToolCaller(id, inner), call);
+          return nest().then((r) => JSON.parse(toolText(r)));
+        });
+      const held = await as(['run-agent', 'branch-1'], { action: 'acquire', resource: 'gpu' });
+      const again = await as(['run-agent', 'branch-1'], { action: 'acquire', resource: 'gpu', timeout_seconds: 1 });
+      expect(again).toMatchObject({ ok: true, grant: { id: held.grant.id } });
+      expect(again.note).toMatch(/already held this grant/);
+      expect(again.grant.reused).toBeUndefined();
+      expect(await as(['run-agent', 'branch-2'], { action: 'release', resource: 'gpu' })).toMatchObject({ released: 0 });
+      expect(q.getGrant(held.grant.id)).toBeDefined();
+      expect(await as(['run-agent', 'branch-1'], { action: 'release', resource: 'gpu' })).toMatchObject({ released: 1 });
+    } finally {
+      setHardwareQueueProvider(undefined);
+    }
   });
 });

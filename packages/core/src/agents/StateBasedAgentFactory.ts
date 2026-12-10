@@ -236,6 +236,16 @@ export class StateBasedAgentFactory {
         params.set(key, value);
       }
     }
+    // A declared input the caller left out takes its default. Only the client
+    // forms filled them in, so a run started by a chat's or persona's workflow
+    // tool got a literal `${hardware}` in its prompts for every input the model
+    // did not pass.
+    for (const input of config.inputParameters ?? []) {
+      if (input.defaultValue === undefined) continue;
+      const params = agent.getStateParameters();
+      const given = params.get(input.name);
+      if (given === undefined || given === null) params.set(input.name, input.defaultValue);
+    }
 
     // Validate configuration
     agent.validateStateConfiguration();
@@ -338,12 +348,13 @@ export class StateBasedAgentFactory {
    */
   private createGlobalPromptGenerator(): (
     state: AgentState,
-    params: Map<string, unknown>
+    params: Map<string, unknown>,
+    memory?: WorkflowMemory
   ) => Promise<string> | string {
-    return (state: AgentState, params: Map<string, unknown>) => {
+    return (state: AgentState, params: Map<string, unknown>, memory?: WorkflowMemory) => {
       // Check if state has a custom prompt
       if (state.prompt) {
-        return substituteExpressions(state.prompt, params, this.expressionOptions());
+        return substituteExpressions(state.prompt, params, this.expressionOptions(memory));
       }
 
       // Generate a default prompt based on state type

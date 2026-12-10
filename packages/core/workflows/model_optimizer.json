@@ -1,8 +1,8 @@
 {
   "name": "model_optimizer",
-  "description": "Optimize a working model implementation in a given solution (Transformers, vLLM, llama.cpp, HRX+Loom or a standalone runtime), optionally against a reference implementation. Checks that the model runs (stops if not), checks the profiling tools (asks the user if they are missing), profiles every layer type for prefill and decode at shallow and ~40k-token depth, compares with the reference or with attainable rooflines, lists the slow kernels with their main cause, asks the user whether changes must be bit-exact or what PPL/KLD change is acceptable, then optimizes each slow stage in its own isolated lab until it is within 10% of the reference, near the roofline, or out of options, and ends with a final measurement and a report that gives each stage's diagnosis. Every step runs on the model the run is started with; an analysis model, a second-opinion model and external coding agents are optional overrides.",
+  "description": "Optimize a working model implementation in a given solution (Transformers, vLLM, llama.cpp, HRX+Loom or a standalone runtime), optionally against a reference implementation. Checks that the model runs (stops if not), checks the profiling tools, measures their overhead and tests the analysis scripts (asks the user if tools are missing), profiles every layer type for prefill and decode at shallow and ~40k-token depth, matches the reference cell by cell (a different quantization is measured or normalized, only shortcuts that change results are set aside) and computes attainable rooflines, cross-checks the analysis numbers, lists the slow kernels with their main cause, applies the correctness policy given as input (or asks after the analysis whether changes must be bit-exact or what PPL/KLD change is acceptable), then optimizes each slow stage in its own isolated lab until it is within 10% of the reference, near the roofline, or out of options, and ends with a final measurement and a report that gives each stage's diagnosis. Every step runs on the model the run is started with; an analysis model, a second-opinion model and external coding agents are optional overrides.",
   "version": "1.0.0",
-  "initialState": "verify_runs",
+  "initialState": "read_inputs",
   "descriptiveModeDefault": true,
   "defaultHistoryMode": "clear",
   "allowTrustedExpressions": true,
@@ -64,6 +64,45 @@
       "required": false,
       "multiline": true,
       "description": "A faster or known-good implementation of the same model to compare with, and how to run it. Leave empty to use roofline targets instead."
+    },
+    {
+      "name": "correctnessPolicy",
+      "type": "string",
+      "label": "Correctness policy (optional)",
+      "required": false,
+      "defaultValue": "",
+      "placeholder": "bit-exact",
+      "description": "bit-exact: every change keeps the outputs (logits) byte-identical. budget: changes may alter the numbers within the perplexity and KL divergence limits below. Leave empty to be asked after the analysis; a policy given here also shapes the diagnosis and the stage queue.",
+      "enum": [
+        "",
+        "bit-exact",
+        "budget"
+      ]
+    },
+    {
+      "name": "pplMaxRelPct",
+      "type": "number",
+      "label": "Max relative perplexity change, % (budget only)",
+      "required": false,
+      "defaultValue": 0.1,
+      "description": "With the budget policy: the largest relative perplexity change allowed against the unmodified implementation."
+    },
+    {
+      "name": "kldMax",
+      "type": "number",
+      "label": "Max mean KL divergence (budget only)",
+      "required": false,
+      "defaultValue": 0.001,
+      "description": "With the budget policy: the largest mean KL divergence allowed against the unmodified implementation."
+    },
+    {
+      "name": "userConstraints",
+      "type": "string",
+      "label": "Other constraints (optional)",
+      "required": false,
+      "multiline": true,
+      "defaultValue": "",
+      "description": "Stages to skip, priorities, files not to touch."
     },
     {
       "name": "hardware",
@@ -153,6 +192,23 @@
   ],
   "states": [
     {
+      "type": "Decision",
+      "name": "read_inputs",
+      "mode": "auto",
+      "description": "Read the correctness policy given as input, if any, in one spelling every later step compares against.",
+      "transitions": [
+        {
+          "name": "start",
+          "target": "verify_runs",
+          "description": "Start the campaign.",
+          "condition": "true",
+          "parameterMappings": {
+            "correctnessPolicy": "(function (v) { v = String(v || '').trim().toLowerCase().split('_').join('-').split(' ').join('-'); return v === 'bit-exact' || v === 'bitexact' ? 'bit-exact' : v === 'budget' ? 'budget' : ''; })(params.get('correctnessPolicy'))"
+          }
+        }
+      ]
+    },
+    {
       "type": "Operation",
       "name": "verify_runs",
       "historyMode": "clear",
@@ -170,7 +226,7 @@
         "memory:write",
         "internet:fetch"
       ],
-      "prompt": "You lead a model optimization campaign. It optimizes an implementation that already works. It does not implement or repair a model from scratch.\n\nProject directory: ${projectFolder}\nSolution: ${solution}\nModel: ${model}\nBuild and run commands (empty: work them out): ${runCommand || '(not given)'}\nTarget workload: ${workload}\nReference implementation (may be empty): ${referenceImpl || '(none)'}\nHardware: ${hardware}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\nSTEP 1 - KNOWLEDGE. Ask the knowledge base one or two questions about this model, this solution and this hardware, and read the project's AGENTS.md / CONTRIBUTING.md / README for its build, benchmark and correctness conventions.\n\nSTEP 2 - WORK AREAS. Pick a short campaign slug (model + solution, e.g. `qwen4-35b-hrx`). Artifact folder: `<project>/.synagent/artifacts/model-optimizer/<slug>/`. Scratch folder: `<project>/.synagent/scratch/model-optimizer/<slug>/`. Create a dedicated git branch or worktree for the campaign's code changes (never the default branch, and leave the user's uncommitted work alone). Record the base revision.\n\nSTEP 3 - BUILD AND RUN, with no source edits. Run:\n - a prompt of about ${shallowContext} tokens, then greedy decode of at least 32 tokens;\n - about ${deepContext} tokens of real text (not a repeated paragraph), then greedy decode of at least 32 tokens.\nCheck that both finish, that the output is coherent, and that nothing silently degrades: ops meant for the accelerator running on the CPU, unsupported-op warnings, out-of-memory retries.\nIf a reference implementation is given, run it on the same token IDs and compare the prompt token IDs, the first greedy tokens, and the final logits when both can expose them. Small numerical differences are fine; a different tokenization, broken text or a crash is not.\nYou may fix the invocation (flags, environment, paths, a missing build option). You must NOT change model or kernel source to make it run: if it only works after a source fix, it is not runnable for this campaign. Report the failure with its evidence instead.\n\nSTEP 4 - DETERMINISM BASELINE. Run the shallow case twice with identical settings and check whether the tokens (and the logits, if available) are identical. Later steps compare against this, so a baseline that is not deterministic must be known before any change is blamed for a difference.\n\nSTEP 5 - Write `00-RUNS.md` in the artifact folder: commands, revisions, model file hashes, environment, outputs, the comparison with the reference and the determinism result.\n\nCall `submit_runs`. Set runsOk to true only if the implementation runs correctly in both cases.",
+      "prompt": "You lead a model optimization campaign. It optimizes an implementation that already works. It does not implement or repair a model from scratch.\n\nProject directory: ${projectFolder}\nSolution: ${solution}\nModel: ${model}\nBuild and run commands (empty: work them out): ${runCommand || '(not given)'}\nTarget workload: ${workload}\nReference implementation (may be empty): ${referenceImpl || '(none)'}\nHardware: ${hardware}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\nSTEP 1 - KNOWLEDGE. Ask the knowledge base one or two questions about this model, this solution and this hardware, and read the project's AGENTS.md / CONTRIBUTING.md / README for its build, benchmark and correctness conventions.\n\nSTEP 2 - WORK AREAS. Pick a short campaign slug (model + solution, e.g. `qwen4-35b-hrx`). Artifact folder: `<project>/.synagent/artifacts/model-optimizer/<slug>/`. Scratch folder: `<project>/.synagent/scratch/model-optimizer/<slug>/`. Create a dedicated git worktree for the campaign's code changes (never the default branch, and leave the user's uncommitted work alone). Record the base revision. Every code change of the campaign goes into that worktree and every candidate build into a folder of the campaign's own. List as PROTECTED the trees and builds this campaign must not edit, rebuild, reset or check out: the user's checkout, a build the user prepared, the reference, and anything the user's constraints name. For each, record how to show it is untouched (git revision and `git status --porcelain`, SHA-256 of the built libraries and binaries), take that evidence now, and write it into 00-RUNS.md.\n\nSTEP 3 - BUILD AND RUN, with no source edits. Run:\n - a prompt of about ${shallowContext} tokens, then greedy decode of at least 32 tokens;\n - about ${deepContext} tokens of real text (not a repeated paragraph), then greedy decode of at least 32 tokens.\nCheck that both finish, that the output is coherent, and that nothing silently degrades: ops meant for the accelerator running on the CPU, unsupported-op warnings, out-of-memory retries.\nIf a reference implementation is given, run it on the same token IDs and compare the prompt token IDs, the first greedy tokens, and the final logits when both can expose them. Small numerical differences are fine; a different tokenization, broken text or a crash is not. Check that both run the same model weights (file hashes, a revision, or the same source checkpoint) and record any difference; a different quantization or a repacked format in the reference is expected and handled when it is profiled.\nYou may fix the invocation (flags, environment, paths, a missing build option). You must NOT change model or kernel source to make it run: if it only works after a source fix, it is not runnable for this campaign. Report the failure with its evidence instead.\n\nSTEP 4 - DETERMINISM BASELINE. Run the shallow case twice with identical settings and check whether the tokens (and the logits, if available) are identical. Later steps compare against this, so a baseline that is not deterministic must be known before any change is blamed for a difference.\n\nSTEP 5 - Write `00-RUNS.md` in the artifact folder: commands, revisions, model file hashes, environment, outputs, the comparison with the reference and the determinism result.\n\nCall `submit_runs`. Set runsOk to true only if the implementation runs correctly in both cases.",
       "requiredTransition": "submit_runs",
       "requiredParams": [
         {
@@ -200,7 +256,7 @@
         {
           "name": "campaignBranch",
           "type": "string",
-          "description": "Branch or worktree path holding the campaign's code changes, and the base revision.",
+          "description": "The campaign branch and its base revision.",
           "required": true
         },
         {
@@ -208,6 +264,18 @@
           "type": "boolean",
           "description": "True if two identical runs of the unmodified build gave identical outputs.",
           "required": true
+        },
+        {
+          "name": "worktreeDir",
+          "type": "string",
+          "required": true,
+          "description": "Absolute path of the campaign's own worktree: the only place the campaign changes code."
+        },
+        {
+          "name": "protectedTrees",
+          "type": "string",
+          "required": true,
+          "description": "Paths the campaign must not edit, rebuild, reset or check out, each with its recorded state (revision, clean status, library SHA-256) and the command that checks it; '(none)' if there are none."
         }
       ],
       "targetState": "runs_gate"
@@ -257,7 +325,7 @@
         "internet:search",
         "internet:fetch"
       ],
-      "prompt": "Check that DETAILED profiling works for this solution before the campaign relies on it.\n\nSolution: ${solution}. Project: ${projectFolder}. Hardware: ${hardware}.\nRun report: ${runReport}\nArtifact folder: ${artifactDir}\n${toolHint ? 'The user says where to find tools: ' + toolHint : ''}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\nThe campaign needs, for both prefill and decode:\n 1. per-kernel (per-dispatch) device timestamps, not only end-to-end time;\n 2. a way to attribute each kernel to a layer and a layer type (op or graph node names, markers or ranges, or dispatch order matched against the compute graph);\n 3. the host side: gaps between dispatches, synchronizations, host round trips, ops that fall back to the CPU;\n 4. for kernel work later: hardware counters or an instruction-level trace (occupancy, bandwidth, ATT/SQTT) on at least one dispatch.\n\nCandidates, by solution. Check which exist here and WORK; finding a binary is not enough:\n - ROCm: rocprofv3 (kernel trace, counters, ATT), the rocprof-studio MCP tools (capture_*, profile_*, wave_*, tuning_*), roctracer markers;\n - llama.cpp / ggml: the backend's op timing or perf logger (e.g. GGML_VK_PERF_LOGGER for Vulkan), `test-backend-ops perf`, `llama-bench`, graph dumps for the op-to-layer map;\n - HRX / Loom: the native profiler build and its dispatch timestamps (ask the knowledge base where it lives), loom-serve traces;\n - Transformers / PyTorch: torch.profiler with record_function ranges per module, Chrome trace export;\n - vLLM: its torch profiler hooks (VLLM_TORCH_PROFILER_DIR), layer-wise profiling, a system profiler on the engine process;\n - NVIDIA hardware: nsys, ncu.\n\nSMOKE CAPTURE: profile one short prefill and a few decode steps, and show that you can produce a per-kernel table with layer attribution from it. Save the commands and a sample of the output in `${artifactDir}/01-TOOLS.md`.\n\nCall `submit_tools`. Set toolsOk to true only if requirements 1-3 work. A missing requirement 4 is a note, not a failure.",
+      "prompt": "Check that DETAILED profiling works for this solution before the campaign relies on it.\n\nSolution: ${solution}. Project: ${projectFolder}. Hardware: ${hardware}.\nRun report: ${runReport}\nArtifact folder: ${artifactDir}\n${toolHint ? 'The user says where to find tools: ' + toolHint : ''}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\nThe campaign needs, for both prefill and decode:\n 1. per-kernel (per-dispatch) device timestamps, not only end-to-end time;\n 2. a way to attribute each kernel to a layer and a layer type (op or graph node names, markers or ranges, or dispatch order matched against the compute graph);\n 3. the host side: gaps between dispatches, synchronizations, host round trips, ops that fall back to the CPU;\n 4. for kernel work later: hardware counters or an instruction-level trace (occupancy, bandwidth, ATT/SQTT) on at least one dispatch;\n 5. the cost of profiling itself: how much each profiling mode slows the work down.\n\nCandidates, by solution. Check which exist here and WORK; finding a binary is not enough:\n - ROCm: rocprofv3 (kernel trace, counters, ATT), the rocprof-studio MCP tools (capture_*, profile_*, wave_*, tuning_*), roctracer markers;\n - llama.cpp / ggml: the backend's op timing or perf logger (e.g. GGML_VK_PERF_LOGGER for Vulkan), `test-backend-ops perf`, `llama-bench`, graph dumps for the op-to-layer map;\n - HRX / Loom: the native profiler build and its dispatch timestamps (ask the knowledge base where it lives), loom-serve traces;\n - Transformers / PyTorch: torch.profiler with record_function ranges per module, Chrome trace export;\n - vLLM: its torch profiler hooks (VLLM_TORCH_PROFILER_DIR), layer-wise profiling, a system profiler on the engine process;\n - NVIDIA hardware: nsys, ncu.\n\nSMOKE CAPTURE: profile one short prefill and a few decode steps, and show that you can produce a per-kernel table with layer attribution from it. Save the commands and a sample of the output in `${artifactDir}/01-TOOLS.md`.\n\nOVERHEAD. Profiling slows the work down, and detailed modes (counters, instruction traces) usually slow it a lot. That is expected: measure it and correct for it, never treat it as a failure. Time the same short prefill and decode steps with profiling off and under each mode the campaign will use, for our implementation and, if a reference is given, for the reference (${referenceImpl ? 'reference: ' + referenceImpl : 'none given'}). Report per mode and phase: unprofiled time, profiled wall time, the sum of device kernel times, and the overhead in percent. Choose the lightest mode that meets requirements 1-3 as the TIMING mode; heavy modes are for kernel detail only. State the correction every later step applies, for example: report device kernel times from the timing mode, and check that kernel time plus host gaps matches the unprofiled time of the same pass within the measured overhead.\n\nANALYSIS SCRIPTS ARE INSTRUMENTS. One bug in a script that turns traces into tables (parsing, unit conversion, layer attribution, bucketing) makes phantom gaps that the diagnosis then spends hours on, and it surfaces only at the end. Keep these scripts in `${artifactDir}/tools/` and test them now on the smoke capture:\n (a) units: read two or three dispatches by hand from the raw trace and check that the script reports the same durations;\n (b) totals: the sum of the script's per-kernel times equals the trace's total device time;\n (c) attribution: every kernel lands in a layer type; the catch-all bucket (other, unnamed ops, a generic matmul bucket) holds less than 5% of the time; launch counts per layer type match the layers of that type times the kernels per layer;\n (d) a synthetic trace with known answers gives those answers.\nSave the checks as a test script next to the tools and their output in 01-TOOLS.md. Every later step that changes or adds such a script runs its tests before using its numbers.\n\nCall `submit_tools`. Set toolsOk to true only if requirements 1-3 work and the analysis scripts pass their tests. A missing requirement 4 is a note, not a failure.",
       "requiredTransition": "submit_tools",
       "requiredParams": [
         {
@@ -276,6 +344,12 @@
           "name": "missingTools",
           "type": "string",
           "description": "What is missing or broken, and what that will limit. Empty if nothing.",
+          "required": true
+        },
+        {
+          "name": "profilingOverhead",
+          "type": "string",
+          "description": "Overhead per profiling mode and phase, ours and the reference's, the timing mode chosen, and the correction later steps apply.",
           "required": true
         }
       ],
@@ -362,7 +436,7 @@
         "profiler:profile",
         "profiler:tune"
       ],
-      "prompt": "Run the FULL profiling pass of our implementation. It is the baseline for the whole campaign.\n\nProject: ${projectFolder}. Campaign branch: ${campaignBranch}. Artifact folder: ${artifactDir}. Scratch: ${scratchDir}.\nSolution: ${solution}. Model: ${model}\nWorkload: ${workload}\nRuns: ${runReport}\nTools: ${toolsReport}\n${toolsDegraded ? 'The user accepted running with incomplete tools (missing: ' + missingTools + '). In every table, say what could not be measured.' : ''}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\nREGIME. The reference run and the final measurement reuse it unchanged, so save everything needed to repeat it:\n - shallow: a prompt of about ${shallowContext} tokens at depth 0;\n - deep: about ${deepContext} tokens of real text in context;\n - at each depth, PREFILL (the prompt pass, at the batch and physical batch the workload uses; check larger physical batches too if the workload allows them, and record which one is used) and DECODE (single-token steps after the prompt; profile steady-state steps, not the first);\n - warm up first (weights paged in, kernels compiled, caches primed); check that the profiled window has no disk reads or page faults, and note memory pressure;\n - greedy sampling, fixed seed, and saved token IDs, so the reference and the final run see the same input.\n\nPER-LAYER-TYPE PROFILE. Identify every layer type of this model: for example full attention, sliding-window attention, linear or recurrent attention (GDN, Mamba), a sparse-attention index, dense FFN, MoE router and experts, shared expert, embeddings and per-layer embeddings, norms, output head, MTP or draft head, sampling. Add two buckets that are not layers: HOST OVERHEAD (gaps between dispatches, synchronizations, host round trips) and FALLBACK (ops on the CPU or on a slow generic path).\nFor each layer type x stage (prefill-shallow, prefill-deep, decode-shallow, decode-deep) record:\n - the number of layers of that type, the time per layer instance (median and spread), the total, and the share of the pass;\n - every kernel in it: name, launch count, time, share, and the shape, quantization and precision it runs;\n - the time inside the layer with no kernel running.\nAlso record the end-to-end numbers with the project's standard benchmark, if it has one, following its conventions exactly. Later stages need them to show that kernel gains reach the end-to-end number.\n\nWrite `${artifactDir}/02-PROFILE.md`, machine-readable tables next to it (TSV or JSON per stage), and keep the raw traces.\n\nCall `submit_profile`.",
+      "prompt": "Run the FULL profiling pass of our implementation. It is the baseline for the whole campaign.\n\nProject: ${projectFolder}. Campaign branch: ${campaignBranch}. Artifact folder: ${artifactDir}. Scratch: ${scratchDir}.\nSolution: ${solution}. Model: ${model}\nWorkload: ${workload}\nRuns: ${runReport}\nTools: ${toolsReport}\nProfiling overhead and the timing mode: ${profilingOverhead}\nAnalysis scripts: `${artifactDir}/tools/` (rerun a script's tests after changing it).\n${toolsDegraded ? 'The user accepted running with incomplete tools (missing: ' + missingTools + '). In every table, say what could not be measured.' : ''}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\nREGIME. The reference run and the final measurement reuse it unchanged, so save everything needed to repeat it:\n - shallow: a prompt of about ${shallowContext} tokens at depth 0;\n - deep: about ${deepContext} tokens of real text in context;\n - at each depth, PREFILL (the prompt pass, at the batch and physical batch the workload uses; check larger physical batches too if the workload allows them, and record which one is used) and DECODE (single-token steps after the prompt; profile steady-state steps, not the first);\n - warm up first (weights paged in, kernels compiled, caches primed); check that the profiled window has no disk reads or page faults, and note memory pressure;\n - greedy sampling, fixed seed, and saved token IDs, so the reference and the final run see the same input.\n\nPER-LAYER-TYPE PROFILE. Identify every layer type of this model: for example full attention, sliding-window attention, linear or recurrent attention (GDN, Mamba), a sparse-attention index, dense FFN, MoE router and experts, shared expert, embeddings and per-layer embeddings, norms, output head, MTP or draft head, sampling. Add two buckets that are not layers: HOST OVERHEAD (gaps between dispatches, synchronizations, host round trips) and FALLBACK (ops on the CPU or on a slow generic path).\nFor each layer type x stage (prefill-shallow, prefill-deep, decode-shallow, decode-deep) record:\n - the number of layers of that type, the time per layer instance (median and spread), the total, and the share of the pass;\n - every kernel in it: name, launch count, time, share, and the shape, quantization and precision it runs;\n - the time inside the layer with no kernel running.\nAlso record the end-to-end numbers with the project's standard benchmark, if it has one, following its conventions exactly. Later stages need them to show that kernel gains reach the end-to-end number.\n\nCONSISTENCY. Before submitting, add a table to 02-PROFILE.md: per stage, the sum of attributed kernel time plus host gaps, the unprofiled time of the same pass (time it), the difference against the measured overhead, and the share of time left in catch-all buckets. Also a REGIME table every later step copies: tokens per pass, depth, batch and physical batch, the layers of each type that run, the experts used.\n\nWrite `${artifactDir}/02-PROFILE.md`, machine-readable tables next to it (TSV or JSON per stage), and keep the raw traces.\n\nCall `submit_profile`.",
       "requiredTransition": "submit_profile",
       "requiredParams": [
         {
@@ -431,19 +505,19 @@
         "deliverable:write",
         "internet:fetch"
       ],
-      "prompt": "Profile the REFERENCE implementation under exactly the same regime as ours, then build the comparison artifact.\n\nReference: ${referenceImpl}\nOur profile: ${profileSummary}\nRegime and saved inputs: `${artifactDir}/02-PROFILE.md`. Scratch: ${scratchDir}.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. Run the reference on the same token IDs, depths, stages, batch sizes and hardware. Use the most detailed profiling the reference supports and say which. If it cannot run part of the regime, say exactly which part and why.\n2. Map its kernels onto the same layer types and stages. Where it splits or fuses work differently, assign the work to the layer it belongs to and note the fusion.\n3. LIKE-FOR-LIKE CHECK. For each layer type x stage, say whether the reference does the same work as ours: the same math, precision and quantization, and the same number of tokens, keys and experts processed. Flag every place where it does LESS or DIFFERENT work: approximations, caps or pruning, skipped tokens, lower precision, a different quant, a shortcut that breaks causality or changes results. For a flagged stage, the target is the reference's time for like-for-like work (estimate it if needed). A shortcut that changes results is not a target.\n4. COMPARISON ARTIFACT. Write `${artifactDir}/03-COMPARISON.md` with, per layer type x stage: reference time, our time, ratio, both kernel lists side by side, and the like-for-like flag. Build an HTML view, `03-timelines.html`, that shows for each layer type and stage the reference timeline and ours one above the other on the same time scale, kernels labeled, so the difference is visible at a glance. Publish it with `deliverable_publish`.\n\nCall `submit_reference`. Set referenceOk to false if the reference could not run the regime well enough to give targets.",
+      "prompt": "Profile the REFERENCE implementation under exactly the same regime as ours, then build the comparison artifact.\n\nReference: ${referenceImpl}\nOur profile: ${profileSummary}\nRegime and saved inputs: `${artifactDir}/02-PROFILE.md`. Scratch: ${scratchDir}.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. Run the reference on the same token IDs, depths, stages, batch sizes and hardware, and on the same model weights where it can load them. Use the timing mode and the overhead measured for the reference (${profilingOverhead}). Time each pass unprofiled as well and correct the profiled numbers for the overhead: profiling overhead is a correction, never a reason to set the reference aside. Use the most detailed modes only for kernel detail, and say which modes you used. If it cannot run part of the regime, say exactly which part and why.\n2. Map its kernels onto the same layer types and stages. Where it splits or fuses work differently, assign the work to the layer it belongs to and note the fusion; where one fused kernel spans several layer types, compare the fused group with the sum of ours for the same layers. A script that reads the reference's traces is an instrument too: run the 01-TOOLS.md tests on it (units, totals, attribution) before using its numbers.\n3. MATCH EACH CELL. The aim is a usable target for every layer type x stage, not a verdict on the whole reference. Classify each cell:\n   - SAME WORK: the same math on the same number of tokens, keys and experts. Differences in kernels, fusion and scheduling are what the campaign is for. Target: the reference's time.\n   - SAME WORK, DIFFERENT FORMAT: a different quantization, packing, precision or accumulator for the same tensors. First make the comparison exact if you can: if our solution can run the reference's format (the same quant type, a requantized or converted copy of the model, a build option), run our implementation on it for this measurement; or run the reference on our format if it can load it. If neither can, normalize the reference's time to our work: bytes moved for a bandwidth-bound cell, operations at each precision's measured throughput for a compute-bound one, and show the arithmetic. Target: the measured or normalized time. This is a speed target only: it never licenses arithmetic changes beyond the correctness policy.\n   - LESS WORK THAT CHANGES RESULTS: skipped tokens, caps or pruning that change outputs, a shortcut that breaks causality, an approximation. No reference target for this cell; the roofline gives one.\n   Write `${artifactDir}/03-reference-targets.tsv`: layer type, stage, class, reference ms (overhead-corrected), target ms, method (measured, measured on our format, normalized by bytes, normalized by ops, none).\n4. COMPARISON ARTIFACT. Write `${artifactDir}/03-COMPARISON.md` with, per layer type x stage: reference time, our time, ratio, both kernel lists side by side, the class and the target. Build an HTML view, `03-timelines.html`, that shows for each layer type and stage the reference timeline and ours one above the other on the same time scale, kernels labeled, so the difference is visible at a glance. Publish it with `deliverable_publish`.\n\nCall `submit_reference`. Set referenceOk to false only if the reference could not run the regime at all. A reference that runs gives targets for every cell where it does not do less work, whatever formats it uses.",
       "requiredTransition": "submit_reference",
       "requiredParams": [
         {
           "name": "referenceOk",
           "type": "boolean",
-          "description": "True if the reference ran the regime and gives usable targets.",
+          "description": "False only if the reference could not run the regime at all; true when it gives a target for at least one cell.",
           "required": true
         },
         {
           "name": "comparisonSummary",
           "type": "string",
-          "description": "The per layer type x stage comparison table, the like-for-like flags, and what could not be compared.",
+          "description": "The per layer type x stage table with each cell's class and target, how different formats were matched, and what could not be compared.",
           "required": true
         },
         {
@@ -453,27 +527,7 @@
           "required": false
         }
       ],
-      "targetState": "reference_gate"
-    },
-    {
-      "type": "Decision",
-      "name": "reference_gate",
-      "mode": "auto",
-      "description": "Use the reference targets if the reference ran; otherwise fall back to rooflines.",
-      "transitions": [
-        {
-          "name": "reference_ok",
-          "target": "find_gaps",
-          "description": "The reference gives targets.",
-          "condition": "params.get('referenceOk') === true"
-        },
-        {
-          "name": "reference_failed",
-          "target": "roofline",
-          "description": "The reference could not run the regime: use rooflines.",
-          "condition": "params.get('referenceOk') !== true"
-        }
-      ]
+      "targetState": "roofline"
     },
     {
       "type": "Operation",
@@ -497,7 +551,7 @@
         "internet:search",
         "internet:fetch"
       ],
-      "prompt": "Work out the ROOFLINE for every layer type and stage from the hardware limits and the work each layer does.\n\nHardware: ${hardware}. Model: ${model}. Workload: ${workload}\nOur profile: ${profileSummary}\n${comparisonSummary ? 'The reference could not give targets: ' + comparisonSummary : 'No reference implementation is given.'}\nArtifact folder: ${artifactDir}. Scratch: ${scratchDir}.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. HARDWARE CEILINGS. Find the peak numbers for this device: memory bandwidth; matrix and vector throughput for each data type the model uses (F32, F16, BF16, INT8, ...); on-chip memory; launch latency. Ask the knowledge base first, it may hold measured values for this machine. Then MEASURE the attainable ceilings with small microbenchmarks: a streaming read/copy kernel for bandwidth, a matrix-core GEMM at a large square shape for compute, a chain of empty kernels for launch overhead. Use the measured attainable values as the ceiling, not the datasheet.\n2. PER LAYER TYPE x STAGE (prefill-shallow, prefill-deep, decode-shallow, decode-deep): from the model config and the profiled shapes, compute the bytes moved (weights at their quantized size, KV cache or recurrent state reads and writes at that depth, activations) and the operations by data type, per layer instance. Count the MoE experts actually used at this batch size and the sparsity actually used. Name the binding limit (bandwidth, compute or launch) and give the attainable time = max(bytes / attainable bandwidth, ops / attainable throughput, launch floor).\n3. The host-overhead and fallback buckets have an attainable time of zero.\n\nWrite `${artifactDir}/03-ROOFLINE.md` with the formulas, inputs and a table: layer type, stage, bytes, ops, binding limit, attainable time, our time, our time / attainable.\n\nCall `submit_roofline`.",
+      "prompt": "Work out the ROOFLINE for every layer type and stage from the hardware limits and the work each layer does.\n\nHardware: ${hardware}. Model: ${model}. Workload: ${workload}\nOur profile: ${profileSummary}\n${comparisonSummary ? 'Reference comparison (cells with a reference target keep it; the roofline is computed for every cell anyway, as the target for the rest and a cross-check on the reference): ' + comparisonSummary : 'No reference implementation is given.'}\nArtifact folder: ${artifactDir}. Scratch: ${scratchDir}.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. HARDWARE CEILINGS. Find the peak numbers for this device: memory bandwidth; matrix and vector throughput for each data type the model uses (F32, F16, BF16, INT8, ...); on-chip memory; launch latency. Ask the knowledge base first, it may hold measured values for this machine. Then MEASURE the attainable ceilings with small microbenchmarks: a streaming read/copy kernel for bandwidth, a matrix-core GEMM at a large square shape for compute, a chain of empty kernels for launch overhead. Use the measured attainable values as the ceiling, not the datasheet.\n2. REGIME. Copy the REGIME table of 02-PROFILE.md to the top of 03-ROOFLINE.md and use exactly those numbers: tokens per pass, depth, batch, the layers of each type that run, the experts used. A roofline for another token count is wrong for every cell.\n3. PER LAYER TYPE x STAGE (prefill-shallow, prefill-deep, decode-shallow, decode-deep): from the model config and the profiled shapes, compute the bytes moved (weights at their quantized size, KV cache or recurrent state reads and writes at that depth, activations) and the operations by data type, per layer instance. Count the MoE experts actually used at this batch size and the sparsity actually used. Name the binding limit (bandwidth, compute or launch) and give the attainable time = max(bytes / attainable bandwidth, ops / attainable throughput, launch floor).\nCount every tensor a layer reads and writes, activations included, in the precision the profiled kernels actually store it in, not only the weights. Check the script's bytes and ops by hand for one cell of each layer type.\n4. The host-overhead and fallback buckets have an attainable time of zero.\n\nWrite `${artifactDir}/03-ROOFLINE.md` with the formulas, inputs and a table: layer type, stage, bytes, ops, binding limit, attainable time, our time, our time / attainable.\n\nCall `submit_roofline`.",
       "requiredTransition": "submit_roofline",
       "requiredParams": [
         {
@@ -505,6 +559,61 @@
           "type": "string",
           "description": "The measured ceilings and the per layer type x stage roofline table, with the path of 03-ROOFLINE.md.",
           "required": true
+        }
+      ],
+      "targetState": "check_analysis"
+    },
+    {
+      "type": "Operation",
+      "name": "check_analysis",
+      "historyMode": "clear",
+      "description": "Step 4c: cross-check the profile, the reference comparison and the roofline before anything relies on them.",
+      "abilities": [
+        "knowledge:read",
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "file:write",
+        "file:edit",
+        "shell:exec",
+        "hardware:queue",
+        "memory:write",
+        "profiler:read",
+        "profiler:profile"
+      ],
+      "prompt": "CROSS-CHECK the analysis before anything relies on it. The profile, the reference comparison and the roofline come from scripts written during this run. One wrong unit, bucket or token count becomes a phantom gap that the diagnosis then spends hours on.\n\nArtifact folder: ${artifactDir}. Scratch: ${scratchDir}. Scripts: `${artifactDir}/tools/`.\nProfile: ${profileSummary}\nReference: ${comparisonSummary || '(none)'}\nRoofline: ${rooflineSummary || '(none)'}\nProfiling overhead: ${profilingOverhead}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\nRun each check and record it with its numbers in `${artifactDir}/03-CHECKS.md`:\n 1. TOTALS: per stage, for ours and for the reference, attributed kernel time plus host gaps against the unprofiled time of the same pass, within the measured profiling overhead.\n 2. UNITS: three dispatches per implementation read by hand from the raw traces against the tables; kernel times and host gaps in the same unit on both sides.\n 3. ATTRIBUTION: the share of time in catch-all buckets; launch counts per layer type against layers x kernels per layer; any kernel name that appears under two layer types.\n 4. REGIME: tokens per pass, depth, batch, layer counts and experts used in the roofline and in the reference runs equal those in 02-PROFILE.md.\n 5. PLAUSIBILITY: no cell runs faster than its roofline (if ours or the reference beats it, the roofline is wrong); no target more than 5x below our time without a named cause; a reference cell more than 5x faster or slower than ours is checked again against the raw trace.\nFix every script or table a check catches, rerun the script's tests, regenerate the affected tables and the summaries, and check again. A cell whose numbers still cannot be trusted is UNRELIABLE: say why, and later steps leave it out.\n\nCall `submit_checks`.",
+      "requiredTransition": "submit_checks",
+      "requiredParams": [
+        {
+          "name": "checksReport",
+          "type": "string",
+          "required": true,
+          "description": "Each check with its numbers and result, what was fixed and regenerated, and the path of 03-CHECKS.md."
+        },
+        {
+          "name": "unreliableCells",
+          "type": "string",
+          "required": true,
+          "description": "Cells (layer type x stage) whose numbers cannot be trusted, with the reason. Empty if none."
+        },
+        {
+          "name": "profileSummary",
+          "type": "string",
+          "required": false,
+          "description": "The corrected profile summary, if a check changed it."
+        },
+        {
+          "name": "comparisonSummary",
+          "type": "string",
+          "required": false,
+          "description": "The corrected reference comparison summary, if a check changed it."
+        },
+        {
+          "name": "rooflineSummary",
+          "type": "string",
+          "required": false,
+          "description": "The corrected roofline summary, if a check changed it."
         }
       ],
       "targetState": "find_gaps"
@@ -527,7 +636,7 @@
         "hardware:queue",
         "memory:write"
       ],
-      "prompt": "List the SUBOPTIMAL kernels for each layer type and stage.\n\nOur profile: ${profileSummary}\nReference comparison: ${comparisonSummary || '(none)'}\nRoofline: ${rooflineSummary || '(none)'}\nArtifact folder: ${artifactDir}\n\nA layer type x stage is SUBOPTIMAL when:\n - it has a like-for-like reference, and our time is more than ${referenceGapPct}% above the reference's time;\n - or it has no like-for-like reference, and our time is more than ${rooflineGapPct}% above the attainable roofline time. If a roofline is missing for such a stage, estimate it here from the model config and the profile, and show the arithmetic.\nInside each suboptimal entry, list the kernels and host gaps that make up the difference, with their share of the gap. A stage whose kernels are fine but whose host gaps or fallbacks are large is also suboptimal.\n\nRank the entries by the end-to-end time they cost (the gap times how often the workload runs that stage), largest first. Drop nothing silently: list the entries that meet their target too, marked as fine.\n\nCall memory_set(\"gap_list\", <JSON array>) with one object per suboptimal layer type x stage, in rank order: {\"id\": short slug such as \"moe-prefill-deep\", \"layerType\", \"stage\", \"ourMs\", \"targetMs\", \"targetSource\": \"reference\" or \"roofline\", \"gapPct\", \"e2eShare\", \"kernels\": [{\"name\", \"ms\", \"gapShareMs\"}], \"notes\"}. Write the full list, fine entries included, to `${artifactDir}/04-GAPS.md`.\n\nCall `submit_gaps`.",
+      "prompt": "List the SUBOPTIMAL kernels for each layer type and stage.\n\nOur profile: ${profileSummary}\nReference comparison: ${comparisonSummary || '(none)'}\nRoofline: ${rooflineSummary || '(none)'}\nChecks: ${checksReport}\nUnreliable cells, left out: ${unreliableCells || '(none)'}\nArtifact folder: ${artifactDir}\n\nEach cell's target: the reference target from `${artifactDir}/03-reference-targets.tsv` where the cell has one (SAME WORK, or SAME WORK with a different format, measured or normalized); otherwise the roofline. A layer type x stage is SUBOPTIMAL when:\n - it has a reference target, and our time is more than ${referenceGapPct}% above it;\n - or it has none, and our time is more than ${rooflineGapPct}% above the attainable roofline time. If a roofline is missing for such a stage, estimate it here from the model config and the profile, and show the arithmetic.\nInside each suboptimal entry, list the kernels and host gaps that make up the difference, with their share of the gap. A stage whose kernels are fine but whose host gaps or fallbacks are large is also suboptimal.\n\nA gap of several hundred percent usually means a wrong target: confirm it against 03-CHECKS.md before listing it.\n\nRank the entries by the end-to-end time they cost (the gap times how often the workload runs that stage), largest first. Drop nothing silently: list the entries that meet their target too, marked as fine.\n\nCall memory_set(\"gap_list\", <JSON array>) with one object per suboptimal layer type x stage, in rank order: {\"id\": short slug such as \"moe-prefill-deep\", \"layerType\", \"stage\", \"ourMs\", \"targetMs\", \"targetSource\": \"reference\", \"reference-normalized\" or \"roofline\", \"gapPct\", \"e2eShare\", \"kernels\": [{\"name\", \"ms\", \"gapShareMs\"}], \"notes\"}. Write the full list, fine entries included, to `${artifactDir}/04-GAPS.md`.\n\nCall `submit_gaps`.",
       "requiredTransition": "submit_gaps",
       "requiredParams": [
         {
@@ -603,7 +712,7 @@
         "profiler:profile",
         "internet:fetch"
       ],
-      "prompt": "Find the MAIN CAUSE of one slowdown. Other entries are diagnosed at the same time: do not edit source or rebuild the shared tree. Put any probe build under ${scratchDir}/diag-${gapIndex}/.\n\nEntry ${gapIndex}: ${gap}\nOur profile: `${artifactDir}/02-PROFILE.md`. Comparison or roofline: `${artifactDir}/03-*.md`.\nReference implementation: ${referenceImpl || '(none)'}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. Read the code of every kernel and graph path in this entry, ours and the reference's equivalent if there is one.\n2. Compare them, or analyze ours alone when there is no reference:\n   - algorithm and amount of work: does ours compute, expand or rank more than needed?\n   - data layout and memory traffic: bytes actually moved against the roofline bytes;\n   - precision and instructions: matrix cores used or not, F32 against F16/BF16/INT8 paths;\n   - tiling, occupancy, register spills;\n   - launch count and fusion; synchronizations and host round trips;\n   - fallbacks to the CPU or a generic path, and shape or size limits that send work down a slow path.\n3. When reading is not enough, run a FOCUSED profile of just these kernels (counters, an instruction trace, or a replay).\n4. Decide the main cause and any contributing causes, and back them with numbers. Say what a fix would look like and whether it can be bit-exact or changes the arithmetic. Say if the gap is not fixable here (for example, the reference does different work).\n\nCall memory_set(\"cause_${gapIndex}\", <JSON: {\"id\", \"mainCause\", \"contributing\", \"evidence\", \"fixIdeas\": [{\"idea\", \"expectedGainMs\", \"bitExact\": true | false | \"unknown\", \"effort\"}], \"fixable\": true | false}>). Then take `next`.",
+      "prompt": "Find the MAIN CAUSE of one slowdown. Other entries are diagnosed at the same time: do not edit source or rebuild the shared tree. Put any probe build under ${scratchDir}/diag-${gapIndex}/.\n\nEntry ${gapIndex}: ${gap}\nOur profile: `${artifactDir}/02-PROFILE.md`. Comparison or roofline: `${artifactDir}/03-*.md`.\nReference implementation: ${referenceImpl || '(none)'}\nCorrectness policy: ${correctnessPolicy === 'bit-exact' ? 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.' : correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers within ' + pplMaxRelPct + '% relative perplexity and ' + kldMax + ' mean KL divergence against the unmodified implementation.' : 'NOT DECIDED YET - the user is asked after the analysis. Record for every fix idea whether it is bit-exact.'}\nAnalysis checks: `${artifactDir}/03-CHECKS.md`.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. Read the code of every kernel and graph path in this entry, ours and the reference's equivalent if there is one.\n2. Compare them, or analyze ours alone when there is no reference:\n   - algorithm and amount of work: does ours compute, expand or rank more than needed?\n   - data layout and memory traffic: bytes actually moved against the roofline bytes;\n   - precision and instructions: matrix cores used or not, F32 against F16/BF16/INT8 paths;\n   - tiling, occupancy, register spills;\n   - launch count and fusion; synchronizations and host round trips;\n   - fallbacks to the CPU or a generic path, and shape or size limits that send work down a slow path.\n3. When reading is not enough, run a FOCUSED profile of just these kernels (counters, an instruction trace, or a replay).\n4. Decide the main cause and any contributing causes, and back them with numbers. Say what a fix would look like and whether it can be bit-exact or changes the arithmetic. Say if the gap is not fixable here (for example, the reference does different work). Settle bit-exactness by reading the code where you can (the same operations in the same order and precision) rather than leaving it unknown.\n5. If the gap comes from the analysis rather than the code (a wrong unit, bucket, token count or target), say so: set analysisError to true and give the corrected numbers. Do not edit the shared scripts while other diagnoses run; describe the fix.\n\nCall memory_set(\"cause_${gapIndex}\", <JSON: {\"id\", \"mainCause\", \"contributing\", \"evidence\", \"fixIdeas\": [{\"idea\", \"expectedGainMs\", \"bitExact\": true | false | \"unknown\", \"effort\"}], \"fixable\": true | false, \"analysisError\": true | false, \"correctedTargetMs\": <number or null>}>). Then take `next`.",
       "transitions": [
         {
           "name": "next",
@@ -631,12 +740,32 @@
         "memory:write",
         "deliverable:write"
       ],
-      "prompt": "All diagnoses are in. Workflow memory (gap_list and cause_<n>, one per entry):\n$memory()\n\nArtifact folder: ${artifactDir}\n\nMerge them into the STAGE QUEUE for the optimization loop:\n - one queue entry per layer type x stage worth optimizing, ordered by expected end-to-end gain;\n - merge entries that share a root cause and a fix (for example the same kernel in prefill-shallow and prefill-deep) into one queue entry, and say so;\n - leave entries marked not fixable out of the queue, with the reason.\n\nWrite `${artifactDir}/05-FINDINGS.md`: per layer type and stage, the suboptimal kernels, the gap, the main cause with its evidence, and the fix ideas. Publish it with `deliverable_publish`.\n\nThen call:\n - memory_set(\"stages\", <JSON array>) with objects {\"id\", \"layerType\", \"stages\": [...], \"ourMs\", \"targetMs\", \"targetSource\", \"gapPct\", \"mainCause\", \"fixIdeas\": [...]};\n - memory_set(\"findings_summary\", <a short plain-text table of the queue and of the excluded entries with reasons, plus the findings link>).\nTake `next`.",
+      "prompt": "All diagnoses are in. Workflow memory (gap_list and cause_<n>, one per entry):\n$memory()\n\nArtifact folder: ${artifactDir}\nCorrectness policy: ${correctnessPolicy === 'bit-exact' ? 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.' : correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers within ' + pplMaxRelPct + '% relative perplexity and ' + kldMax + ' mean KL divergence against the unmodified implementation.' : 'NOT DECIDED YET - the user is asked after the analysis. Record for every fix idea whether it is bit-exact.'}\nUser constraints: ${userConstraints || '(none)'}\n\nMerge them into the STAGE QUEUE for the optimization loop:\n - one queue entry per layer type x stage worth optimizing, ordered by expected end-to-end gain;\n - merge entries that share a root cause and a fix (for example the same kernel in prefill-shallow and prefill-deep) into one queue entry, and say so;\n - leave entries marked not fixable out of the queue, with the reason;\n - an entry whose diagnosis found an analysis error (analysisError, or a fix idea that only changes a script or a target): fix the script now, rerun its tests and the affected tables, and recompute the gap against the corrected target. Keep the entry only if a real gap remains. Fixing the analysis is never a queue stage, and an idea with no runtime gain is not a fix idea;\n - apply the correctness policy: under bit-exact, drop ideas marked bitExact false, and keep an 'unknown' idea only with a note on how the lab will check it first, ranked after the known bit-exact ideas; under a budget keep them all; while the policy is not decided, keep them all with their bit-exactness marked, so the queue can be filtered once the user answers;\n - leave out an entry with no idea left after these rules, or whose ideas are all expected to gain nothing measurable, with the reason.\n\nWrite `${artifactDir}/05-FINDINGS.md`: per layer type and stage, the suboptimal kernels, the gap, the main cause with its evidence, and the fix ideas. Publish it with `deliverable_publish`.\n\nThen call:\n - memory_set(\"stages\", <JSON array>) with objects {\"id\", \"layerType\", \"stages\": [...], \"ourMs\", \"targetMs\", \"targetSource\", \"gapPct\", \"mainCause\", \"fixIdeas\": [{\"idea\", \"expectedGainMs\", \"bitExact\", \"effort\"}]};\n - memory_set(\"findings_summary\", <a short plain-text table of the queue and of the excluded entries with reasons, plus the findings link>).\nTake `next`.",
       "transitions": [
         {
           "name": "next",
-          "target": "ask_correctness",
+          "target": "correctness_gate",
           "description": "Findings written and the stage queue recorded."
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "correctness_gate",
+      "mode": "auto",
+      "description": "Use the correctness policy given as input; ask the user only when none was given.",
+      "transitions": [
+        {
+          "name": "policy_given",
+          "target": "stage_loop",
+          "description": "The correctness policy was given when the run started.",
+          "condition": "params.get('correctnessPolicy') === 'bit-exact' || params.get('correctnessPolicy') === 'budget'"
+        },
+        {
+          "name": "ask",
+          "target": "ask_correctness",
+          "description": "No policy was given: ask the user.",
+          "condition": "params.get('correctnessPolicy') !== 'bit-exact' && params.get('correctnessPolicy') !== 'budget'"
         }
       ]
     },
@@ -740,13 +869,13 @@
         "profiler:profile",
         "profiler:tune"
       ],
-      "prompt": "Stage ${stageIndex}: ${stage}\n\nBuild a dedicated OPTIMIZATION LAB for this stage before changing anything. The lab runs ONLY this layer type's stage, on real inputs, fast enough to iterate on.\n\nProject: ${projectFolder}. Campaign branch: ${campaignBranch}. Artifact folder: ${artifactDir}. Scratch: ${scratchDir}.\nStage folder: `${artifactDir}/stages/${stageIndex}-${stage.id}/`.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\nUser constraints: ${userConstraints || '(none)'}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\nIf the user's constraints exclude this stage, call `submit_lab` with labOk false and say so in labReport.\n\n1. INPUTS. Capture this stage's real inputs from a model run at the right depth: the activations entering the layer, weights, KV cache or recurrent state, routing, masks, positions. Use the same shapes, batch sizes, quantization and precision as the profiled run.\n2. HARNESS. Prefer the project's existing test infrastructure (`test-backend-ops` cases, an op or graph replay tool, a pytest benchmark) over a new tool. The harness must run the stage alone, save its complete outputs, compare them with the saved outputs of the UNMODIFIED code (byte comparison for bit-exact; error measures for a budget), and time it with warm-up and repeats, reporting median and spread.\n3. FIDELITY. Run the unmodified code in the lab and check that the lab time is within 15% of this stage's in-model time from the profile. If it is not, find out why (cache state, shapes, a missing fusion, a different launch pattern) and fix the lab. A lab that does not reproduce the model is not useful.\n4. TARGET IN LAB UNITS. If the reference's kernels can run in the lab, measure them there. Otherwise scale: labTargetMs = labBaselineMs x targetMs / ourMs, and say so.\n5. NOISE FLOOR. Time two identical arms of the unmodified code and give the spread in percent.\n6. Write `LAB.md` in the stage folder (how to run the lab, inputs, fidelity, target, noise) and start `LOG.md` there for the iterations.\n\nCall `submit_lab`.",
+      "prompt": "Stage ${stageIndex}: ${stage}\n\nBuild a dedicated OPTIMIZATION LAB for this stage before changing anything: a way to check a candidate's correctness and to time this layer type's stage, fast enough to iterate on.\n\nWhat earlier stages learned about building labs here: ${memory.get('lab_lessons') || '(nothing yet: this is the first stage)'}\n\nProject: ${projectFolder}. Campaign branch: ${campaignBranch}. Artifact folder: ${artifactDir}. Scratch: ${scratchDir}.\nStage folder: `${artifactDir}/stages/${stageIndex}-${stage.id}/`.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\nUser constraints: ${userConstraints || '(none)'}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n - Disk: before a capture or dump of more than a few GB, check free space with `df` and keep at least 10% of the disk free.\n\nIf the user's constraints exclude this stage, or the correctness policy rules out every fix idea it lists, call `submit_lab` with labOk false and say so in labReport. Otherwise labOk is false only when no correctness check and no timing method works for this stage.\n\n1. INPUTS. Capture this stage's real inputs from a model run at the right depth: the activations entering the layer, weights, KV cache or recurrent state, routing, masks, positions. Use the same shapes, batch sizes, quantization and precision as the profiled run.\n2. HARNESS. Two kinds of lab:\n   - IN-MODEL (try first): run the real model at the profiled depth and time only this stage's dispatches with device timestamps (the campaign's profiling mode, or events around the stage's nodes). It keeps the model's launch pattern, fusions and cache state, so it matches the profile.\n   - STANDALONE REPLAY of the captured nodes (the project's `test-backend-ops` cases, an op or graph replay tool, a pytest benchmark): faster per run, but it often misses fusions, launch patterns and cache state, so its time can differ from the model's.\n   Either way, save complete outputs and compare them with the saved outputs of the UNMODIFIED code (byte comparison for bit-exact; error measures for a budget). If no stage-level output comparison can be made, the full-model correctness check (complete logits on the correctness corpora) is this stage's check; say so in LAB.md. Time with warm-up and repeats, and report median and spread.\n3. FIDELITY. Time the unmodified code in the lab, and take this stage's in-model time for the SAME work from the profile: same dispatches, same count, ms per pass. Submit both (labBaselineMs, modelMs) in that one unit. If they differ by more than 15%, look once for the cause (cache state, shapes, a missing fusion, a different launch pattern) and fix the lab. If they still differ, do not give up the stage: the gate then times candidates in the model (the in-model method above) and keeps the lab for correctness screens. Describe that in-model timing method in LAB.md so later steps can run it.\n4. TARGET IN LAB UNITS. If the reference's kernels can run in the lab, measure them there. Otherwise scale: labTargetMs = labBaselineMs x targetMs / ourMs, and say so. Use the target's own regime: if the profile entry covers more work than the lab (a whole pass against a slice), scale by the work, not by the raw times.\n5. NOISE FLOOR. Time two identical arms of the unmodified code and give the spread in percent, for the timing method that will be used (the lab when it matches the model within 15%, otherwise the in-model timing).\n6. Write `LAB.md` in the stage folder (how to run the lab, inputs, fidelity, target, noise) and start `LOG.md` there for the iterations.\n\nCall `submit_lab`.",
       "requiredTransition": "submit_lab",
       "requiredParams": [
         {
           "name": "labOk",
           "type": "boolean",
-          "description": "True if the lab runs, reproduces the in-model time within 15%, and checks correctness.",
+          "description": "True if the stage can be iterated: candidates can be checked for correctness (in the lab or with the full-model check) and timed (in the lab or in the model). A lab that misses the model time is not a reason for false.",
           "required": true
         },
         {
@@ -758,19 +887,25 @@
         {
           "name": "labBaselineMs",
           "type": "number",
-          "description": "Lab time of the unmodified code, ms (median).",
+          "description": "Lab time of the unmodified code, ms per pass of the lab's work (median).",
           "required": true
+        },
+        {
+          "name": "modelMs",
+          "type": "number",
+          "required": true,
+          "description": "In-model time of the same work as labBaselineMs, from the profile or a fresh in-model run, ms per pass. The gate compares the two."
         },
         {
           "name": "labTargetMs",
           "type": "number",
-          "description": "The stage target in lab time, ms.",
+          "description": "The stage target in the same unit as labBaselineMs, ms.",
           "required": true
         },
         {
           "name": "noiseFloorPct",
           "type": "number",
-          "description": "Spread between two identical arms, percent.",
+          "description": "Spread between two identical arms of the timing method that will be used, percent.",
           "required": true
         },
         {
@@ -786,43 +921,52 @@
       "type": "Decision",
       "name": "lab_gate",
       "mode": "auto",
-      "description": "Start iterating if the lab works and the stage is above its target.",
+      "description": "Start iterating when the stage can be checked and timed and is above its target. Lab timing is used when the lab matches the model within 15%; otherwise candidates are timed in the model.",
       "transitions": [
         {
           "name": "lab_failed",
           "target": "stage_close",
-          "description": "The lab could not be built or does not reproduce the model.",
+          "description": "No correctness check or no timing method works for this stage, or it is excluded.",
           "condition": "params.get('labOk') !== true",
           "parameterMappings": {
             "stopReason": "'lab-failed'",
             "stageIter": "0",
             "bestMs": "params.get('labBaselineMs')",
-            "newBestMs": "params.get('labBaselineMs')"
+            "newBestMs": "params.get('labBaselineMs')",
+            "timingSource": "''",
+            "timedBaselineMs": "params.get('labBaselineMs')",
+            "timedTargetMs": "params.get('labTargetMs')"
           }
         },
         {
           "name": "at_target",
           "target": "stage_close",
-          "description": "The lab shows the stage already meets its target.",
-          "condition": "params.get('labOk') === true && Number(params.get('labBaselineMs')) <= Number(params.get('labTargetMs'))",
+          "description": "The lab shows the stage already meets its target, and the stage queue agrees there is no real gap left.",
+          "condition": "params.get('labOk') === true && Number(params.get('labBaselineMs')) <= Number(params.get('labTargetMs')) && Number((params.get('stage') || {}).ourMs) <= Number((params.get('stage') || {}).targetMs) * 1.1",
           "parameterMappings": {
             "stopReason": "'already-at-target'",
             "stageIter": "0",
-            "bestMs": "params.get('labBaselineMs')",
-            "newBestMs": "params.get('labBaselineMs')"
+            "bestMs": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? Number(params.get('labBaselineMs')) : Number(params.get('modelMs'))",
+            "newBestMs": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? Number(params.get('labBaselineMs')) : Number(params.get('modelMs'))",
+            "timingSource": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? 'lab' : 'model'",
+            "timedBaselineMs": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? Number(params.get('labBaselineMs')) : Number(params.get('modelMs'))",
+            "timedTargetMs": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? Number(params.get('labTargetMs')) : Number(params.get('labTargetMs')) * Number(params.get('modelMs')) / Number(params.get('labBaselineMs'))"
           }
         },
         {
           "name": "start",
           "target": "stage_ideas",
-          "description": "Lab ready and the stage is above target.",
-          "condition": "params.get('labOk') === true && Number(params.get('labBaselineMs')) > Number(params.get('labTargetMs'))",
+          "description": "Lab ready and the stage is above target (or the lab and the queue disagree, which the options step sorts out).",
+          "condition": "params.get('labOk') === true && !(Number(params.get('labBaselineMs')) <= Number(params.get('labTargetMs')) && Number((params.get('stage') || {}).ourMs) <= Number((params.get('stage') || {}).targetMs) * 1.1)",
           "parameterMappings": {
             "stopReason": "''",
             "stageIter": "0",
-            "bestMs": "params.get('labBaselineMs')",
-            "newBestMs": "params.get('labBaselineMs')",
-            "verifyEvidence": "''"
+            "bestMs": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? Number(params.get('labBaselineMs')) : Number(params.get('modelMs'))",
+            "newBestMs": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? Number(params.get('labBaselineMs')) : Number(params.get('modelMs'))",
+            "verifyEvidence": "''",
+            "timingSource": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? 'lab' : 'model'",
+            "timedBaselineMs": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? Number(params.get('labBaselineMs')) : Number(params.get('modelMs'))",
+            "timedTargetMs": "(Number(params.get('modelMs')) > 0 && Math.abs(Number(params.get('labBaselineMs')) / Number(params.get('modelMs')) - 1) <= 0.15) ? Number(params.get('labTargetMs')) : Number(params.get('labTargetMs')) * Number(params.get('modelMs')) / Number(params.get('labBaselineMs'))"
           }
         }
       ]
@@ -862,7 +1006,7 @@
       "targetState": "stage_propose"
     },
     {
-      "type": "SimpleTask",
+      "type": "Operation",
       "name": "stage_propose",
       "connectionId": "${analysisConnection}",
       "historyMode": "clear",
@@ -878,17 +1022,41 @@
         "memory:write",
         "skill:subagent"
       ],
-      "prompt": "Stage ${stageIndex} (${stage.id}), iteration ${stageIter} (cap ${maxStageIterations}).\nLab: ${labReport}\nBest lab time so far: ${bestMs} ms. Lab target: ${labTargetMs} ms. Noise floor: ${noiseFloorPct}%.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\nUser constraints: ${userConstraints || '(none)'}\n\nOption lists:\n--- primary ---\n${ideasPrimary}\n--- council ---\n${ideasCouncil || '(none)'}\n\nIteration log (what was tried, kept, reverted and why): `${stageDir}/LOG.md`. Read it first.\n\nPick the ONE most promising option not tried yet. An option already tried may come back only with a clearly different approach; say what differs. Re-rank with what earlier iterations showed (where the time went after the last kept change), and add new options when the results suggest them.\nIf the choice is hard (a deep rewrite, an unclear trade-off, the two lists disagree on the mechanism), read the code involved and work the trade-off out before choosing.\n${advisorModel ? 'For such a hard choice you may first get a read-only plan from the advisor the user named: run_coding_agent with provider, model and effort from ' + advisorModel + ', read-only access, giving it the stage, the lab, the log and what you need back. If coding agents are unavailable in this session, decide yourself.' : 'Do not hand the choice to another agent or model: the user did not name an advisor.'}\n\nAppend your choice to LOG.md: iteration number, option, mechanism, expected gain, bit-exact or not. Then:\n - `try_option` when you have an option to try;\n - `exhausted` when every option is tried, ruled out by the policy or constraints, or expected to gain less than the noise floor. Before taking it, write in LOG.md why each remaining option was dropped.",
+      "prompt": "Stage ${stageIndex} (${stage.id}), iteration ${stageIter} (cap ${maxStageIterations}).\nLab: ${labReport}\nBest time so far: ${bestMs} ms. Target: ${params.get('timedTargetMs') || labTargetMs} ms. ${params.get('timingSource') === 'model' ? 'TIMING IN THE MODEL: the lab did not reproduce the model time, so candidates are timed in the real model run as LAB.md describes, and the lab is used for correctness screens only.' : 'Timing in the lab.'} Noise floor: ${noiseFloorPct}%.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\nUser constraints: ${userConstraints || '(none)'}\n\nOption lists:\n--- primary ---\n${ideasPrimary}\n--- council ---\n${ideasCouncil || '(none)'}\n\nIteration log (what was tried, kept, reverted and why): `${stageDir}/LOG.md`. Read it first.\n\nPick the ONE most promising option not tried yet. An option already tried may come back only with a clearly different approach; say what differs. Re-rank with what earlier iterations showed (where the time went after the last kept change), and add new options when the results suggest them.\nIf the choice is hard (a deep rewrite, an unclear trade-off, the two lists disagree on the mechanism), read the code involved and work the trade-off out before choosing.\n${advisorModel ? 'For such a hard choice you may first get a read-only plan from the advisor the user named: run_coding_agent with provider, model and effort from ' + advisorModel + ', read-only access, giving it the stage, the lab, the log and what you need back. If coding agents are unavailable in this session, decide yourself.' : 'Do not hand the choice to another agent or model: the user did not name an advisor.'}\n\nIf the option needs a construct of the kernel language, IR or API that the code does not use yet (a type, an op, a memory space, an intrinsic), find an existing use of it (this project, the toolchain's sources, tests or docs, the knowledge base) and name it in chosenOption. If you find none, say so in chosenOption and rank the option lower; the implementer then settles it with one minimal probe before writing the change.\n\nAppend your choice to LOG.md: iteration number, option, mechanism, expected gain, bit-exact or not. Then call `submit_choice`:\n - with exhausted false and chosenOption set, when you have an option to try. chosenOption is all the next steps get: write it so they can implement and check it without this conversation;\n - with exhausted true when every option is tried, ruled out by the policy or constraints, or expected to gain less than the noise floor. Before that, write in LOG.md why each remaining option was dropped.",
+      "requiredTransition": "submit_choice",
+      "requiredParams": [
+        {
+          "name": "exhausted",
+          "type": "boolean",
+          "required": true,
+          "description": "True when no option is left worth trying; LOG.md says why each remaining one was dropped."
+        },
+        {
+          "name": "chosenOption",
+          "type": "string",
+          "required": false,
+          "description": "Required unless exhausted: the change to make, the part of the main cause it addresses, the files and functions involved, the expected lab gain, whether it is bit-exact, and how to verify it."
+        }
+      ],
+      "targetState": "propose_gate"
+    },
+    {
+      "type": "Decision",
+      "name": "propose_gate",
+      "mode": "auto",
+      "description": "Implement the chosen option, or close the stage when the options are exhausted.",
       "transitions": [
         {
           "name": "try_option",
           "target": "stage_implement",
-          "description": "An option is chosen and logged."
+          "description": "An option is chosen.",
+          "condition": "params.get('exhausted') !== true"
         },
         {
           "name": "exhausted",
           "target": "stage_close",
           "description": "No option left worth trying; the reasons are logged.",
+          "condition": "params.get('exhausted') === true",
           "parameterMappings": {
             "stopReason": "'exhausted'"
           }
@@ -896,7 +1064,7 @@
       ]
     },
     {
-      "type": "SimpleTask",
+      "type": "Operation",
       "name": "stage_implement",
       "historyMode": "clear",
       "description": "Implement the chosen option on the campaign branch.",
@@ -914,17 +1082,44 @@
         "file:structured_write",
         "skill:subagent"
       ],
-      "prompt": "Implement the option chosen for stage ${stageIndex} (${stage.id}), iteration ${stageIter}. The choice is the last entry in `${stageDir}/LOG.md`. The lab is described in `${stageDir}/LAB.md`.\n\nProject: ${projectFolder}. Campaign branch: ${campaignBranch}. Scratch: ${scratchDir}.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\n\nWork on the campaign branch. Follow the project's code conventions (read its contributing and code-review guidelines once). Keep the change to what the option needs, and rebuild only what is needed.\n${implementerModel ? 'For a large or hard change you may delegate it to the implementer the user named: run_coding_agent with provider, model and effort from ' + implementerModel + ', workspace-write access in this directory, giving it the option, the lab command and the correctness policy. Read its diff yourself afterwards. If coding agents are unavailable, do it yourself.' : 'Make the change yourself; do not hand it to another agent or model, as the user did not name an implementer.'}\n\nSave the diff as `${stageDir}/iter-${stageIter}.patch` and note the build result in LOG.md. Take `next` when it builds, or `build_failed` if you cannot make it build (note why in LOG.md).",
+      "prompt": "Implement the option chosen for stage ${stageIndex} (${stage.id}), iteration ${stageIter}. The option to implement:\n${chosenOption || '(not given: take the last entry in ' + stageDir + '/LOG.md)'}\n\nThe lab is described in `${stageDir}/LAB.md`; the iteration log is `${stageDir}/LOG.md`.\n\nProject: ${projectFolder}. Campaign branch: ${campaignBranch}. Scratch: ${scratchDir}.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\n\nWork in the campaign worktree ${params.get('worktreeDir') || campaignBranch} and nowhere else; build candidates in folders of your own under the scratch folder. Never edit, rebuild, reset or check out the protected trees, even to test a change: ${params.get('protectedTrees') || '(none recorded)'}. Follow the project's code conventions (read its contributing and code-review guidelines once). Keep the change to what the option needs, and rebuild only what is needed.\n${implementerModel ? 'For a large or hard change you may delegate it to the implementer the user named: run_coding_agent with provider, model and effort from ' + implementerModel + ', workspace-write access in this directory, giving it the option, the lab command and the correctness policy. Read its diff yourself afterwards. If coding agents are unavailable, do it yourself.' : 'Make the change yourself; do not hand it to another agent or model, as the user did not name an implementer.'}\n\nIf the change needs a construct that does not compile, try the form the option names and the toolchain's own tests or docs. When the same error comes back twice, stop probing: call `submit_change` with built false, the construct, the exact error and what you tried, so the next proposal can work around it. Do not search for syntax by trial and error.\n\nSave the diff as `${stageDir}/iter-${stageIter}.patch` and note the build result in LOG.md. Call `submit_change`: built true when it builds, false if you cannot make it build. changeSummary is all the next steps get about the change: what changed, where, the patch path, the build command and its result, or why the build failed.",
+      "requiredTransition": "submit_change",
+      "requiredParams": [
+        {
+          "name": "built",
+          "type": "boolean",
+          "required": true,
+          "description": "True if the change builds."
+        },
+        {
+          "name": "changeSummary",
+          "type": "string",
+          "required": true,
+          "description": "What changed (files, functions), the patch path, the build command and its result; on a failed build, why it fails."
+        }
+      ],
+      "targetState": "build_gate"
+    },
+    {
+      "type": "Decision",
+      "name": "build_gate",
+      "mode": "auto",
+      "description": "Verify a change that builds; revert one that does not.",
       "transitions": [
         {
-          "name": "next",
+          "name": "built",
           "target": "stage_verify",
-          "description": "The change builds."
+          "description": "The change builds.",
+          "condition": "params.get('built') === true"
         },
         {
           "name": "build_failed",
           "target": "stage_revert",
-          "description": "The change does not build."
+          "description": "The change does not build.",
+          "condition": "params.get('built') !== true",
+          "parameterMappings": {
+            "verifyEvidence": "''"
+          }
         }
       ]
     },
@@ -948,7 +1143,7 @@
         "profiler:profile",
         "profiler:tune"
       ],
-      "prompt": "Check that iteration ${stageIter} of stage ${stageIndex} (${stage.id}) is CORRECT before timing it.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\nLab: `${stageDir}/LAB.md`. Log: `${stageDir}/LOG.md`.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. Prove the new code is what runs: the rebuilt library is the one the lab process loads, and the new path is taken for these shapes.\n2. Run the lab's correctness check against the saved outputs of the unmodified code. Bit-exact: compare the complete outputs byte for byte; a tolerance check is not byte identity. Budget: report max absolute error, NMSE and any changed argmax, and say whether this fits the budget (the full-model perplexity and KL divergence check runs when the stage closes).\n3. Run it twice and check that the results agree. The unmodified build was deterministic: ${baselineDeterministic}.\n4. Run the project's existing unit or op tests for the code you changed (only the affected ones; the full suite runs when the stage closes).\n\nAppend the result to LOG.md and call `submit_verification`.",
+      "prompt": "Check that iteration ${stageIter} of stage ${stageIndex} (${stage.id}) is CORRECT before timing it.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\nOption: ${chosenOption}\nChange: ${changeSummary}\nLab: `${stageDir}/LAB.md`. Log: `${stageDir}/LOG.md`.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. Prove the new code is what runs: the rebuilt library is the one the lab process loads, and the new path is taken for these shapes.\n2. Run the lab's correctness check against the saved outputs of the unmodified code. Bit-exact: compare the complete outputs byte for byte; a tolerance check is not byte identity. Budget: report max absolute error, NMSE and any changed argmax, and say whether this fits the budget (the full-model perplexity and KL divergence check runs when the stage closes).\n3. Run it twice and check that the results agree. The unmodified build was deterministic: ${baselineDeterministic}.\n4. Run the project's existing unit or op tests for the code you changed (only the affected ones; the full suite runs when the stage closes).\n\nAppend the result to LOG.md and call `submit_verification`.",
       "requiredTransition": "submit_verification",
       "requiredParams": [
         {
@@ -1006,7 +1201,7 @@
         "profiler:profile",
         "profiler:tune"
       ],
-      "prompt": "Time iteration ${stageIter} of stage ${stageIndex} (${stage.id}) in the lab against the best version so far (${bestMs} ms). Lab target: ${labTargetMs} ms. Noise floor: ${noiseFloorPct}%.\nLab: `${stageDir}/LAB.md`. Log: `${stageDir}/LOG.md`. Campaign branch: ${campaignBranch}.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. Run the best-so-far arm and the new arm alternately (ABAB), discard the first run, and report the median and spread of each arm.\n2. The change is faster only if it beats the best by more than the noise floor and the spreads do not overlap.\n3. If faster: KEEP it. Commit it on the campaign branch with a clear message. Profile the stage in the lab again and note in LOG.md where the time goes now; it may change which option comes next.\n4. If not faster: REVERT it to the last kept commit, and note the numbers and the reason in LOG.md.\n\nCall `submit_measurement`.",
+      "prompt": "Time iteration ${stageIter} of stage ${stageIndex} (${stage.id}) against the best version so far (${bestMs} ms). Target: ${params.get('timedTargetMs') || labTargetMs} ms. ${params.get('timingSource') === 'model' ? 'TIMING IN THE MODEL: the lab did not reproduce the model time, so candidates are timed in the real model run as LAB.md describes, and the lab is used for correctness screens only.' : 'Timing in the lab.'} Noise floor: ${noiseFloorPct}%.\nChange: ${changeSummary}\nLab: `${stageDir}/LAB.md`. Log: `${stageDir}/LOG.md`. Campaign branch: ${campaignBranch}.\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n0. PROTECTED TREES. Check that the protected trees are as recorded in 00-RUNS.md (${params.get('protectedTrees') || '(none recorded)'}). If one is not, do not measure against it: write what changed into LOG.md and the evidence, put back only what this campaign changed in it (the user's own work stays), and measure against a build of the base revision in a folder of the campaign's own.\n1. Run the best-so-far arm and the new arm alternately (ABAB), discard the first run, and report the median and spread of each arm.\n2. The change is faster only if it beats the best by more than the noise floor and the spreads do not overlap. A correct change that is faster than the best by more than the noise floor is a gain: keep it even when it falls short of the target or of the option's expected gain. Missing the target is a partial success, not a failure.\n3. If faster: KEEP it, whatever is left to the target. Commit it on the campaign branch with a clear message. Profile the stage in the lab again and note in LOG.md where the time goes now; it may change which option comes next.\n4. If not faster: REVERT it to the last kept commit, and note the numbers and the reason in LOG.md.\n\nCall `submit_measurement`.",
       "requiredTransition": "submit_measurement",
       "requiredParams": [
         {
@@ -1053,7 +1248,7 @@
         "hardware:queue",
         "memory:write"
       ],
-      "prompt": "Revert iteration ${stageIter} of stage ${stageIndex} (${stage.id}). Campaign branch: ${campaignBranch}.\nVerification evidence (empty after a build failure): ${verifyEvidence || ''}\n\nReturn the campaign branch to the last kept commit and check with git status and git diff that nothing of this iteration is left. In `${stageDir}/LOG.md` record why it failed (build failure, wrong output, nondeterminism) and what that rules out. Take `next`.",
+      "prompt": "Revert iteration ${stageIter} of stage ${stageIndex} (${stage.id}). Campaign branch: ${campaignBranch}.\nOption: ${chosenOption}\nChange: ${changeSummary}\nVerification evidence (empty after a build failure): ${verifyEvidence || ''}\n\nIn the campaign worktree ${params.get('worktreeDir') || campaignBranch} (never in a protected tree: ${params.get('protectedTrees') || '(none recorded)'}), return the campaign branch to the last kept commit and check with git status and git diff that nothing of this iteration is left. In `${stageDir}/LOG.md` record why it failed (build failure, wrong output, nondeterminism) and what that rules out. Take `next`.",
       "transitions": [
         {
           "name": "next",
@@ -1075,8 +1270,8 @@
         {
           "name": "target_reached",
           "target": "stage_close",
-          "description": "The lab time meets the target.",
-          "condition": "Number(params.get('newBestMs')) <= Number(params.get('labTargetMs'))",
+          "description": "The best time meets the target.",
+          "condition": "Number(params.get('newBestMs')) <= Number(params.get('timedTargetMs') || params.get('labTargetMs'))",
           "parameterMappings": {
             "bestMs": "params.get('newBestMs')",
             "stopReason": "'target-reached'"
@@ -1086,7 +1281,7 @@
           "name": "cap_reached",
           "target": "stage_close",
           "description": "The iteration cap is reached.",
-          "condition": "Number(params.get('newBestMs')) > Number(params.get('labTargetMs')) && Number(params.get('stageIter')) + 1 >= Number(params.get('maxStageIterations') || 12)",
+          "condition": "Number(params.get('newBestMs')) > Number(params.get('timedTargetMs') || params.get('labTargetMs')) && Number(params.get('stageIter')) + 1 >= Number(params.get('maxStageIterations') || 12)",
           "parameterMappings": {
             "bestMs": "params.get('newBestMs')",
             "stopReason": "'iteration-cap'"
@@ -1096,7 +1291,7 @@
           "name": "continue",
           "target": "stage_propose",
           "description": "Above target with iterations left: next option.",
-          "condition": "Number(params.get('newBestMs')) > Number(params.get('labTargetMs')) && Number(params.get('stageIter')) + 1 < Number(params.get('maxStageIterations') || 12)",
+          "condition": "Number(params.get('newBestMs')) > Number(params.get('timedTargetMs') || params.get('labTargetMs')) && Number(params.get('stageIter')) + 1 < Number(params.get('maxStageIterations') || 12)",
           "parameterMappings": {
             "bestMs": "params.get('newBestMs')",
             "stageIter": "Number(params.get('stageIter')) + 1",
@@ -1125,7 +1320,7 @@
         "profiler:profile",
         "profiler:tune"
       ],
-      "prompt": "Close stage ${stageIndex}: ${stage}\nStop reason: ${stopReason}. Lab: baseline ${labBaselineMs} ms, best ${bestMs} ms, target ${labTargetMs} ms.\nLab report: ${labReport}\nStage folder: ${stageDir || '(not created)'}. Campaign branch: ${campaignBranch}. Artifact folder: ${artifactDir}.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. IN-MODEL CHECK of the changes kept for this stage (skip if none were kept):\n   - full-model correctness under the policy, against the unmodified build. Bit-exact: compare complete logits after prefill and over several decode steps, at shallow and deep context, on the project's correctness corpora if it has them (for example tests/corpus). Budget: measure perplexity and KL divergence on the same corpus and settings;\n   - the project's full test suite for the affected backend;\n   - re-profile this layer type at the profiled stages and check that the lab gain shows up in the model; run the end-to-end benchmark for the affected phase (prefill or decode) against the campaign's base build, alternating runs.\n   If correctness fails, find the responsible commit (bisect the stage's commits), revert it, and check again. If the lab gain does not show up in the model, say so and explain why (the lab was not representative, or the time moved elsewhere). Keep a change only if it is correct and not slower in the model.\n2. DIAGNOSIS. Write `RESULT.md` in the stage folder (create the folder if the lab never did): the stage; the cause found in the analysis; each option tried, kept or reverted and why; lab and in-model numbers before and after; the correctness evidence; and the FINAL DIAGNOSIS: which condition ended the stage - (a) within ${referenceGapPct}% of the reference, (b) near the roofline (within ${rooflineGapPct}%), (c) all options exhausted - or the iteration cap, a failed lab, already at target, or excluded by the user. If the target was not reached, name what limits the stage now (the remaining bottleneck, with evidence) and what could still be tried.\n3. Call memory_set(\"stage_result_${stageIndex}\", <short JSON: {\"id\", \"stopReason\", \"labBeforeMs\", \"labAfterMs\", \"modelBeforeMs\", \"modelAfterMs\", \"targetMs\", \"targetSource\", \"correctness\", \"diagnosis\", \"keptCommits\"}>).\n\nTake `next`.",
+      "prompt": "Close stage ${stageIndex}: ${stage}\nStop reason: ${stopReason}. Baseline ${params.get('timedBaselineMs') || labBaselineMs} ms, best ${bestMs} ms, target ${params.get('timedTargetMs') || labTargetMs} ms (timed in the ${params.get('timingSource') || 'lab'}; lab baseline ${labBaselineMs} ms).\nLab report: ${labReport}\nStage folder: ${stageDir || '(not created)'}. Campaign branch: ${campaignBranch}. Artifact folder: ${artifactDir}.\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n0. PROTECTED TREES. Check that the protected trees are as recorded in 00-RUNS.md (${params.get('protectedTrees') || '(none recorded)'}). If one is not, do not measure against it: write what changed into LOG.md and the evidence, put back only what this campaign changed in it (the user's own work stays), and measure against a build of the base revision in a folder of the campaign's own.\n1. IN-MODEL CHECK of the changes kept for this stage (skip if none were kept):\n   - full-model correctness under the policy, against the unmodified build. Bit-exact: compare complete logits after prefill and over several decode steps, at shallow and deep context, on the project's correctness corpora if it has them (for example tests/corpus). Budget: measure perplexity and KL divergence on the same corpus and settings;\n   - the project's full test suite for the affected backend;\n   - re-profile this layer type at the profiled stages and check that the lab gain shows up in the model; run the end-to-end benchmark for the affected phase (prefill or decode) against the campaign's base build, alternating runs.\n   If correctness fails, find the responsible commit (bisect the stage's commits), revert it, and check again. If the lab gain does not show up in the model, say so and explain why (the lab was not representative, or the time moved elsewhere). Keep a change only if it is correct and not slower in the model. Never revert a kept change because the stage missed its target, an option gained less than expected, or a later iteration failed: a stage that kept a correct gain short of its target is a PARTIAL SUCCESS.\n2. DIAGNOSIS. Write `RESULT.md` in the stage folder (create the folder if the lab never did): the stage; the cause found in the analysis; each option tried, kept or reverted and why; lab and in-model numbers before and after; the correctness evidence; and the FINAL DIAGNOSIS: which condition ended the stage - (a) within ${referenceGapPct}% of the reference, (b) near the roofline (within ${rooflineGapPct}%), (c) all options exhausted - or the iteration cap, a failed lab, already at target, or excluded by the user. A stage that kept a gain but missed its target is reported as a partial success with its gain, not as a failure. If the target was not reached, name what limits the stage now (the remaining bottleneck, with evidence) and what could still be tried.\n3. LAB LESSONS. What this stage learned about building a lab here goes to the next stages, which start with no memory of this one. Current lessons: ${memory.get('lab_lessons') || '(none yet)'}\n   Call memory_set(\"lab_lessons\", <the current lessons plus at most three new lines from this stage: which lab kind matched the model or not, why, and what to do instead>), under 2,000 characters.\n4. Call memory_set(\"stage_result_${stageIndex}\", <short JSON: {\"id\", \"outcome\" (\"target-reached\", \"partial\" for a kept gain short of the target, or \"no-gain\"), \"stopReason\", \"labBeforeMs\", \"labAfterMs\", \"modelBeforeMs\", \"modelAfterMs\", \"targetMs\", \"targetSource\", \"correctness\", \"diagnosis\", \"keptCommits\"}>).\n\nTake `next`.",
       "transitions": [
         {
           "name": "next",
@@ -1134,7 +1329,10 @@
           "parameterMappings": {
             "stageDir": "''",
             "ideasCouncil": "''",
-            "ideasPrimary": "''"
+            "ideasPrimary": "''",
+            "chosenOption": "''",
+            "changeSummary": "''",
+            "exhausted": "false"
           }
         }
       ]
@@ -1160,7 +1358,7 @@
         "profiler:tune",
         "deliverable:write"
       ],
-      "prompt": "All stages are done. Measure the final result against the starting point.\n\nProject: ${projectFolder}. Campaign branch: ${campaignBranch}. Artifact folder: ${artifactDir}. Scratch: ${scratchDir}.\nBaseline profile: `${artifactDir}/02-PROFILE.md`. Baseline end-to-end: ${e2eBaseline}\nPer-stage results: `${artifactDir}/stages/*/RESULT.md`.\nReference: ${referenceImpl || '(none)'}\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n1. Build the campaign branch head and the base revision (see 00-RUNS.md) in separate build folders with identical options.\n2. Repeat the full profiling pass of step 3 on the final build: same regime, inputs and tools. Give per layer type x stage the before and after.\n3. If a reference is given, run it again in this session for the final comparison, add the final build as a third row in `03-timelines.html`, and publish it again.\n4. Run the project's standard benchmark for base and final in the same session, alternating, and keep the raw tables with their spread.\n5. Check full-model correctness of the final build against the base under the policy: all corpora, shallow and deep, prefill and decode.\n\nWrite `${artifactDir}/06-FINAL.md` and call `submit_final`.",
+      "prompt": "All stages are done. Measure the final result against the starting point.\n\nProject: ${projectFolder}. Campaign branch: ${campaignBranch}. Artifact folder: ${artifactDir}. Scratch: ${scratchDir}.\nBaseline profile: `${artifactDir}/02-PROFILE.md`. Baseline end-to-end: ${e2eBaseline}\nPer-stage results: `${artifactDir}/stages/*/RESULT.md`.\nReference: ${referenceImpl || '(none)'}\nCorrectness policy: ${correctnessPolicy === 'budget' ? 'QUALITY BUDGET - changes may alter the numbers, but against the unmodified implementation on the same corpus and settings the perplexity may change by at most ' + pplMaxRelPct + '% (relative) and the mean KL divergence must stay at or below ' + kldMax + '.' : 'BIT-EXACT - every change must give byte-identical complete outputs (logits) to the unmodified implementation.'}\n\nHOUSE RULES for every step:\n - GPU: take the device from the hardware queue (`hardware_queue`, resource 'gpu'; 'npu' for NPU work) before any run on it, and release it as soon as the run ends. A shared GPU spoils both measurements.\n - Storage: evidence under the campaign artifact folder, scratch builds and dumps under the campaign scratch folder. Never /tmp. Model files stay where the user keeps them; reference them in place.\n - Code: change code only in ${params.get('worktreeDir') || campaignBranch} and build it in folders of your own under the scratch folder. Never edit, rebuild, reset or check out anything in these protected trees; running them is fine: ${params.get('protectedTrees') || '(none recorded)'}\n - Conventions: follow the project's AGENTS.md / CONTRIBUTING.md and the user's rules for builds, benchmarks and correctness. Report any deviation from them next to the numbers.\n - Knowledge: before relying on how a tool, library or this hardware behaves, ask the shared knowledge base (`kb_query`, then `kb_get` the hits you use).\n\n0. PROTECTED TREES. Check that the protected trees are as recorded in 00-RUNS.md (${params.get('protectedTrees') || '(none recorded)'}). If one is not, do not measure against it: write what changed into LOG.md and the evidence, put back only what this campaign changed in it (the user's own work stays), and measure against a build of the base revision in a folder of the campaign's own.\n1. Build the campaign branch head and the base revision (see 00-RUNS.md) in separate build folders with identical options.\n2. Repeat the full profiling pass of step 3 on the final build: same regime, inputs and tools. Give per layer type x stage the before and after.\n3. If a reference is given, run it again in this session for the final comparison, add the final build as a third row in `03-timelines.html`, and publish it again.\n4. Run the project's standard benchmark for base and final in the same session, alternating, and keep the raw tables with their spread.\n5. Check full-model correctness of the final build against the base under the policy: all corpora, shallow and deep, prefill and decode.\n\nThe final build carries every kept commit, including those of stages that missed their target. Write `${artifactDir}/06-FINAL.md` and call `submit_final`.",
       "requiredTransition": "submit_final",
       "requiredParams": [
         {
@@ -1187,7 +1385,7 @@
         "knowledge:write",
         "deliverable:write"
       ],
-      "prompt": "Write the campaign report.\n${analysisOnly ? 'No optimization ran: either every stage met its target or the user chose to stop after the analysis. Report the analysis and leave out the optimization sections.' : ''}\n\nRun: ${runReport}\nTools: ${toolsReport}${toolsDegraded ? ' (the user accepted incomplete tools: ' + missingTools + ')' : ''}\nProfile: ${profileSummary}\nReference comparison: ${comparisonSummary || '(none)'} ${comparisonLink || ''}\nRoofline: ${rooflineSummary || '(none)'}\nGaps: ${gapsSummary || '(none)'}\nFindings: $memory(\"findings_summary\")\nCorrectness policy: ${correctnessPolicy || '(not set)'}\nFinal measurement: ${finalSummary || '(not run)'}\nPer-stage results: `${artifactDir}/stages/*/RESULT.md` (memory keys stage_result_<n> hold short versions).\n\nWrite `${artifactDir}/REPORT.md`:\n1. Summary: end-to-end before and after (prefill and decode, shallow and deep), against the reference or the roofline; the correctness policy and the result.\n2. A table per layer type and stage: before, after, target and its source, stop reason, kept commits. Then, for each stage, its FINAL DIAGNOSIS: why it stopped, and what limits it now.\n3. Stages not optimized and why (met their target, not fixable, excluded by the user).\n4. What was not verified, and any deviation from the project's benchmark conventions.\n5. What to try next.\nUse plain words: no jargon where a plain word works, no filler. Publish the report with `deliverable_publish`.\n\nKnowledge base: once, add what the campaign established that stays true (one claim per `kb_add`, or `kb_update` an entry that already covers it); dated measurements are `type: record`.\n\nCall `submit_report` with the summary, the per-stage diagnosis table and the report link.",
+      "prompt": "Write the campaign report.\n${analysisOnly ? 'No optimization ran: either every stage met its target or the user chose to stop after the analysis. Report the analysis and leave out the optimization sections.' : ''}\n\nRun: ${runReport}\nTools: ${toolsReport}${toolsDegraded ? ' (the user accepted incomplete tools: ' + missingTools + ')' : ''}\nProfile: ${profileSummary}\nReference comparison: ${comparisonSummary || '(none)'} ${comparisonLink || ''}\nRoofline: ${rooflineSummary || '(none)'}\nAnalysis checks: ${checksReport || '(none)'}\nGaps: ${gapsSummary || '(none)'}\nFindings: $memory(\"findings_summary\")\nCorrectness policy: ${correctnessPolicy || '(not set)'}\nFinal measurement: ${finalSummary || '(not run)'}\nPer-stage results: read every `${artifactDir}/stages/*/RESULT.md`.\n\nWrite `${artifactDir}/REPORT.md`:\n1. Summary: end-to-end before and after (prefill and decode, shallow and deep), against the reference or the roofline; the correctness policy and the result.\n2. A table per layer type and stage: before, after, target and its source, outcome (target reached, partial, no gain), stop reason, kept commits. A partial success is a result: report its gain as a gain, and what limits it now. Then, for each stage, its FINAL DIAGNOSIS: why it stopped, and what limits it now.\n3. Stages not optimized and why (met their target, not fixable, excluded by the user).\n4. What was not verified, and any deviation from the project's benchmark conventions.\n5. What to try next.\nUse plain words: no jargon where a plain word works, no filler. Publish the report with `deliverable_publish`.\n\nKnowledge base: once, add what the campaign established that stays true (one claim per `kb_add`, or `kb_update` an entry that already covers it); dated measurements are `type: record`.\n\nCall `submit_report` with the summary, the per-stage diagnosis table and the report link.",
       "requiredTransition": "submit_report",
       "requiredParams": [
         {

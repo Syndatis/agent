@@ -185,6 +185,9 @@ function Select-Pnpm {
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $Dir 'package.json') | ConvertFrom-Json
     $script:PnpmVersion = ($manifest.packageManager -split '@')[1] -split '\+' | Select-Object -First 1
     $env:COREPACK_ENABLE_DOWNLOAD_PROMPT = '0'
+    # An older corepack runs pnpm through v8-compile-cache, which cannot run the
+    # dynamic import() in pnpm 11's entry file.
+    $env:DISABLE_V8_COMPILE_CACHE = '1'
     if (Get-Command corepack -ErrorAction SilentlyContinue) {
         $script:PnpmCommand = @('corepack', "pnpm@$($script:PnpmVersion)")
     } elseif ((Get-Command pnpm -ErrorAction SilentlyContinue) -and ((& pnpm --version) -eq $script:PnpmVersion)) {

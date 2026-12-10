@@ -14,6 +14,7 @@ import Schema from '@mui/icons-material/Schema';
 import Security from '@mui/icons-material/Security';
 import SettingsEthernet from '@mui/icons-material/SettingsEthernet';
 import Storage from '@mui/icons-material/Storage';
+import SystemUpdateAlt from '@mui/icons-material/SystemUpdateAlt';
 import VpnKey from '@mui/icons-material/VpnKey';
 import { serverDate } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
@@ -46,6 +47,8 @@ import DiskSpacePanel from './DiskSpacePanel';
 import { ReflectionMark } from './Reflection';
 import ServerRestartButton from './ServerRestartButton';
 import styles from './Sidebar.module.css';
+import UpdateNotice from './UpdateNotice';
+import UpdatesPanel from './UpdatesPanel';
 
 type RecentChat = RecentChatSummary;
 
@@ -116,6 +119,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(true);
   const [titlingId, setTitlingId] = useState<string | null>(null);
   const [diskOpen, setDiskOpen] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
   /** Which root/child chats are expanded to reveal their spawned sessions. */
   const [expandedChats, setExpandedChats] = useState<Set<string>>(new Set());
 
@@ -244,6 +248,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     { key: 'permissions', icon: <Security fontSize="small" />, label: 'Permission settings', onClick: () => onOpenPermissions?.() },
     { key: 'api-keys', icon: <VpnKey fontSize="small" />, label: 'API Key Manager', onClick: () => onOpenApiKeyManager?.() },
     { key: 'disk', icon: <Storage fontSize="small" />, label: 'Disk space', onClick: () => setDiskOpen(true) },
+    { key: 'updates', icon: <SystemUpdateAlt fontSize="small" />, label: 'Server updates', onClick: () => setUpdatesOpen(true) },
   ];
 
   // Render a chat row and, when it is expanded, its spawned children indented
@@ -348,7 +353,9 @@ const Sidebar: React.FC<SidebarProps> = ({
         </button>
         {onLoadChat && <CompletionBell openId={openSessionId} onOpen={onLoadChat} />}
         <DiskSpaceAlert onOpen={() => setDiskOpen(true)} />
+        <UpdateNotice onOpen={() => setUpdatesOpen(true)} />
       </div>
+      {updatesOpen && <UpdatesPanel onClose={() => setUpdatesOpen(false)} />}
       {diskOpen && <DiskSpacePanel onClose={() => setDiskOpen(false)} onOpenSession={onLoadChat ? (id) => { setDiskOpen(false); onLoadChat(id); } : undefined} />}
 
       <nav className={styles.navList} aria-label="Commands">

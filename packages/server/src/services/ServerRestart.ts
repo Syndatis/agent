@@ -1,13 +1,17 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, watch, type FSWatcher } from 'node:fs';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { bootIdentity } from '../server/boot.js';
 import { workspaceRoot } from '../server/paths.js';
 
-export type RestartMethod = { method: 'systemd'; unit: string } | { method: 'reexec' } | { method: 'supervisor' };
+export type RestartMethod =
+  | { method: 'systemd'; unit: string }
+  | { method: 'launchd'; target: string }
+  | { method: 'reexec' }
+  | { method: 'supervisor' };
 export interface CommandResult { exitCode: number; output: string }
 
 export class RestartError extends Error {
@@ -43,21 +47,71 @@ export const SUPERVISED_RESTART_EXIT_CODE = 75;
 
 /**
  * How to restart: by exiting for the supervisor that started this server
- * (`SYNDATIS_RESTART_SUPERVISED=1`), through the systemd unit it runs as, or
- * by re-executing itself. The unit is used only when systemd started this
+ * (`SYNDATIS_RESTART_SUPERVISED=1`), through the launchd job or systemd unit
+ * it runs as, or by re-executing itself. `launchdTarget` is the job found by
+ * {@link findLaunchdJob}. The unit is used only when systemd started this
  * process (`INVOCATION_ID` as taken at boot) and not from an interactive
  * terminal (`TERM` set): a server started from a shell inside another unit,
  * such as an editor's, lives in that unit's cgroup and inherits its id.
  */
-export function selectRestartMethod(env: NodeJS.ProcessEnv, cgroup: string): RestartMethod {
+export function selectRestartMethod(env: NodeJS.ProcessEnv, cgroup: string, launchdTarget?: string): RestartMethod {
   if (env.SYNDATIS_RESTART_SUPERVISED === '1') return { method: 'supervisor' };
   if (env.SYNDATIS_RESTART_METHOD === 'reexec') return { method: 'reexec' };
+  if (launchdTarget) return { method: 'launchd', target: launchdTarget };
   if (!env.INVOCATION_ID || env.TERM) return { method: 'reexec' };
   const unit = cgroup.split('/').findLast((part) =>
     /^[a-zA-Z0-9_.@\\:-]+\.service$/.test(part.trim()) && !part.startsWith('user@'),
   )?.trim();
   if (unit) return { method: 'systemd', unit };
   throw new RestartError('Cannot identify the systemd user unit from /proc/self/cgroup; restart refused.');
+}
+
+/** The pid launchd reports for a job in `launchctl print` output (a top-level `pid = N` line). */
+export function launchdJobPid(printOutput: string): number | undefined {
+  const match = /^\tpid = (\d+)\s*$/m.exec(printOutput);
+  return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * The launchd job (`gui/<uid>/<label>` or `user/<uid>/<label>`) whose running
+ * process is `pid`. launchd names a job's label in `XPC_SERVICE_NAME`, but
+ * every child inherits it and Terminal and editors set it too, so the label
+ * counts only when launchd reports this very process as the job's.
+ */
+export async function findLaunchdJob(
+  label: string | undefined,
+  pid: number,
+  uid: number,
+  run: (args: string[]) => Promise<CommandResult>,
+): Promise<string | undefined> {
+  if (!label || label === '0') return undefined;
+  for (const domain of ['gui/' + uid, 'user/' + uid]) {
+    const target = domain + '/' + label;
+    const result = await run(['print', target]);
+    if (result.exitCode === 0 && launchdJobPid(result.output) === pid) return target;
+  }
+  return undefined;
+}
+
+/**
+ * Starts the launchd job again once `pid` has exited, from a detached shell
+ * that outlives it. Exiting first, rather than `kickstart -k`, keeps the
+ * graceful shutdown off launchd's exit timeout, which SIGKILLs after a few
+ * seconds; if the process is somehow still there after 30 s, `-k` ends it.
+ */
+export function relaunchLaunchdJob(target: string, pid: number = process.pid): void {
+  const script = 'i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done; '
+    + 'if kill -0 "$1" 2>/dev/null; then exec /bin/launchctl kickstart -k "$2"; else exec /bin/launchctl kickstart "$2"; fi';
+  spawn('/bin/sh', ['-c', script, 'syndatis-restart', String(pid), target], { detached: true, stdio: 'ignore' }).unref();
+}
+
+/**
+ * The environment for the restart checks: node's own directory first on PATH,
+ * where version managers and Homebrew put pnpm, since a launchd job gets only
+ * `/usr/bin:/bin:/usr/sbin:/sbin` unless its plist sets PATH.
+ */
+export function checksEnvironment(env: NodeJS.ProcessEnv = process.env, execPath = process.execPath): NodeJS.ProcessEnv {
+  return { ...env, PATH: [dirname(execPath), env.PATH].filter(Boolean).join(delimiter) };
 }
 
 function restartWorkspace(): string {
@@ -68,10 +122,10 @@ function restartWorkspace(): string {
   }
 }
 
-export function runCommand(command: string, args: string[], cwd: string): Promise<CommandResult> {
+export function runCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<CommandResult> {
   return new Promise((resolve) => {
     let output = '';
-    const child = spawn(command, args, { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     const append = (data: Buffer) => { output = (output + data.toString()).slice(-12_000); };
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
@@ -155,6 +209,10 @@ export interface RestartDeps {
   verify: (buildCore: boolean) => Promise<void>;
   /** Ends the process (default: `process.exit`). */
   exit: (code: number) => void;
+  /** The launchd job this process runs as, if any (default: {@link findLaunchdJob} on macOS). */
+  findLaunchdJob: () => Promise<string | undefined>;
+  /** Starts the launchd job again after this process exits (default: {@link relaunchLaunchdJob}). */
+  relaunchLaunchdJob: (target: string) => void;
 }
 
 export class ServerRestart {
@@ -166,9 +224,13 @@ export class ServerRestart {
     this.deps = {
       verify: deps.verify ?? ((buildCore) => {
         const root = restartWorkspace();
-        return verifyReload(buildCore, !process.argv[1]?.endsWith('.ts'), (args) => runCommand('pnpm', args, root));
+        const env = checksEnvironment();
+        return verifyReload(buildCore, !process.argv[1]?.endsWith('.ts'), (args) => runCommand('pnpm', args, root, env));
       }),
       exit: deps.exit ?? ((code) => process.exit(code)),
+      findLaunchdJob: deps.findLaunchdJob ?? (async () => process.platform !== 'darwin' || !process.getuid ? undefined
+        : findLaunchdJob(process.env.XPC_SERVICE_NAME, process.pid, process.getuid(), (args) => runCommand('/bin/launchctl', args, process.cwd()))),
+      relaunchLaunchdJob: deps.relaunchLaunchdJob ?? ((target) => relaunchLaunchdJob(target)),
     };
   }
 
@@ -182,8 +244,12 @@ export class ServerRestart {
       await this.deps.verify(buildCore);
       let cgroup = '';
       try { cgroup = readFileSync('/proc/self/cgroup', 'utf8').trim(); } catch { /* non-Linux */ }
-      const method = selectRestartMethod({ ...process.env, INVOCATION_ID: systemdInvocation, SYNDATIS_RESTART_SUPERVISED: supervisedRestart }, cgroup);
+      const env: NodeJS.ProcessEnv = { ...process.env, INVOCATION_ID: systemdInvocation, SYNDATIS_RESTART_SUPERVISED: supervisedRestart };
+      const launchd = env.SYNDATIS_RESTART_SUPERVISED === '1' || env.SYNDATIS_RESTART_METHOD === 'reexec' ? undefined
+        : await this.deps.findLaunchdJob();
+      const method = selectRestartMethod(env, cgroup, launchd);
       if (method.method === 'supervisor') return this.supervised();
+      if (method.method === 'launchd') return this.launchd(method.target);
       const root = restartWorkspace();
       const scheduledAt = new Date(Date.now() + 3000).toISOString();
       if (method.method === 'systemd') {
@@ -276,6 +342,34 @@ export class ServerRestart {
           })().catch((err) => {
             console.error('[restart] shutdown before a supervised restart failed:', err);
           }).finally(() => this.deps.exit(SUPERVISED_RESTART_EXIT_CODE));
+        }, 250);
+      },
+    };
+  }
+
+  /**
+   * Under launchd, a re-executed replacement would run outside the job:
+   * launchd would record it as exited, stop keeping it alive, and start a
+   * second server on the next load. So the job is started again instead.
+   */
+  private launchd(target: string) {
+    let committed = false;
+    return {
+      scheduledAt: new Date(Date.now() + 250).toISOString(), method: 'launchd', bootId: bootIdentity.bootId,
+      cancel: () => { if (!committed) this.pending = false; },
+      commit: () => {
+        if (committed || !this.pending) return;
+        committed = true;
+        setTimeout(() => {
+          void (async () => {
+            this.stopWatching();
+            await this.shutdown();
+          })().catch((err) => {
+            console.error('[restart] shutdown before a launchd restart failed:', err);
+          }).finally(() => {
+            this.deps.relaunchLaunchdJob(target);
+            this.deps.exit(0);
+          });
         }, 250);
       },
     };

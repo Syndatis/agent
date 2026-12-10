@@ -237,7 +237,10 @@ write).
   structure, web access, knowledge base, TODO, rules, deliverables, artifacts,
   subagents, ad-hoc workflows, hardware queue, disk cleanup, project notes,
   session messaging.
-  Each tool says whether it is `readOnly`.
+  Each tool says whether it is `readOnly`. The working directory is a mutable
+  frame (`lib/working-directory.ts`): `fs_cwd` moves an agent, and a session
+  moves freely among folders it started in or was granted
+  (`docs/native-permissions.md`).
 - **MCP servers** are configured in `~/.synagent/mcp.json` (there is none in the
   repository): `stdio`, `http` (Streamable HTTP) or `sse`, with an `abilities`
   map from ability names to tool names or patterns (`*`, `?`). `MCPClientWrapper` connects, discovers
@@ -361,8 +364,9 @@ to the API); scripts run in the reader's browser, never on the server.
 
 Native tool calls pass a permission gate before they run
 (`packages/permissions`, server `services/NativePermissions.ts`, settings in
-`~/.synagent/permissions.json`). A pack holds allow/deny rules matched against
-the tool name and arguments; a deny always wins. In "rules + decision model"
+`~/.synagent/permissions.json`). A pack holds allow, deny and ask rules matched
+against the tool name and arguments; a deny always wins, and an ask rule waits
+for the user in either mode. In "rules + decision model"
 mode a decision model also grades an allowed call that no allow rule matched,
 and one scored above a threshold waits for the user to allow it once or deny
 it (the desktop and mobile apps show pending approvals; other clients answer
@@ -481,7 +485,8 @@ working data (history archives, deliverables, notes, reports, scratch).
   and reflection chats
 - `docs/cross-session-messaging.md`: sessions writing to one another
 - `docs/hardware-queue.md`: hardware grants for detached workloads
-- `docs/server.md`, `docs/server-self-improvement.md`: deployment and restarts
+- `docs/server.md`, `docs/server-self-improvement.md`: deployment, restarts and
+  updates from the upstream repository
 - `docs/native-coding-profile.md`, `docs/speech-architecture.md`,
   `docs/mobile-release.md`
 - Package READMEs: `packages/cli`, `packages/harness`,

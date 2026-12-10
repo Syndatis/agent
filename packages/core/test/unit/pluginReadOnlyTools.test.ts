@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_PLUGIN_FACTORIES } from '../../src/plugins/builtin/index.js';
 import { allowedInReadOnlyRun, READ_ONLY_RUN_KEEPS, readOnlyRunTools } from '../../src/plugins/builtin/read-only.js';
 
-/** Builtin tools a read-only run must not get: each writes files, runs something, sets a rule or delegates. */
+/**
+ * Builtin tools a read-only run must not get: each writes files, runs something, sets a rule or delegates.
+ * fs_cwd too: read-only runs share one folder and read in parallel, which a move would race.
+ */
 const DENIED_IN_READ_ONLY_RUNS = new Set([
-  'fs_write', 'fs_edit', 'replace_symbol', 'shell_exec',
+  'fs_write', 'fs_edit', 'replace_symbol', 'shell_exec', 'fs_cwd',
   'notes_append', 'notes_set_section',
   'deliverable_publish', 'artifact_create', 'artifact_write', 'disk_reclaim',
   'global_rule_set', 'project_rule_set',

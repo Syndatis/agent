@@ -2,6 +2,7 @@ import type { Response, Tool, ToolCall } from '../../src/classes/LLMExecutor';
 import OpenAILLMExecutor from '../../src/classes/OpenAILLMExecutor';
 import { getToolAbortSignal } from '../../src/lib/tool-abort';
 import { mapToolCalls } from '../../src/lib/tool-batch';
+import { getToolCallerChain } from '../../src/lib/tool-caller';
 
 function deferred() {
   let resolve!: () => void;
@@ -97,6 +98,25 @@ describe('OpenAI native read batches', () => {
     expect(signals.every((signal) => signal.aborted)).toBe(true);
     expect(edit).not.toHaveBeenCalled();
     expect(executor.getMessages().filter((m) => m.role === 'tool')).toHaveLength(3);
+  });
+});
+
+describe('tool caller chain', () => {
+  // The hardware queue tells agents of one session apart by it: a subagent's
+  // calls run inside its parent's call, so its chain ends parent, child.
+  it('names the calling agent, under the agent whose call started it', async () => {
+    const seen: Array<readonly string[]> = [];
+    const child = executorWith([{ name: 'probe', parameters: [], executor: async () => { seen.push(getToolCallerChain()); return 'ok'; } }]);
+    const parent = executorWith([
+      { name: 'probe', parameters: [], executor: async () => { seen.push(getToolCallerChain()); return 'ok'; } },
+      { name: 'delegate', parameters: [], executor: async () => { await batch(child, ['probe', 'done']); return 'delegated'; } },
+    ]);
+    await batch(parent, ['probe', 'delegate', 'done']);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toHaveLength(1);
+    expect(seen[1]).toEqual([seen[0][0], expect.stringMatching(/^agent_/)]);
+    expect(seen[1][1]).not.toBe(seen[0][0]);
+    expect(getToolCallerChain()).toEqual([]);
   });
 });
 

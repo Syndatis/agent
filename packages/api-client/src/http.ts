@@ -64,6 +64,8 @@ import type {
   StoredSessionEvent,
   Task,
   TodoSnapshot,
+  UpdateConfigPatch,
+  UpdateStatus,
   WireRecords,
   WorkflowEditorSnapshot,
   WorkflowEditResult,
@@ -943,6 +945,28 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
   /** Start a disk cleanup now, of `device` or of the fullest disk. */
   async startDiskCleanup(device?: string): Promise<Omit<DiskCleanupRecord, 'status'>> {
     return this.request('/api/disk/cleanup', { method: 'POST', body: json(device ? { device } : {}) });
+  }
+
+  // ---- updates from the upstream repository ----
+
+  /** Where the server, its checkout and the upstream stand, as last checked (no fetch). */
+  async getUpdateStatus(): Promise<UpdateStatus> {
+    return this.request('/api/updates');
+  }
+
+  /** Fetch the upstream repository now and compare. */
+  async checkForUpdates(): Promise<UpdateStatus> {
+    return this.request('/api/updates/check', { method: 'POST', body: '{}' });
+  }
+
+  /** Save the update settings given. */
+  async saveUpdateSettings(patch: UpdateConfigPatch): Promise<UpdateStatus> {
+    return this.request('/api/updates/config', { method: 'PUT', body: json(patch) });
+  }
+
+  /** Update, rebuild and restart now; the status follows the run. */
+  async startUpdate(): Promise<UpdateStatus> {
+    return this.request('/api/updates/update', { method: 'POST', body: '{}' });
   }
 
   // ---- TODO lists (read only) ----

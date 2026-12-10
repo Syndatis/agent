@@ -45,7 +45,9 @@ export class AcpPeer {
     this.name = handlers.name ?? 'The agent';
     child.stdout.on('data', this.onData);
     child.stdout.on('end', this.onEnd);
-    child.stdin.on('error', () => this.fail(new Error(`${this.name} closed its input.`)));
+    // A child that exits closes its input first, so a write can fail before the
+    // exit says why (a missing binary is exit 127): give the exit time to report.
+    child.stdin.on('error', () => setTimeout(() => this.fail(new Error(`${this.name} closed its input.`)), 500).unref());
   }
 
   /** `timeoutMs` 0 waits for ever (a prompt lasts as long as the turn). */

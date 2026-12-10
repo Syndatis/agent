@@ -677,6 +677,66 @@ export interface DiskStatus {
   error?: string;
 }
 
+// ---- updates from the upstream repository ----
+
+export interface UpdateConfig {
+  /** Check the repository for new commits every `checkMinutes`. */
+  watch: boolean;
+  /** Update, rebuild and restart when a check finds new commits and no session is running. */
+  autoUpdate: boolean;
+  checkMinutes: number;
+  repository: string;
+  branch: string;
+}
+
+export type UpdateConfigPatch = Partial<UpdateConfig>;
+
+export interface UpdateCommit {
+  sha: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface UpdateRun {
+  trigger: 'auto' | 'manual';
+  state: 'updating' | 'restarting' | 'done' | 'failed';
+  /** What it is doing now, or what failed. */
+  step?: string;
+  from: string | null;
+  to: string;
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+  /** The end of the failed command's output. */
+  output?: string;
+}
+
+export interface UpdateStatus {
+  /** Whether the server may check on a schedule at all. */
+  enabled: boolean;
+  config: UpdateConfig;
+  checkedAt?: string;
+  root?: string;
+  remote?: string;
+  checkoutBranch?: string | null;
+  /** The commit the server booted on. */
+  running: string | null;
+  checkout?: string;
+  upstream?: string;
+  /** Upstream commits the running server does not have. */
+  behind: number;
+  /** The newest of them, newest first. */
+  commits: UpdateCommit[];
+  /** The checkout has commits of its own and lacks upstream ones: no fast-forward. */
+  diverged: boolean;
+  dirty: boolean;
+  /** Running sessions an automatic update waits for. */
+  waitingFor: number;
+  update?: UpdateRun;
+  error?: string;
+}
+
 // ---- project files (the server's file system) ----
 
 export interface ProjectFileEntry {

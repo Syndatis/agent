@@ -1,4 +1,5 @@
 import { createServer } from 'node:net';
+import path from 'node:path';
 
 import express from 'express';
 import request from 'supertest';
@@ -9,7 +10,7 @@ import { bootIdentity } from '../../../src/server/boot.js';
 import { qualifyingRestartPauses, resumeAfterRestart } from '../../../src/services/restart-resume.js';
 import {
   RestartError, SUPERVISED_RESTART_EXIT_CODE, ServerRestart, adoptRestartSupervisor, adoptSystemdInvocation,
-  awaitRestartHandoff, selectRestartMethod, verifyReload,
+  awaitRestartHandoff, checksEnvironment, findLaunchdJob, launchdJobPid, selectRestartMethod, verifyReload,
 } from '../../../src/services/ServerRestart.js';
 
 test('selects the actual cgroup unit, plain reexec, and the isolated scratch override', () => {
@@ -34,6 +35,60 @@ test('a supervised server exits for its supervisor, whatever unit or override it
   expect(selectRestartMethod({ SYNDATIS_RESTART_SUPERVISED: '1', SYNDATIS_RESTART_METHOD: 'reexec' }, cgroup)).toEqual({ method: 'supervisor' });
   expect(selectRestartMethod({ SYNDATIS_RESTART_SUPERVISED: '1', INVOCATION_ID: 'invocation' }, cgroup)).toEqual({ method: 'supervisor' });
   expect(selectRestartMethod({ SYNDATIS_RESTART_SUPERVISED: '0', INVOCATION_ID: 'invocation' }, cgroup)).toEqual({ method: 'systemd', unit: 'example.service' });
+});
+
+test('a launchd job restarts through launchd, unless a supervisor or the reexec override says otherwise', () => {
+  const target = 'gui/501/com.example.agent';
+  expect(selectRestartMethod({}, '', target)).toEqual({ method: 'launchd', target });
+  expect(selectRestartMethod({ SYNDATIS_RESTART_METHOD: 'reexec' }, '', target)).toEqual({ method: 'reexec' });
+  expect(selectRestartMethod({ SYNDATIS_RESTART_SUPERVISED: '1' }, '', target)).toEqual({ method: 'supervisor' });
+});
+
+test('the launchd job counts only when launchd reports this very process as its pid', async () => {
+  const printed = (pid: number) => ({
+    exitCode: 0,
+    output: 'gui/501/com.example.agent = {\n\tactive count = 1\n\tstate = running\n\tendpoints = {\n\t\tpid = 1\n\t}\n\tpid = ' + pid + '\n}\n',
+  });
+  expect(launchdJobPid(printed(42).output)).toBe(42);
+  expect(launchdJobPid('state = not running')).toBeUndefined();
+  const calls: string[][] = [];
+  const run = async (args: string[]) => { calls.push(args); return printed(42); };
+  expect(await findLaunchdJob('com.example.agent', 42, 501, run)).toBe('gui/501/com.example.agent');
+  // A scratch server started from the job's shell inherits its label but is another process.
+  expect(await findLaunchdJob('com.example.agent', 43, 501, run)).toBeUndefined();
+  // Terminal sets XPC_SERVICE_NAME=0.
+  calls.length = 0;
+  expect(await findLaunchdJob('0', 42, 501, run)).toBeUndefined();
+  expect(await findLaunchdJob(undefined, 42, 501, run)).toBeUndefined();
+  expect(calls).toEqual([]);
+  // A job in the background user domain (an SSH login) is found there.
+  const user = async (args: string[]) => args[1]?.startsWith('user/') ? printed(42) : { exitCode: 113, output: 'Could not find service' };
+  expect(await findLaunchdJob('com.example.agent', 42, 501, user)).toBe('user/501/com.example.agent');
+});
+
+test('a launchd restart checks first, shuts down, has launchd start the job again and exits with 0', async () => {
+  const steps: string[] = [];
+  const exited = new Promise<number>((resolve) => {
+    const restart = new ServerRestart(async () => { steps.push('shutdown'); }, {
+      verify: async () => { steps.push('verify'); },
+      findLaunchdJob: async () => 'gui/501/com.example.agent',
+      relaunchLaunchdJob: (target) => { steps.push('relaunch ' + target); },
+      exit: (code) => { steps.push(`exit ${code}`); resolve(code); },
+    });
+    void restart.prepare().then((planned) => {
+      expect(planned).toMatchObject({ method: 'launchd', bootId: bootIdentity.bootId });
+      steps.push('prepared');
+      planned.commit();
+      planned.commit();
+    });
+  });
+  expect(await exited).toBe(0);
+  expect(steps).toEqual(['verify', 'prepared', 'shutdown', 'relaunch gui/501/com.example.agent', 'exit 0']);
+});
+
+test('the restart checks find pnpm next to node when PATH lacks it', () => {
+  expect(checksEnvironment({ PATH: '/usr/bin:/bin' }, '/opt/node/bin/node').PATH).toBe(['/opt/node/bin', '/usr/bin:/bin'].join(path.delimiter));
+  expect(checksEnvironment({}, '/opt/node/bin/node').PATH).toBe('/opt/node/bin');
 });
 
 test('a supervised restart checks first, spawns nothing, shuts down and exits with 75', async () => {

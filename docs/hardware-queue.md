@@ -1,3 +1,16 @@
+# Hardware queue
+
+## Agents within one session
+
+Grants are fair across sessions, but a session id does not tell its agents apart: a chat's persona subagents run under the chat's id, and every state and parallel branch of a workflow run under its execution id. So each native tool call also carries the chain of agents it runs under (`lib/tool-caller.ts`), and the queue uses it:
+
+- An agent that asks for a resource it already holds gets that grant back at once (`reused` in the answer's note), instead of waiting behind itself.
+- A subagent whose caller, or a caller further up, holds the resource gets a grant nested in that one (`nestedIn`, no slot of its own). Releasing it leaves the outer grant held; releasing the outer grant drops it.
+- An agent that asks for a resource its finished subagent left held takes that grant over.
+- Agents that are not in one another's chain, such as two parallel branches of a workflow, still take turns. Release by resource frees only the caller's grants and those its subagents left, never a sibling branch's.
+
+Coding agents reaching the queue through the knowledge bridge carry no chain and keep the session-level behaviour.
+
 # Hardware workload lifetime
 
 `hardware_queue` releases ordinary grants when their session's turn ends. A detached job needs a protected grant so cancellation, session deletion, reservation expiry or shutdown cannot give its hardware to another session before it stops.

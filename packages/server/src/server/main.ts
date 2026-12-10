@@ -35,6 +35,7 @@ import { SessionHistoryService } from "../services/SessionHistoryService.js";
 import { registerSessionMessaging, type MessagingSession } from "../services/SessionMessagingService.js";
 import { SessionStore } from "../services/SessionStore.js";
 import { TodoService } from "../services/TodoService.js";
+import { UpdateWatch } from "../services/UpdateWatch.js";
 import { WorkflowManager } from "../services/WorkflowManager.js";
 import { SessionManager } from "../sessions/SessionManager.js";
 
@@ -111,6 +112,7 @@ let _sessionManager: SessionManager | undefined;
 let _handlerLoader: AgentHandlerLoader | undefined;
 let _consolidation: KnowledgeConsolidation | undefined;
 let _diskWatch: DiskWatch | undefined;
+let _updateWatch: UpdateWatch | undefined;
 let _todoService: TodoService | undefined;
 let _chatHistoryStore: ChatHistoryStore | undefined;
 /** The language processor's MCP clients (from llm_config.json's `mcpServers`), closed with the server. */
@@ -326,9 +328,16 @@ export const initializeServer = async (
   const disk = new DiskWatch({ runs: sessionManagerDiskRuns(sessionManager) });
   disk.start();
   _diskWatch = disk;
+  // New commits upstream, and when the user turned it on, an update, rebuild and
+  // restart once no session is running (~/.synagent/updates.json;
+  // SYNDATIS_UPDATE_WATCH_DISABLED=1 turns the schedule off).
+  const updates = new UpdateWatch({ restart: restartController, busy: () => sessionManager.runningSessionIds().length });
+  void updates.init().catch((err) => console.warn('[updates] could not read the running commit:', err));
+  updates.start();
+  _updateWatch = updates;
 
   _sessionManager = sessionManager;
-  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk, todos });
+  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk, updates, todos });
 
  app.post("/api/sessions", async (req, res, next) => {
     try {
@@ -489,6 +498,7 @@ export const closeServer = async () => {
     console.error("Error stopping knowledge consolidation:", err);
   }
   _diskWatch?.stop();
+  _updateWatch?.stop();
   // A CLI sign-in under way holds a child process (claude auth login, or the
   // Codex app-server) that would otherwise outlive this server.
   await stopAgentLogins().catch((err) => console.error("Error stopping CLI sign-ins:", err));

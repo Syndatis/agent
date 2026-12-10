@@ -258,7 +258,8 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
       },
     ],
     executor: async (args: Record<string, unknown>): Promise<string> => {
-      const workingDirectory = ctx.workingDirectory ?? getExplicitWorkingDirectory();
+      // Where the caller works now: fs_cwd may have moved it since the tool was built.
+      const workingDirectory = getExplicitWorkingDirectory() ?? ctx.workingDirectory;
       try {
         const action = typeof args.action === 'string' && args.action.trim() ? args.action.trim() : 'run';
         if (action.toLowerCase() === SHOW_WORKFLOW_DOCS.toLowerCase()) return await workflowDocs();

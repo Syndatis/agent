@@ -12,5 +12,6 @@ export function runWithToolPermissionGate<T>(gate: ToolPermissionGate, run: () =
 }
 export async function authorizeToolCall(call: ToolCall, tool: Tool, signal?: AbortSignal): Promise<ToolPermissionVerdict> {
   signal?.throwIfAborted();
+  if (tool.permissionExempt?.(call.arguments)) return { allowed: true };
   return gates.getStore()?.(call, tool, signal) ?? { allowed: true };
 }

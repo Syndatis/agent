@@ -124,6 +124,7 @@ corepack enable
 pnpm install            # also installs the shipped personas and workflows into ~/.synagent
 pnpm build
 pnpm desktop:web:build  # bundles the web app into packages/server/public/</code></pre>
+<p>If every <code>pnpm</code> command fails at once with <code>ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING</code>, your corepack is too old for pnpm 11 (the one in Debian's and Ubuntu's <code>node-corepack</code> package can be). Run <code>export DISABLE_V8_COMPILE_CACHE=1</code> in that shell, and add it to <code>~/.profile</code> to keep it, or install a newer corepack (<code>npm install -g corepack@latest</code>) and run <code>corepack enable</code> again.</p>
 <p><code>pnpm install</code> runs <code>packages/core/scripts/install.js</code>, which copies the shipped personas, prompts and workflows into <code>~/.synagent</code>. It never overwrites a copy you already have, because you may have edited it. Two flags help after an update:</p>
 <ul>
 <li><code>node packages/core/scripts/install.js --check</code> lists installed copies that are missing, broken, different from the shipped ones, or extra. It writes nothing.</li>

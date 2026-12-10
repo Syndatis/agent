@@ -10,6 +10,7 @@ import { ScopeDeletionJournal } from '../services/scope-deletion.js';
 import type { ServerRestart } from '../services/ServerRestart.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import type { TodoService } from '../services/TodoService.js';
+import type { UpdateWatch } from '../services/UpdateWatch.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { createAgentConnectionsRouter } from './agentConnectionsRoutes.js';
@@ -35,6 +36,7 @@ import { createSessionsRouter } from './sessionsRoutes.js';
 import { createStreamTicketsRouter } from './streamTickets.js';
 import { createSystemRouter } from './systemRoutes.js';
 import { createTodosRouter } from './todosRoutes.js';
+import { createUpdatesRouter } from './updatesRoutes.js';
 import { createWorkflowEditorRouter } from './workflowEditorRoutes.js';
 import { createWorkflowHistoryRouter } from './workflowHistoryRoutes.js';
 import { createWorkflowsRouter } from './workflowsRoutes.js';
@@ -53,6 +55,8 @@ export interface MountRoutesOptions {
   artifacts?: ArtifactLinker;
   /** The disk-space watch; without it /api/disk is not mounted. */
   disk?: DiskWatch;
+  /** Updates from the upstream repository; without it /api/updates is not mounted. */
+  updates?: UpdateWatch;
   /** The TODO store and its invalidations; without it /api/todos is not mounted. */
   todos?: TodoService;
 }
@@ -80,6 +84,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   if (options.deliverables) app.use(DELIVERABLES_ROUTE, createDeliverablesRouter(options.deliverables, () => options.chatHistoryStore.listWorkingDirectories()));
   if (options.artifacts) app.use(ARTIFACTS_ROUTE, createArtifactsRouter(options.artifacts));
   if (options.disk) app.use('/api/disk', createDiskRouter(options.disk));
+  if (options.updates) app.use('/api/updates', createUpdatesRouter(options.updates));
   if (options.todos) app.use('/api/todos', createTodosRouter(options.todos));
   app.use('/api/stream-tickets', createStreamTicketsRouter());
   app.use('/api/models', createModelRouter());
