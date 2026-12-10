@@ -114,7 +114,9 @@ overrides:
   'qs@<6.16.1': 6.16.2
   'nanoid@<3.3.18': 3.3.18
   'postcss@<=8.5.22': 8.5.23
-  'protobufjs@>=7.5.0 <=7.6.4': 7.6.5
+  # GHSA-vr58-973w-rrxh (unbounded recursion in Any.fromObject) and
+  # GHSA-85hq-9rm8-3w8q (malformed input decoded across boundaries), fixed in 7.6.6.
+  'protobufjs@>=7.5.0 <=7.6.5': 7.6.6
   # GHSA-jqcg-44mw-7w3h (critical: IP spoofing via IPv4-mapped IPv6); express under the MCP SDK.
   'proxy-addr@<2.0.8': 2.0.8
   'source-map-js@<1.2.2': 1.2.2
