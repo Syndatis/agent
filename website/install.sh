@@ -38,6 +38,9 @@ ver_ge() {
 
 random_hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
+# A word as it goes into a generated sh script.
+sh_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
 health() {
 	"$NODE" -e "fetch('http://127.0.0.1:$PORT/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))" 2>/dev/null
 }
@@ -53,6 +56,9 @@ check_prerequisites() {
 	fi
 	if have node; then
 		NODE=$(command -v node)
+		# fnm's node is in a per-shell directory that is deleted later, and the
+		# service and the commands need a path that lasts.
+		case $NODE in */fnm_multishells/*) NODE=$("$NODE" -p 'process.execPath') ;; esac
 		nv=$("$NODE" -p 'process.versions.node')
 		major=${nv%%.*}
 		{ [ "$major" -ge 22 ] && [ "$major" -le 26 ]; } || die "Node.js $nv found; Syndatis Agent needs Node.js 22 to 26 (https://nodejs.org)."
@@ -97,10 +103,23 @@ choose_pnpm() {
 	export DISABLE_V8_COMPILE_CACHE=1
 	if have corepack; then
 		PNPM="corepack pnpm@$pnpm_version"
+		runner="$(sh_quote "$(command -v corepack)") pnpm@$pnpm_version"
 	elif have pnpm && [ "$(pnpm --version 2>/dev/null)" = "$pnpm_version" ]; then
 		PNPM="pnpm"
 	else
 		PNPM="npx --yes pnpm@$pnpm_version"
+		runner="$(sh_quote "$(command -v npx)") --yes pnpm@$pnpm_version"
+	fi
+	# Package scripts (e.g. "build": "pnpm turbo build") and the server's own
+	# restart and update steps call a bare `pnpm`: keep one beside the checkout.
+	# PATH goes into the service as it is now.
+	if [ "$PNPM" != pnpm ]; then
+		pnpm_dir="$DIR/.synagent/bin"
+		mkdir -p "$pnpm_dir"
+		printf '#!/bin/sh\nexport COREPACK_ENABLE_DOWNLOAD_PROMPT=0 DISABLE_V8_COMPILE_CACHE=1\nexec %s "$@"\n' "$runner" > "$pnpm_dir/pnpm"
+		chmod 755 "$pnpm_dir/pnpm"
+		PATH="$pnpm_dir:$PATH"
+		export PATH
 	fi
 }
 
@@ -234,8 +253,16 @@ install_desktop() {
 		DESKTOP_STATE="build failed"
 		return
 	fi
-	binary="$DIR/packages/desktop/src-tauri/target/release/syndatis-desktop-spike"
-	[ -x "$binary" ] || die "the desktop build finished without $binary."
+	# CARGO_TARGET_DIR or a build.target-dir in cargo's config moves the binary.
+	target_dir=$(cd "$DIR/packages/desktop/src-tauri" && cargo metadata --format-version 1 --no-deps 2>/dev/null |
+		"$NODE" -e "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { try { process.stdout.write(JSON.parse(s).target_directory); } catch {} })") || true
+	binary="${target_dir:-$DIR/packages/desktop/src-tauri/target}/release/syndatis-desktop-spike"
+	if [ ! -x "$binary" ]; then
+		[ "$DESKTOP" = yes ] && die "the desktop build finished without $binary."
+		warn "the desktop build finished without $binary; the web app at http://127.0.0.1:$PORT works without it."
+		DESKTOP_STATE="built, but $binary is missing"
+		return
+	fi
 	cat > "$BIN/syndatis-desktop" <<EOF
 #!/bin/sh
 # Joins the server the installer set up, signed in with the installer's API key.
@@ -327,6 +354,9 @@ main() {
 		shift
 	done
 	case "$PORT" in *[!0-9]*|'') die "--port takes a number." ;; esac
+	# The checkout's path goes into require(), the service and the commands.
+	case $DIR in /*) ;; *) DIR=$PWD/$DIR ;; esac
+	case $BIN in /*) ;; *) BIN=$PWD/$BIN ;; esac
 	if [ "$UNINSTALL" = yes ]; then uninstall; return; fi
 
 	check_prerequisites
