@@ -26,10 +26,13 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
+import type { SessionAttachment } from '@syndatis-agent/session-view';
+
 import { acpInitializeParams, AcpError, configChoices, findConfigOption, redact, spawnAcpAgent, type AcpConfigOption } from '../agent/acp-peer.js';
 import { antigravityBinary, antigravityEnv, antigravityMissingMessage, ANTIGRAVITY_SIGN_IN_HINT } from '../agent/antigravity.js';
 import { KNOWLEDGE_MCP_NAME } from '../KnowledgeMcpBridge.js';
 
+import { withImagesNotSent } from './attachments.js';
 import type { CodingInput, CodingInputItem, CodingLease, CodingProviderRunner, CodingRun } from './runner.js';
 
 /**
@@ -111,10 +114,18 @@ export function antigravityAcpArgs(run: Pick<CodingRun, 'access'>): string[] {
 
 type RunInput = Pick<CodingInput, 'items' | 'isCancelled' | 'close'>;
 
+/** A prompt as ACP content blocks: the images first, then the text (none when an image-only message has no text). */
+export function acpPrompt(text: string, images?: SessionAttachment[]): Array<Record<string, unknown>> {
+  return [
+    ...(images ?? []).map((image) => ({ type: 'image', mimeType: image.mimeType, data: image.data })),
+    ...(text || !images?.length ? [{ type: 'text', text }] : []),
+  ];
+}
+
 /** A run started without a live input takes its one prompt and ends. */
-function singlePrompt(prompt: string): RunInput {
+function singlePrompt(prompt: string, images?: SessionAttachment[]): RunInput {
   return {
-    async *items() { if (prompt) yield { text: prompt, query: true }; },
+    async *items() { if (prompt || images?.length) yield { text: prompt, query: true, ...(images?.length ? { images } : {}) }; },
     isCancelled: () => false,
     close: () => {},
   };
@@ -170,7 +181,7 @@ function diffChanges(content: any[] | undefined): Array<Record<string, string>> 
  */
 export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permission, signal, lease) => {
   if (signal.aborted) return;
-  const input = run.input ?? singlePrompt(run.prompt);
+  const input = run.input ?? singlePrompt(run.prompt, run.images);
   const cwd = path.resolve(run.projectDirectory);
   const readOnly = run.access !== 'workspace-write';
   const notice = (message: string, level: 'info' | 'warning' | 'error' = 'warning') => emit({ type: 'notice', data: { level, message } });
@@ -187,6 +198,8 @@ export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permiss
   let preface = '';
   let readOnlyNoticed = false;
   let canClose = false;
+  /** The agent takes image content blocks in a prompt (`promptCapabilities.image`; agy 1.5.26 does). */
+  let takesImages = false;
   /** Messages waiting for the running turn to end (queued, or a steer that was not taken). */
   const waiting: CodingInputItem[] = [];
   /** Prompts sent and not answered: a turn, and any steers into it. */
@@ -404,10 +417,12 @@ export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permiss
   const sendPrompt = (item: CodingInputItem, kind: 'turn' | 'steer') => {
     const flight = { item, kind };
     inFlight.add(flight);
-    const body = preface && kind === 'turn' ? `${preface}\n\n---\n\nUser assignment:\n${item.text}` : item.text;
+    const text = takesImages ? item.text : withImagesNotSent(item.text, item.images, 'Antigravity');
+    if (!takesImages && item.images?.length) notice('This Antigravity build takes no images in a prompt: they were not sent.');
+    const body = preface && kind === 'turn' ? `${preface}\n\n---\n\nUser assignment:\n${text}` : text;
     if (kind === 'turn') preface = '';
     // No timeout: a prompt is answered when the turn ends.
-    peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: body }] }, 0).then(
+    peer.request('session/prompt', { sessionId, prompt: acpPrompt(body, takesImages ? item.images : undefined) }, 0).then(
       (result) => promptDone(flight, result?.stopReason),
       (error) => promptDone(flight, undefined, error),
     );
@@ -422,7 +437,7 @@ export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permiss
         // Not taken into the turn (it had just ended, say): it runs as a turn of its own, once, since that one is not a steer.
         // A quota or rate-limit answer is the turn's own failure: nothing is sent again.
         notice(`Antigravity did not take a message sent during its turn (${describe(error)}). It runs as the next turn.`);
-        waiting.push({ text: flight.item.text, query: true });
+        waiting.push({ text: flight.item.text, query: true, ...(flight.item.images ? { images: flight.item.images } : {}) });
       } else turnError ??= error;
     } else if (reason && !(reason === 'cancelled' && inFlight.size > 0 && !cancelling)) stopReason = reason;
     if (inFlight.size === 0) {
@@ -537,6 +552,7 @@ export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permiss
     // An agent answering a protocol version we do not speak cannot be driven.
     if (init?.protocolVersion !== undefined && init.protocolVersion !== 1) throw new Error(`Antigravity speaks ACP version ${String(init.protocolVersion)}, which this server does not.`);
     const caps = init?.agentCapabilities ?? {};
+    takesImages = caps.promptCapabilities?.image === true;
     const sessionCaps = caps.sessionCapabilities ?? {};
     canClose = !!sessionCaps.close;
     // The knowledge bridge, as an HTTP MCP server with the run's bearer token (agy needs --process-per-session for this).

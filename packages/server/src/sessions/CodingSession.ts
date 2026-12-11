@@ -13,6 +13,7 @@ import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { splitCodingAttachments, unsentFilesNote, unsentFilesNotice } from '../services/coding/attachments.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
@@ -32,7 +33,7 @@ import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './eve
 import { PendingInput, type InputAnswer } from './pending-input.js';
 import { RepoSkillReviewer } from './repo-skill-review.js';
 import { Session, SessionConflictError, type ShutdownOptions } from './Session.js';
-import type { SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
+import type { SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
 /**
  * How soon after an event a coding session saves itself. Each save serializes
@@ -66,6 +67,8 @@ interface RunExtras {
   goal?: { status: 'active'; objective?: string };
   /** A line put ahead of the message for the CLI only (where it came from). */
   note?: string;
+  /** Files the user attached: images go to the CLI as images, the rest is named to it in words. */
+  files?: SessionAttachment[];
 }
 
 /** What a CLI chat is called until it is given a title. */
@@ -309,26 +312,36 @@ export class CodingSession extends Session {
 
   addNotice(message: string): void { this.emit({ type: 'notice', data: { level: 'info', message } }); }
 
-  sendMessage(content: string, _attachments?: unknown, options?: Record<string, unknown>): Promise<void> {
+  sendMessage(content: string, attachments?: SessionAttachment[], options?: Record<string, unknown>): Promise<void> {
+    const files = attachments?.length ? attachments : undefined;
     // Codex's /goal is its thread goal's, set through the app-server; typed as text it would only reach the model.
-    if (this.params.provider === 'codex' && isGoalCommand(content) && !this.params.parentSessionId) {
+    if (this.params.provider === 'codex' && isGoalCommand(content) && !this.params.parentSessionId && !files) {
       return this.setGoal(parseGoalCommand(content)).then(() => {});
     }
+    const unsent = splitCodingAttachments(files).unsent;
+    if (unsent.length) this.emit({ type: 'notice', data: { level: 'warning', message: unsentFilesNotice(unsent, agentName(this.params.provider)) } });
     const request = deliveryRequestOf(options);
     // The user (or a reflection chat) is speaking: whatever chain of
     // session-to-session messages reached this chat before is over.
     if (request?.from !== 'session') resetSessionMessageHops(this.id);
-    if (request && this.active && !this.live?.idle) return this.deliver(content, request);
+    if (request && this.active && !this.live?.idle) return this.deliver(content, request, files);
     if (request?.from === 'reflection') {
-      return this.startMessage(content, undefined, { delivered: { from: 'reflection' }, note: REFLECTION_NOTE });
+      return this.startMessage(content, undefined, { delivered: { from: 'reflection' }, note: REFLECTION_NOTE, files });
     }
     if (request?.from === 'session' && request.fromSessionId) {
       return this.startMessage(content, undefined, {
         delivered: { from: 'session', fromSessionId: request.fromSessionId, hops: request.hops },
-        note: sessionMessageNote(request.fromSessionId),
+        note: sessionMessageNote(request.fromSessionId), files,
       });
     }
-    return this.startMessage(content);
+    return this.startMessage(content, undefined, files ? { files } : {});
+  }
+
+  /** What the CLI is sent for a message: where it came from, its text, and the files it could not be sent. */
+  private agentText(content: string, extras: RunExtras): string {
+    const unsent = splitCodingAttachments(extras.files).unsent;
+    return [extras.note, content, unsent.length ? unsentFilesNote(unsent, agentName(this.params.provider)) : undefined]
+      .filter((line) => line).join('\n');
   }
 
   override acceptsWhileBusy(): boolean { return true; }
@@ -365,15 +378,18 @@ export class CodingSession extends Session {
    * steer goes as written; a queued message starts a turn, so it is prepared
    * as any message is (skills, the TODO digest).
    */
-  private async deliver(content: string, request: DeliveryRequest): Promise<void> {
+  private async deliver(content: string, request: DeliveryRequest, files?: SessionAttachment[]): Promise<void> {
     const claude = this.params.provider === 'claude-code';
     const item = this.deliveries.add(content, request.mode, {
-      from: request.from, fromSessionId: request.fromSessionId, hops: request.hops, cancellable: !claude,
+      from: request.from, fromSessionId: request.fromSessionId, hops: request.hops, cancellable: !claude, files,
     });
-    const text = request.from === 'reflection' ? `${REFLECTION_NOTE}\n${content}`
-      : request.from === 'session' && request.fromSessionId ? `${sessionMessageNote(request.fromSessionId)}\n${content}`
-        : content;
+    const text = this.agentText(content, {
+      files,
+      note: request.from === 'reflection' ? REFLECTION_NOTE
+        : request.from === 'session' && request.fromSessionId ? sessionMessageNote(request.fromSessionId) : undefined,
+    });
     const prompt = request.mode === 'steer' ? text : (await this.prepareInput(text)).prompt;
+    const images = splitCodingAttachments(files).images;
     // Not ahead of the run's own prompt: a run still starting (the
     // repository-skill review, preparing its input) pushes that first.
     await this.live?.ready;
@@ -383,9 +399,9 @@ export class CodingSession extends Session {
     // it starts the next turn now, as any message sent then does.
     if (live?.idle && this.active) {
       this.deliveries.take(item.id);
-      return this.startMessage(content, prompt, { delivered: deliveredMessage(item, 'queue') });
+      return this.startMessage(content, prompt, { delivered: deliveredMessage(item, 'queue'), files });
     }
-    if (live && live.input.push(prompt, { priority: request.mode === 'steer' ? 'next' : 'later', id: item.id })) return;
+    if (live && live.input.push(prompt, { priority: request.mode === 'steer' ? 'next' : 'later', id: item.id, images })) return;
     // The run closed its input just now: the message starts the next run.
     this.deliveries.setMode(item.id, 'queue');
     if (!this.active) this.drainQueue();
@@ -398,12 +414,14 @@ export class CodingSession extends Session {
    */
   private drainQueue(): void {
     if (this.closed || this.active) return;
-    const item = this.deliveries.nextQueued() ?? this.deliveries.list()[0] as PendingDelivery | undefined;
+    // Taken by id: `list()` leaves the files out.
+    const waiting = this.deliveries.nextQueued() ?? this.deliveries.list()[0];
+    const item: PendingDelivery | undefined = waiting && this.deliveries.take(waiting.id);
     if (!item) return;
-    this.deliveries.take(item.id);
     try {
       void this.startMessage(item.content, undefined, {
         delivered: deliveredMessage(item, 'queue'),
+        ...(item.files?.length ? { files: item.files } : {}),
         ...(item.from === 'reflection' ? { note: REFLECTION_NOTE } : {}),
         ...(item.from === 'session' && item.fromSessionId ? { note: sessionMessageNote(item.fromSessionId) } : {}),
       })
@@ -415,7 +433,8 @@ export class CodingSession extends Session {
 
   private startMessage(content: string, preparedPrompt?: string, extras: RunExtras = {}): Promise<void> {
     if (this.closed) throw new SessionConflictError('This session is closed.');
-    if (!content.trim() && !extras.goal) throw new Error('A task prompt is required.');
+    if (!content.trim() && !extras.goal && !extras.files?.length) throw new Error('A task prompt is required.');
+    const images = splitCodingAttachments(extras.files).images;
     if (this.live?.idle && this.active) {
       // Between turns of a run still doing background work: the message goes
       // to the same run. If the run closed its input just now, start afresh
@@ -424,17 +443,17 @@ export class CodingSession extends Session {
       const active = this.active;
       this.live.idle = false;
       return inactiveConnectionError(this.params.connectionId).then((inactive) => {
-        if (!inactive) return preparedPrompt !== undefined ? { prompt: preparedPrompt } : this.prepareInput(extras.note ? `${extras.note}\n${content}` : content);
+        if (!inactive) return preparedPrompt !== undefined ? { prompt: preparedPrompt } : this.prepareInput(this.agentText(content, extras));
         live.idle = true;
-        this.addMessage('user', content, extras.delivered);
+        this.addMessage('user', content, extras.delivered, extras.files);
         this.emit({ type: 'error', data: { message: inactive.message } });
         throw inactive;
       }).then(({ prompt }) => {
-        if (!live.input.push(prompt)) return active.then(() => this.startMessage(content, prompt, extras));
+        if (!live.input.push(prompt, { images })) return active.then(() => this.startMessage(content, prompt, extras));
         live.background = [];
         this.error = undefined;
         this.noteTurnStart(content);
-        this.addMessage('user', content, extras.delivered);
+        this.addMessage('user', content, extras.delivered, extras.files);
         this.touch('running');
         this.emitStatus('running');
         void this.persist().catch(() => {});
@@ -549,7 +568,7 @@ export class CodingSession extends Session {
     this.live = { input, idle: false, background: [], ready };
     const firstRun = !this.messages.some((m) => m.role === 'user');
     // A run started for a goal has no message of its own: Codex pursues the goal.
-    if (!extras.goal) this.addMessage('user', content, extras.delivered);
+    if (!extras.goal) this.addMessage('user', content, extras.delivered, extras.files);
     this.emitStatus('running');
     this.emit({ type: 'progress', data: { message: `Starting ${this.params.provider}` } });
     if (firstRun && this.params.provider === 'claude-code' && this.params.access !== 'workspace-write') {
@@ -573,9 +592,10 @@ export class CodingSession extends Session {
       if (extras.goal) await this.skills.bind(this.skillOptions());
       const prepared = extras.goal ? { prompt: '', todo: await this.todoRun() }
         : preparedPrompt !== undefined ? { prompt: preparedPrompt, todo: await this.todoRun() }
-          : await this.prepareInput(extras.note ? `${extras.note}\n${content}` : content);
+          : await this.prepareInput(this.agentText(content, extras));
       const prompt = prepared.prompt;
-      if (!extras.goal) input.push(prompt);
+      const images = splitCodingAttachments(extras.files).images;
+      if (!extras.goal) input.push(prompt, { images });
       markReady();
       const skipReason = this.params.provider === 'codex'
         ? await codexSkipGitCheckReason(this.params.projectDirectory, this.params.skipGitRepoCheck) : undefined;
@@ -583,6 +603,7 @@ export class CodingSession extends Session {
         `Codex is using --skip-git-repo-check because ${skipReason}.` } });
       await this.runner({ ...this.params, ...(this.params.provider === 'codex' ? { skipGitRepoCheck: !!skipReason } : {}),
         sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input, ...(extras.goal ? { goal: extras.goal } : {}),
+        ...(images.length ? { images } : {}),
         ...(prepared.todo ? { todo: prepared.todo } : {}),
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
         (event) => this.receive(event), (tool, input, call) => this.permissionFor(tool, input, call, signal), signal,
@@ -660,8 +681,14 @@ export class CodingSession extends Session {
     }
   }
 
-  private addMessage(role: 'user' | 'assistant', content: string, delivered?: Record<string, unknown>): void {
-    const message: SessionMessage = { role, content, timestamp: new Date().toISOString() };
+  private addMessage(role: 'user' | 'assistant', content: string, delivered?: Record<string, unknown>, files?: SessionAttachment[]): void {
+    // The transcript shows what the user attached, all of it: clients settle their own echo of a message by its counts.
+    const images = files?.filter((f) => f.mimeType.startsWith('image/')) ?? [];
+    const audio = files?.filter((f) => f.mimeType.startsWith('audio/')) ?? [];
+    const message: SessionMessage = {
+      role, content, timestamp: new Date().toISOString(),
+      ...(images.length ? { images } : {}), ...(audio.length ? { audio } : {}),
+    };
     this.messages.push(message);
     this.emit({ type: role === 'user' ? 'message_user' : 'message_assistant', data: { ...message, ...deliveryMarks(delivered) } });
   }
@@ -696,7 +723,7 @@ export class CodingSession extends Session {
         const item = this.deliveries.take(id);
         if (!item) continue;
         if (mode === 'queue') this.noteTurnStart(item.content);
-        this.addMessage('user', item.content, deliveredMessage(item, mode));
+        this.addMessage('user', item.content, deliveredMessage(item, mode), item.files);
       }
     } else if (event.type === 'coding_undelivered') {
       // Still waiting when the run ended: sent as the next run's message, or handed back after a stop.

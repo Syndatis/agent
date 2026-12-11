@@ -9,13 +9,14 @@ import { CLAUDE_CODE_GUIDANCE_FILES, renderProjectGuidance } from '@syndatis-age
 import { renderRules } from '@syndatis-agent/core/services/rules';
 import { STORAGE_GUIDANCE } from '@syndatis-agent/core/services/storage-guidance';
 import { todoProtocolSection, type TodoRun } from '@syndatis-agent/core/services/todo/index';
-import type { CodingSessionParams, HumanInputOption, SessionEvent } from '@syndatis-agent/session-view';
+import type { CodingSessionParams, HumanInputOption, SessionAttachment, SessionEvent } from '@syndatis-agent/session-view';
 
 import { STOP_FEEDBACK_PREFIX } from '../../sessions/coding-goal.js';
 import { CODING_SKILL_INSTRUCTIONS, knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
 import { todoWiderListsLine } from '../TodoService.js';
 
 import { runAntigravityAcp } from './antigravity-acp-run.js';
+import { withImagesNotSent } from './attachments.js';
 import { codexConfigOverrides, runCodexAppServer, type CodexGoalStart, type CodexRunControl } from './codex-app-server-run.js';
 import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
@@ -51,6 +52,8 @@ export interface CodingRun extends CodingSessionParams {
   todo?: TodoRun;
   /** Codex: the run is started to pursue this goal (set on the loaded thread), with no message of its own. */
   goal?: CodexGoalStart;
+  /** Images attached to `prompt`; `input` carries them with its first message. Read by a runner that takes `prompt` alone. */
+  images?: SessionAttachment[];
 }
 
 /**
@@ -60,7 +63,11 @@ export interface CodingRun extends CodingSessionParams {
  * the Codex app-server runner steers with `turn/steer` and holds a queued
  * message until the turn ends. `id` names a message the session tracks.
  */
-export interface CodingInputItem { text: string; query: boolean; priority?: 'next' | 'later'; id?: string }
+export interface CodingInputItem {
+  text: string; query: boolean; priority?: 'next' | 'later'; id?: string;
+  /** Images the user attached, which each runner sends in its CLI's own input format. */
+  images?: SessionAttachment[];
+}
 
 /** A change to a run's model or effort: a key left out is unchanged, `null` goes back to the default. */
 export interface CodingSettingsChange { model?: string | null; effort?: string | null }
@@ -104,9 +111,12 @@ export class CodingInput implements AsyncIterable<string> {
   onPush?: () => void;
 
   /** Queue a message; false once the run has closed its input. */
-  push(text: string, options: { priority?: 'next' | 'later'; id?: string } = {}): boolean {
+  push(text: string, options: { priority?: 'next' | 'later'; id?: string; images?: SessionAttachment[] } = {}): boolean {
     if (this.closed) return false;
-    this.queue.push({ text, query: true, ...(options.priority ? { priority: options.priority } : {}), ...(options.id ? { id: options.id } : {}) });
+    this.queue.push({
+      text, query: true, ...(options.priority ? { priority: options.priority } : {}), ...(options.id ? { id: options.id } : {}),
+      ...(options.images?.length ? { images: options.images } : {}),
+    });
     if (options.priority && options.id) this.outstanding.push({ id: options.id, priority: options.priority });
     this.onPush?.();
     this.wake?.();
@@ -350,7 +360,7 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
         // app-server misbehaves, and for tests that fake exec's output.
         if (process.env.SYNDATIS_CODEX_TRANSPORT === 'exec') return await runCodex(run, emit, signal, lease);
         const input = run.input ?? new CodingInput();
-        if (!run.input && run.prompt) input.push(run.prompt);
+        if (!run.input && run.prompt) input.push(run.prompt, { images: run.images });
         return await runCodexAppServer({ ...run, input }, emit, permission, signal, lease, codexPreface(lease), askQuestion);
       }
       return await runClaude(run, emit, permission, signal, lease, askQuestion);
@@ -410,12 +420,28 @@ async function answerQuestions(
  * answers and the question never reaches the user.
  */
 async function* userMessages(input: CodingInput): AsyncGenerator<SDKUserMessage> {
-  for await (const { text, query, priority } of input.items()) {
+  for await (const { text, query, priority, images } of input.items()) {
     yield {
-      type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null,
+      type: 'user', message: { role: 'user', content: claudeContent(text, images) }, parent_tool_use_id: null,
       ...(query ? {} : { shouldQuery: false }), ...(priority ? { priority } : {}),
     };
   }
+}
+
+/**
+ * A user message's content for Claude Code: the text alone, or the images as
+ * base64 image blocks followed by the text, as the CLI's own paste sends them.
+ * An empty text block is refused by the API, so an image-only message has none.
+ */
+export function claudeContent(text: string, images: SessionAttachment[] | undefined): SDKUserMessage['message']['content'] {
+  if (!images?.length) return text;
+  return [
+    ...images.map((image) => ({
+      type: 'image' as const,
+      source: { type: 'base64' as const, media_type: image.mimeType as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp', data: image.data },
+    })),
+    ...(text ? [{ type: 'text' as const, text }] : []),
+  ];
 }
 
 /** The tick sent when a wakeup is due; Claude Code merges it into the turn the wakeup starts. */
@@ -693,7 +719,7 @@ class WakeupSchedule {
 async function runClaude(run: CodingRun, emit: CodingEmitter, permission: PermissionRequest, signal: AbortSignal, knowledge: CodingLease, askQuestion?: AskQuestion): Promise<void> {
   let child: ChildProcess | undefined;
   const input = run.input ?? new CodingInput();
-  if (!run.input) input.push(run.prompt);
+  if (!run.input) input.push(run.prompt, { images: run.images });
   // What the main agent left in flight when its turn ended, as Claude Code
   // reports it to Stop hooks: the authoritative "done" vs "waiting for
   // background work to wake it" — background tasks, and the wakeups it
@@ -1085,6 +1111,7 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
     // MCP server but shows its `instructions` to the model nowhere (checked on
     // codex-cli 0.163.0-alpha.11.1 with a captured request). The TODO
     // protocol is not here: it goes as developer instructions (codexArgs).
-    child.stdin.end(`${codexPreface(knowledge)}\n\n---\n\nUser assignment:\n${run.prompt}`);
+    if (run.images?.length) emit({ type: 'notice', data: { level: 'warning', message: 'Codex run through `codex exec` takes no images here: they were not sent.' } });
+    child.stdin.end(`${codexPreface(knowledge)}\n\n---\n\nUser assignment:\n${withImagesNotSent(run.prompt, run.images, 'Codex')}`);
   });
 }

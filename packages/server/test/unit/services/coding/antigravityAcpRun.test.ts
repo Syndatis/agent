@@ -112,6 +112,27 @@ describe('an Antigravity run through agy acp', () => {
     }
   });
 
+  it('sends attached images as ACP image blocks ahead of the text when the agent takes them', async () => {
+    vi.stubEnv('FAKE_IMAGES', '1');
+    const input = new CodingInput();
+    input.push('What is in it?', { images: [{ data: 'iVBORw0KGgo=', mimeType: 'image/png', name: 'shot.png' }] });
+    const { events, run } = start(undefined, { input });
+    await run;
+    const prompt = requests().find((r) => r.method === 'session/prompt')!.params.prompt;
+    expect(prompt).toEqual([{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }, { type: 'text', text: 'What is in it?' }]);
+    expect(typed(events, 'notice')).toEqual([]);
+  });
+
+  it('tells the agent and the user when the agent takes no images', async () => {
+    const input = new CodingInput();
+    input.push('What is in it?', { images: [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }] });
+    const { events, run } = start(undefined, { input });
+    await run;
+    const prompt = requests().find((r) => r.method === 'session/prompt')!.params.prompt;
+    expect(prompt).toEqual([{ type: 'text', text: expect.stringMatching(/^What is in it\?\n\n\[The user attached an image, which Antigravity cannot receive here: not sent\.\]$/) }]);
+    expect(typed(events, 'notice').map((n) => n.message)).toContain('This Antigravity build takes no images in a prompt: they were not sent.');
+  });
+
   it('runs a read-only chat in agy’s sandbox', async () => {
     const { run } = start('Look around', { access: 'read-only' });
     await run;

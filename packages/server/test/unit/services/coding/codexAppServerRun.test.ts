@@ -76,6 +76,24 @@ describe('a Codex run through the app-server', () => {
     expect(typed(events, 'message_assistant').map((m) => m.content)).toEqual(['did: PREFACE\n\n---\n\nUser assignment:\nFirst + also this', 'did: and then that']);
   });
 
+  it('sends attached images as image inputs (data URLs) ahead of the text, in a turn and in a steer', async () => {
+    vi.stubEnv('FAKE_TURN_MS', '400');
+    const png = { data: 'iVBORw0KGgo=', mimeType: 'image/png', name: 'shot.png' };
+    const input = new CodingInput();
+    input.push('What is in it?', { images: [png] });
+    const { events, run } = start(undefined, { input });
+    await vi.waitFor(() => expect(typed(events, 'tool_call')).toHaveLength(1));
+    input.push('', { priority: 'next', id: 's1', images: [{ data: '/9j/4AAQ', mimeType: 'image/jpeg' }] });
+    await run;
+    const turnStart = requests().find((r) => r.method === 'turn/start')!;
+    expect(turnStart.params.input).toEqual([
+      { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' },
+      { type: 'text', text: 'PREFACE\n\n---\n\nUser assignment:\nWhat is in it?', text_elements: [] },
+    ]);
+    // An image sent alone has no text item.
+    expect(requests().find((r) => r.method === 'turn/steer')!.params.input).toEqual([{ type: 'image', url: 'data:image/jpeg;base64,/9j/4AAQ' }]);
+  });
+
   it('a queued message taken back before its turn never goes out', async () => {
     vi.stubEnv('FAKE_TURN_MS', '300');
     const { input, events, run } = start('First');

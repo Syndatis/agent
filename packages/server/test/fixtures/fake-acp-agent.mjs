@@ -11,6 +11,7 @@
 //                     under agentCapabilities._meta.antigravity.systemPrompt.append
 //   FAKE_SYSTEM_PROMPT_REFUSED=1  session/new answers -32602 when it carries a system prompt (either shape)
 //   FAKE_HTTP_MCP=0   no mcpCapabilities.http
+//   FAKE_IMAGES=1     promptCapabilities.image (agy 1.5.26 advertises it)
 //   FAKE_CLOSE=0      no sessionCapabilities.close
 //   FAKE_NO_CONFIG=1  no configOptions
 //   FAKE_NO_MODE=1    no `mode` option; FAKE_MODE_REFUSE=1 refuses to set it
@@ -133,7 +134,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   switch (m.method) {
     case 'initialize':
       return reply({ protocolVersion: 1, agentInfo: { name: 'fake-agy', version: '0.0.1' }, authMethods: [{ id: 'oauth-personal', name: 'Sign in' }], agentCapabilities: {
-        loadSession: process.env.FAKE_LOAD === '1', promptCapabilities: {}, mcpCapabilities: { http: flag('FAKE_HTTP_MCP'), sse: false },
+        loadSession: process.env.FAKE_LOAD === '1', promptCapabilities: process.env.FAKE_IMAGES === '1' ? { image: true } : {}, mcpCapabilities: { http: flag('FAKE_HTTP_MCP'), sse: false },
         sessionCapabilities: { ...(flag('FAKE_RESUME') ? { resume: {} } : {}), ...(flag('FAKE_CLOSE') ? { close: {} } : {}), ...(flag('FAKE_SYSTEM_PROMPT') && process.env.FAKE_SYSTEM_PROMPT !== 'meta' ? { systemPrompt: {} } : {}) },
         ...(process.env.FAKE_SYSTEM_PROMPT === 'meta' ? { _meta: { antigravity: { tier: true, systemPrompt: { append: true } } } } : {}) } });
     case 'session/new':

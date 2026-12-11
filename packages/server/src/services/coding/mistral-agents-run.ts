@@ -46,6 +46,7 @@ import {
 } from '../agent/mistral-agents.js';
 import { capAnswer, KNOWLEDGE_MCP_NAME } from '../KnowledgeMcpBridge.js';
 
+import { withImagesNotSent } from './attachments.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import type { CodingInputItem, CodingLease, CodingProviderRunner, CodingRun } from './runner.js';
 
@@ -334,7 +335,9 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
   const post = (item: CodingInputItem, starts: boolean) => {
     const id = item.id ?? `run-${++postings}`;
     posted.set(id, { real: item.id !== undefined, starts });
-    send({ type: 'message', id, text: item.text });
+    // The bridge sends text: the SDK's session takes a message as a string.
+    if (item.images?.length) emit({ type: 'notice', data: { level: 'warning', message: 'Mistral Agents takes no images here: they were not sent.' } });
+    send({ type: 'message', id, text: withImagesNotSent(item.text, item.images, 'Mistral Agents') });
   };
 
   /** The session reads running again: a turn it did not start itself has begun. */

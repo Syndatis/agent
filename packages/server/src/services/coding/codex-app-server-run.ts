@@ -21,12 +21,13 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
-import type { HumanInputOption } from '@syndatis-agent/session-view';
+import type { HumanInputOption, SessionAttachment } from '@syndatis-agent/session-view';
 
 import type { CodexGoalMethod, CodexThreadGoal } from '../../sessions/coding-goal.js';
 import { CodexRpcPeer } from '../agent/codex-app-server.js';
 import { KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV } from '../KnowledgeMcpBridge.js';
 
+import { imageDataUrl } from './attachments.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import { CODING_AGENT_CALL_TIMEOUT_MS } from './delegation.js';
 import { codexSkillOverrides } from './repo-skills.js';
@@ -91,7 +92,17 @@ function toolName(type: string): string {
   return type.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 }
 
-const text = (value: string) => [{ type: 'text', text: value, text_elements: [] }];
+/**
+ * A message as the app-server's `UserInput` list: its images (as `data:` URLs,
+ * which `{type: 'image', url}` takes on every app-server version we drive),
+ * then its text. An image-only message has no text item.
+ */
+export function codexInput(value: string, images?: SessionAttachment[]): Array<Record<string, unknown>> {
+  return [
+    ...(images ?? []).map((image) => ({ type: 'image', url: imageDataUrl(image) })),
+    ...(value || !images?.length ? [{ type: 'text', text: value, text_elements: [] }] : []),
+  ];
+}
 
 interface CodexQuestion {
   id?: string;
@@ -191,7 +202,7 @@ export async function runCodexAppServer(
     prefaced = true;
     startsRequested += 1;
     try {
-      await peer.request('turn/start', { threadId, input: text(body) }, 60_000);
+      await peer.request('turn/start', { threadId, input: codexInput(body, item.images) }, 60_000);
       // It starts a turn of its own: delivered as a queued message, whatever it was sent as.
       if (item.id) emit({ type: 'coding_delivered', data: { ids: [item.id], mode: 'queue' } });
     } catch (error) {
@@ -219,7 +230,7 @@ export async function runCodexAppServer(
       return;
     }
     try {
-      await peer.request('turn/steer', { threadId, input: text(item.text), expectedTurnId: expected }, 30_000);
+      await peer.request('turn/steer', { threadId, input: codexInput(item.text, item.images), expectedTurnId: expected }, 30_000);
       if (item.id) emit({ type: 'coding_delivered', data: { ids: [item.id], mode: 'steer' } });
     } catch {
       // The turn ended between the check and the request (or does not take
