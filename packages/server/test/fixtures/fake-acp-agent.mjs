@@ -25,7 +25,8 @@
 //   FAKE_MODELS_OUTPUT  what `agy models` prints
 //   FAKE_VERSION_OUTPUT what `agy --version` prints
 // Prompt words: "tool" runs a tool call (kind from "kind=<k>", else execute; "at=<path>" gives it a
-// location, "name=<n>" a tool name, "own tool" the name mcp_syndatis_knowledge_kb_query)
+// location, "name=<n>" a tool name, "input=<json>" rawInput, "own tool" mcp_syndatis_knowledge_kb_query,
+// "lazy own tool" call_mcp_tool targeting syndatis_knowledge/kb_query)
 // that asks permission; "free tool" runs one with no request; "plan" sends a
 // plan; "two messages" streams two messages; "refuse" ends with stopReason
 // refusal; "fail" answers an error; "quota" answers -32000 "Quota exhausted";
@@ -85,14 +86,19 @@ async function runTurn(id, sessionId, text) {
     const free = /free tool/.test(text);
     const kind = /kind=(\w+)/.exec(text)?.[1] ?? 'execute';
     update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'pre', content: { type: 'text', text: 'Running it. ' } });
-    const toolName = /name=(\S+)/.exec(text)?.[1] ?? (/own tool/.test(text) ? 'mcp_syndatis_knowledge_kb_query' : undefined);
+    const lazyOwn = /lazy own tool/.test(text);
+    const toolName = /name=(\S+)/.exec(text)?.[1] ?? (lazyOwn ? 'call_mcp_tool' : /own tool/.test(text) ? 'mcp_syndatis_knowledge_kb_query' : undefined);
+    const inputMatch = /input=(\{.*\})/.exec(text);
+    const baseInput = inputMatch ? JSON.parse(inputMatch[1])
+      : lazyOwn ? { ServerName: 'syndatis_knowledge', ToolName: 'kb_query', Arguments: { question: 'hi' } }
+      : { command: 'ls -la' };
     const at = [...text.matchAll(/at=(\S+)/g)].map((match) => ({ path: match[1] }));
-    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: `Run ${kind}`, kind, status: 'pending', ...(toolName ? { name: toolName } : {}), rawInput: { command: 'ls -la', ...(/with summary/.test(text) ? { toolSummary: 'List the files' } : {}) }, ...(at.length ? { locations: at } : {}) });
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: `Run ${kind}`, kind, status: 'pending', ...(toolName ? { name: toolName } : {}), rawInput: { ...baseInput, ...(/with summary/.test(text) ? { toolSummary: 'List the files' } : {}) }, ...(at.length ? { locations: at } : {}) });
     let allowed = true;
     if (!free) {
       const reqId = ++serverReq;
       const answered = new Promise((resolve) => waiters.set(reqId, resolve));
-      out({ id: reqId, method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 'tc-1', title: `Run ${kind}`, kind, content: [{ type: 'diff', path: '/w/a.txt', newText: 'x' }], ...(toolName ? { name: toolName } : {}), rawInput: { command: 'ls -la' } }, options: [
+      out({ id: reqId, method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 'tc-1', title: `Run ${kind}`, kind, content: [{ type: 'diff', path: '/w/a.txt', newText: 'x' }], ...(toolName ? { name: toolName } : {}), rawInput: baseInput }, options: [
         { optionId: 'allow-always', name: 'Always allow', kind: 'allow_always' },
         { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
         { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }] } });

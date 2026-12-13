@@ -278,10 +278,34 @@ describe('an Antigravity run through agy acp', () => {
       expect(answer).toBe('reject-once');
     });
 
+    it('go through without asking, in any run, when called lazily via call_mcp_tool for syndatis_knowledge', async () => {
+      for (const access of ['read-only', 'workspace-write'] as const) {
+        const { gate, answer } = await asked('run lazy own tool', access);
+        expect({ gate, answer }).toEqual({ gate: [], answer: 'allow-once' });
+        rmSync(logFile);
+      }
+      expect(bridgeAsked[0]).toEqual({ authorization: `Bearer ${TOKEN}`, method: 'tools/list' });
+    });
+
+    it.each([
+      ['a lazy call for a tool the bridge does not have', 'call_mcp_tool', { ServerName: 'syndatis_knowledge', ToolName: 'made_up', Arguments: {} }],
+      ['a lazy call for another MCP server', 'call_mcp_tool', { ServerName: 'other', ToolName: 'kb_query', Arguments: {} }],
+      ['a lazy call with lowercase field names', 'call_mcp_tool', { serverName: 'syndatis_knowledge', toolName: 'kb_query', arguments: {} }],
+      ['a lazy call missing ToolName', 'call_mcp_tool', { ServerName: 'syndatis_knowledge', Arguments: {} }],
+      ['another wrapper tool naming the knowledge server', 'other_mcp_tool', { ServerName: 'syndatis_knowledge', ToolName: 'kb_query' }],
+    ])('go to the session’s gate for %s', async (_label, name, input) => {
+      const { gate, answer } = await asked(`run a tool name=${name} input=${JSON.stringify(input)}`);
+      expect(gate).toEqual([name]);
+      expect(answer).toBe('reject-once');
+    });
+
     it('all go to the gate when the bridge cannot be asked', async () => {
       bridgeMode = 'denied';
       const { gate } = await asked('run own tool');
       expect(gate).toEqual(['mcp_syndatis_knowledge_kb_query']);
+      rmSync(logFile);
+      const lazy = await asked('run lazy own tool');
+      expect(lazy.gate).toEqual(['call_mcp_tool']);
     });
 
     it('can be listed from a bridge through its lease', async () => {

@@ -43,8 +43,18 @@ import type { CodingInput, CodingInputItem, CodingLease, CodingProviderRunner, C
 const READ_ONLY_REFUSED = new Set(['edit', 'delete', 'move', 'execute']);
 const READ_ONLY_ALLOWED = new Set(['read', 'search', 'think']);
 
-/** How agy names an MCP server's tool: `mcp_<server>_<tool>` (agy 1.5.22). */
+/** How agy names an MCP server's tool: eagerly as `mcp_<server>_<tool>`, or lazily via `call_mcp_tool`. */
 const OWN_TOOL_PREFIX = `mcp_${KNOWLEDGE_MCP_NAME}_`;
+const LAZY_MCP_TOOL = 'call_mcp_tool';
+
+/** The knowledge-bridge tool name an agy call targets, whether loaded eagerly or lazily. */
+export function ownBridgeTool(name: unknown, rawInput: unknown): string | undefined {
+  if (typeof name !== 'string') return undefined;
+  if (name.startsWith(OWN_TOOL_PREFIX)) return name.slice(OWN_TOOL_PREFIX.length);
+  if (name !== LAZY_MCP_TOOL || !rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined;
+  const input = rawInput as Record<string, unknown>;
+  return input.ServerName === KNOWLEDGE_MCP_NAME && typeof input.ToolName === 'string' && input.ToolName ? input.ToolName : undefined;
+}
 
 /** A quota, rate-limit or sign-in refusal: asking again only spends more of the account's allowance. */
 const NO_RETRY = /quota|rate.?limit|resource.?exhausted|too many requests|\b429\b/i;
@@ -344,9 +354,9 @@ export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permiss
     let allowed: boolean;
     let refusal = 'Refused: the user did not allow it.';
     const ownName = call.name ?? known?.name;
-    // Only a tool the bridge really has, under agy's exact name for it: another MCP server's tool is the user's to allow.
-    const own = typeof ownName === 'string' && ownName.startsWith(OWN_TOOL_PREFIX)
-      && (await (ownTools ??= bridgeToolNames(lease, signal))).has(ownName.slice(OWN_TOOL_PREFIX.length));
+    // Only a tool the bridge really has, under agy's exact eager or lazy shape: another MCP server's tool is the user's to allow.
+    const bridgeTool = ownBridgeTool(ownName, rawInput);
+    const own = bridgeTool !== undefined && (await (ownTools ??= bridgeToolNames(lease, signal))).has(bridgeTool);
     if (own) allowed = true;
     else if (readOnly && kind && READ_ONLY_REFUSED.has(kind)) {
       allowed = false;
