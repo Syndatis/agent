@@ -725,9 +725,11 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     protected async sendWithRetry<T>(attempt: (signal: AbortSignal) => Promise<T>, options: SendOptions = {}): Promise<T> {
         let retry = 0;
         let compactions = 0;
+        let attempts = 0;
         for (;;) {
             if (this.isInterrupted) throw this.interruptError();
             await this.noteRequestEstimate();
+            await this.preparePrefillWindow(attempts++ > 0);
             try {
                 return await attempt(this.getAbortSignal());
             } catch (error) {
@@ -767,6 +769,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 } catch {
                     throw this.interruptError();
                 }
+            } finally {
+                this.pendingPrefill = null;
             }
         }
     }
@@ -803,12 +807,31 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * `for await` for ever. The first chunk gets a longer allowance than the
      * gaps after it, sized by where the endpoint is (lib/endpoint-locality): a
      * local model may prefill for minutes, a hosted one that has sent nothing
-     * for two minutes is down.
+     * for two minutes is down. A local request's allowance also grows with
+     * the prompt the server must read ({@link preparePrefillWindow}).
      */
     static readonly LOCAL_FIRST_CHUNK_FLOOR_MS = 600_000;
     static readonly REMOTE_FIRST_CHUNK_FLOOR_MS = 120_000;
+    /**
+     * A local server reads the whole prompt before its first token, and a long
+     * prompt can take longer than the floor. So a local request's first-chunk
+     * allowance also grows with the tokens the server must read: all of them
+     * when its cache is likely cold, only the new messages while it is warm.
+     * The rate is a slow model at depth, so the allowance errs long.
+     */
+    static readonly LOCAL_PREFILL_TOKENS_PER_SECOND = 100;
+    /** Added to a cold request's reading time: the server may first have to load the model. */
+    static readonly LOCAL_COLD_START_MS = 120_000;
+    /** A local cache older than this is not counted on: other sessions share the server, and some servers unload an idle model. */
+    static readonly LOCAL_CACHE_IDLE_MS = 300_000;
+    /** No prompt makes the first token worth waiting longer than this for. */
+    static readonly LOCAL_FIRST_CHUNK_CEILING_MS = 3_600_000;
     protected streamStallTimeoutMs = 120_000;
     protected streamFirstChunkTimeoutMs = BaseLLMExecutor.LOCAL_FIRST_CHUNK_FLOOR_MS;
+    /** What the last local request that got an answer sent, and when it ended: what the server likely still has cached. */
+    private prefillMark: { messages: Message[]; overhead: object | null; at: number } | null = null;
+    /** The request being sent: its first-chunk window, and what it sends (the next mark). */
+    private pendingPrefill: { firstChunkMs: number; messages: Message[]; overhead: object | null } | null = null;
     /** Cadence of `streaming_progress` liveness heartbeats mid-stream. */
     private static readonly STREAM_HEARTBEAT_MS = 30_000;
 
@@ -842,6 +865,42 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     }
 
     /**
+     * The first-chunk window of the local request about to go out (see
+     * LOCAL_PREFILL_TOKENS_PER_SECOND). The cache counts as warm only when the
+     * last answered request ended less than LOCAL_CACHE_IDLE_MS ago, sent the
+     * same system prompt and tools, and its messages open this history; a
+     * retry never counts on it. A hosted endpoint keeps the configured window.
+     */
+    private async preparePrefillWindow(retry: boolean): Promise<void> {
+        this.pendingPrefill = null;
+        if (!isLocalEndpoint(this.endpointUrl())) return;
+        try {
+            const model = this.getModel() || 'gpt-3.5-turbo';
+            const overheadTokens = await this.requestOverheadTokens(model);
+            // The memo is replaced only when the system prompt, the tools or the model change.
+            const overhead = this.overheadMemo;
+            const messages = this.messages.slice();
+            const mark = this.prefillMark;
+            const warm = !retry && mark !== null &&
+                Date.now() - mark.at < BaseLLMExecutor.LOCAL_CACHE_IDLE_MS &&
+                mark.overhead === overhead &&
+                mark.messages.length <= messages.length &&
+                mark.messages.every((message, i) => messages[i] === message);
+            const raw = warm
+                ? await this.estimateTokensForMessages(messages.slice(mark.messages.length))
+                : overheadTokens + await this.estimateTokensForMessages(messages);
+            const tokens = raw * (this.calibrationStore.getRatio(model) || 1);
+            const prefillMs = (warm ? 0 : BaseLLMExecutor.LOCAL_COLD_START_MS) +
+                (tokens / BaseLLMExecutor.LOCAL_PREFILL_TOKENS_PER_SECOND) * 1000;
+            const base = this.streamFirstChunkTimeoutMs;
+            const firstChunkMs = Math.max(base, Math.min(Math.ceil(prefillMs), BaseLLMExecutor.LOCAL_FIRST_CHUNK_CEILING_MS));
+            this.pendingPrefill = { firstChunkMs, messages, overhead };
+        } catch {
+            // A count that failed leaves the configured window.
+        }
+    }
+
+    /**
      * Read one streamed request under the stall watchdog. `open` starts it on
      * the signal given; `onChunk` folds each chunk in. A stream that goes
      * quiet is aborted and reported as `[STREAM_STALL]` (a transient error,
@@ -863,9 +922,11 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         let stalled = false;
         let sawChunk = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
+        const prefill = this.pendingPrefill;
+        const firstChunkMs = prefill?.firstChunkMs ?? this.streamFirstChunkTimeoutMs;
         const arm = () => {
             if (timer) clearTimeout(timer);
-            const ms = sawChunk ? this.streamStallTimeoutMs : this.streamFirstChunkTimeoutMs;
+            const ms = sawChunk ? this.streamStallTimeoutMs : firstChunkMs;
             timer = setTimeout(() => { stalled = true; watchdog.abort(); }, ms);
         };
         const startedAt = Date.now();
@@ -894,7 +955,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             if (this.isInterrupted) throw this.interruptError();
             if (signal.aborted) throw BaseLLMExecutor.abortedError();
             if (!stalled) throw error;
-            const window = sawChunk ? this.streamStallTimeoutMs : this.streamFirstChunkTimeoutMs;
+            const window = sawChunk ? this.streamStallTimeoutMs : firstChunkMs;
             const seen = progress();
             throw new Error(
                 `[STREAM_STALL] No data received from provider for ${Math.round(window / 1000)}s ` +
@@ -905,6 +966,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         } finally {
             if (timer) clearTimeout(timer);
             signal.removeEventListener('abort', onUpstreamAbort);
+            // A first chunk means the server read the whole prompt.
+            if (sawChunk && prefill) this.prefillMark = { messages: prefill.messages, overhead: prefill.overhead, at: Date.now() };
         }
     }
 

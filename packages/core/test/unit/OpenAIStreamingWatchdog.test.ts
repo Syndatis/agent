@@ -85,7 +85,9 @@ describe('OpenAILLMExecutor streaming stall watchdog', () => {
   let executor: OpenAILLMExecutor;
 
   beforeEach(() => {
-    executor = new OpenAILLMExecutor('http://127.0.0.1:1/v1', 'test-key');
+    // A hosted URL: a local one's first-chunk window also grows with the
+    // prompt (tested below), and these tests need exactly the window set here.
+    executor = new OpenAILLMExecutor('https://gateway.invalid/v1', 'test-key');
     // Shrink the watchdog windows + disable retries by default so tests
     // run in milliseconds. Instance fields, so per-test overrides work.
     (executor as any).streamStallTimeoutMs = 150;
@@ -265,5 +267,107 @@ describe('OpenAILLMExecutor first-chunk allowance', () => {
   it('an unset or unparseable base URL keeps the generous local allowance', () => {
     expect(new OpenAILLMExecutor(undefined, 'k').getStreamStallWindows().firstChunkMs).toBe(240_000); // api.openai.com default
     expect(new OpenAILLMExecutor('not a url', 'k').getStreamStallWindows().firstChunkMs).toBe(local);
+  });
+});
+
+describe('OpenAILLMExecutor local first-chunk allowance grows with the prompt', () => {
+  const floor = OpenAILLMExecutor.LOCAL_FIRST_CHUNK_FLOOR_MS;
+  const coldStart = OpenAILLMExecutor.LOCAL_COLD_START_MS;
+  const longText = 'word '.repeat(80_000);
+
+  function localExecutor(url = 'http://127.0.0.1:8080/v1', ratio = 1): OpenAILLMExecutor {
+    const executor = new OpenAILLMExecutor(url, 'k');
+    executor.setRetryPolicy({ maxRetries: 1, initialDelay: 1, maxDelay: 1, backoffMultiplier: 1, useJitter: false });
+    // The shared store reads the user's calibration file; a fixed ratio keeps the window exact.
+    (executor as any).calibrationStore = { getRatio: () => ratio, recordSample: () => null, load: async () => {} };
+    return executor;
+  }
+
+  /** Answers each request as told ('hang': no first chunk) and records the first-chunk window it was sent under. */
+  function serve(executor: OpenAILLMExecutor, plan: Array<'complete' | 'hang'>): number[] {
+    const windows: number[] = [];
+    (executor as any).openai = {
+      chat: {
+        completions: {
+          create: (_params: unknown, opts: { signal: AbortSignal }) => {
+            windows.push((executor as any).pendingPrefill?.firstChunkMs ?? (executor as any).streamFirstChunkTimeoutMs);
+            const step = plan[Math.min(windows.length - 1, plan.length - 1)];
+            return Promise.resolve(step === 'hang' ? makeHangingStream([], opts.signal) : makeCompletingStream(['ok']));
+          },
+        },
+      },
+    };
+    return windows;
+  }
+
+  async function send(executor: OpenAILLMExecutor, text: string): Promise<void> {
+    executor.addMessage({ role: 'user', content: text });
+    await (executor as any).doExecPromptStreaming([], () => {});
+  }
+
+  it('gives a long prompt after a break its reading time beyond the floor', async () => {
+    const executor = localExecutor();
+    const windows = serve(executor, ['complete']);
+    executor.addMessage({ role: 'user', content: longText });
+    const tokens = await (executor as any).requestOverheadTokens(executor.getModel() || 'gpt-3.5-turbo') +
+      await executor.estimateTokensForMessages(executor.getMessages());
+    await (executor as any).doExecPromptStreaming([], () => {});
+    expect(tokens).toBeGreaterThan(48_000);
+    expect(windows).toEqual([Math.ceil(coldStart + tokens * 10)]);
+  });
+
+  it('counts only the new messages while the cache is warm, and the whole prompt again after five idle minutes', async () => {
+    const executor = localExecutor();
+    const windows = serve(executor, ['complete']);
+    await send(executor, longText);
+    await send(executor, 'next step');
+    expect(windows[0]).toBeGreaterThan(floor);
+    expect(windows[1]).toBe(floor);
+
+    (executor as any).prefillMark.at -= OpenAILLMExecutor.LOCAL_CACHE_IDLE_MS + 1;
+    await send(executor, 'after a break');
+    expect(windows[2]).toBeGreaterThan(windows[0]);
+  });
+
+  it('reads the whole prompt again when the system prompt changed or the history was rewritten', async () => {
+    const executor = localExecutor();
+    const windows = serve(executor, ['complete']);
+    await send(executor, longText);
+    executor.setSystemPrompt('A different system prompt.');
+    await send(executor, 'next step');
+    expect(windows[1]).toBeGreaterThan(floor);
+
+    await send(executor, 'warm again');
+    expect(windows[2]).toBe(floor);
+    // A compaction replaces the history with new message objects.
+    (executor as any).messages = executor.getMessages().map((m) => ({ ...m }));
+    await send(executor, 'after a compaction');
+    expect(windows[3]).toBeGreaterThan(floor);
+  });
+
+  it('a retry after a first-chunk stall counts on no cache', async () => {
+    const executor = localExecutor();
+    const windows = serve(executor, ['complete', 'hang', 'complete']);
+    await send(executor, longText);
+    // Shrink the warm window so the stall comes in milliseconds.
+    (executor as any).streamFirstChunkTimeoutMs = 50;
+    await send(executor, 'next step');
+    expect(windows).toHaveLength(3);
+    expect(windows[1]).toBeLessThan(5_000);
+    expect(windows[2]).toBeGreaterThan(floor);
+  });
+
+  it('applies the calibration ratio and stops at the ceiling', async () => {
+    const executor = localExecutor('http://127.0.0.1:8080/v1', 10);
+    const windows = serve(executor, ['complete']);
+    await send(executor, longText);
+    expect(windows).toEqual([OpenAILLMExecutor.LOCAL_FIRST_CHUNK_CEILING_MS]);
+  });
+
+  it('leaves a hosted endpoint on its configured window', async () => {
+    const executor = localExecutor('https://api.example.com/v1');
+    const windows = serve(executor, ['complete']);
+    await send(executor, longText);
+    expect(windows).toEqual([executor.getStreamStallWindows().firstChunkMs]);
   });
 });

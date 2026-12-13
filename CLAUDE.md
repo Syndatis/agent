@@ -163,7 +163,10 @@ prompts, streaming, tools, history, interrupts, token counting.
   a stream that has started is not retried. There is no whole-turn retry.
 - **Stall watchdog** (`readStream`): the watchdog aborts and retries a stream
   that goes quiet. The first token gets a longer allowance on a local endpoint
-  than on a hosted one (`lib/endpoint-locality.ts`).
+  than on a hosted one (`lib/endpoint-locality.ts`). On a local endpoint it
+  also grows with the tokens the server must read: the whole prompt after a
+  break (the first request, five idle minutes, a changed prompt, a retry),
+  only the new messages mid-turn (`preparePrefillWindow`).
 - **Tool rounds** (`runToolRound`): the executor runs the model's tool calls,
   answers the whole batch, and asks for a follow-up. A tool can end the turn
   (`Tool.endsTurn`, or a result with `endsTurn: true`); workflow transition
