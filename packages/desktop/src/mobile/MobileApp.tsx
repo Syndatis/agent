@@ -40,7 +40,8 @@ type Opened =
   | { name: 'project'; projectId: string; taskId?: string }
   /** The desktop's overview of a project (status updates); '' for every project's. */
   | { name: 'workspace'; projectId: string }
-  | { name: 'new'; scope?: WorkspaceScope }
+  /** The launcher; `connectionId` is the connection a project page's ">" asked a new chat to start on. */
+  | { name: 'new'; scope?: WorkspaceScope; connectionId?: string }
   | { name: 'manage'; what: ManageKind };
 
 const OPENED_NAMES = new Set<string>(['session', 'project', 'workspace', 'new', 'manage']);
@@ -221,11 +222,11 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
               <button type="button" className={styles.iconButton} onClick={close} aria-label="Back"><BackIcon /></button>
               <div className={styles.topTitle}>{opened.projectId ? 'Project' : 'Projects'}</div>
             </header>
-            <WorkspaceHub projectId={opened.projectId || undefined} onNewChat={(scope) => open({ name: 'new', scope })} onOpenSession={openSession} />
+            <WorkspaceHub projectId={opened.projectId || undefined} onNewChat={(scope, connection) => open({ name: 'new', scope, ...(connection ? { connectionId: connection.id } : {}) })} onOpenSession={openSession} />
           </div>
         )}
         {opened.name === 'new' && (
-          <MobileLauncher initialScope={opened.scope} onCreated={(id) => replace({ name: 'session', id })} onCancel={close} />
+          <MobileLauncher initialScope={opened.scope} initialConnectionId={opened.connectionId} onCreated={(id) => replace({ name: 'session', id })} onCancel={close} />
         )}
         {opened.name === 'manage' && (
           <MobileManage what={opened.what} onClose={close} onOpenSession={(id) => replace({ name: 'session', id })} />

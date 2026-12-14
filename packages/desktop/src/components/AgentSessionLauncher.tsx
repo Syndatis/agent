@@ -74,6 +74,12 @@ export interface AgentSessionLauncherProps {
    * still-mounted launcher.
    */
   initialScope?: WorkspaceScope;
+  /**
+   * The connection a new chat is to start on (a project overview's ">" next
+   * to New chat). It is chosen ahead of the starred default when the launcher
+   * opens; a connection the user picks here afterwards replaces it.
+   */
+  initialConnectionId?: string;
   onCreated: (sessionId: string) => void;
   onCancel?: () => void;
   /**
@@ -88,6 +94,7 @@ export interface AgentSessionLauncherProps {
 const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
   initialMode = 'chat',
   initialScope,
+  initialConnectionId,
   onCreated,
   onCancel,
   connectionsVersion = 0,
@@ -217,11 +224,13 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         loadedOnce.current = true;
         // The project and task the user picked survive a reload, if they still exist.
         setScope((current) => resolveScopeSelection(projs, reload ? current : initialScope ?? readRememberedScope()));
-        // The starred connection first; a starred agent connection
-        // makes a new chat run that agent. After a reload the chosen
-        // connection stays, unless it was deactivated or removed meanwhile.
+        // The connection the caller asked for, else the starred connection
+        // (a starred agent connection makes a new chat run that agent).
+        // After a reload the chosen connection stays, unless it was
+        // deactivated or removed meanwhile.
         const keep = reload ? !connectionId || active.some((c) => c.id === connectionId) : !!connectionId;
-        const first = keep ? undefined : active.find((c) => c.id === starred) ?? active[0] ?? (reload ? undefined : cs[0]);
+        const first = keep ? undefined
+          : active.find((c) => c.id === initialConnectionId) ?? active.find((c) => c.id === starred) ?? active[0] ?? (reload ? undefined : cs[0]);
         if (first) {
           setConnectionId(first.id);
           setExecutor(isAgentProvider(first.provider) ? first.provider : 'syndatis');

@@ -1,11 +1,13 @@
 import type { ConnectionConfig } from '@syndatis-agent/core/types';
-import { usableTextConnections } from '@syndatis-agent/core/types/connection';
+import { isAgentProvider, isConnectionActive, isLLMProvider, usableTextConnections } from '@syndatis-agent/core/types/connection';
 import type { CodingProvider, ExecutionSettings, TaskExecutor, WorkStatus, WorkspaceActivity } from '@syndatis-agent/session-view';
 import { serverDate, serverTimeMs } from '@syndatis-agent/session-view';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 
+import { useDismissOnOutsidePointer } from '../hooks/useDismissOnOutsidePointer';
+import { agentName } from '../lib/agent-labels';
 import {
-  createAgentSession, createTask, getConnections, getWorkspaceOverview,
+  createAgentSession, createTask, getConnections, getDefaultConnectionId, getWorkspaceOverview,
   sendSessionMessage, setProjectArchived, setProjectDirectory, setProjectRestricted, setTaskArchived, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
@@ -26,8 +28,12 @@ import styles from './WorkspaceHub.module.css';
 interface Props {
   onOpenSession: (id: string) => void;
   projectId?: string;
-  /** Open a new chat pre-filed under a scope — used by the per-task "chat" button. */
-  onNewChat?: (scope: WorkspaceScope) => void;
+  /**
+   * Open a new chat pre-filed under a scope — used by the per-task "chat"
+   * button. A connection given alongside starts the chat on that one instead
+   * of the default (the ">" button's menu).
+   */
+  onNewChat?: (scope: WorkspaceScope, connection?: ConnectionConfig) => void;
   /** After a project or task is archived or restored, so the sidebar reloads its list. */
   onScopesChanged?: () => void;
 }
@@ -79,6 +85,37 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
   const [archiveError, setArchiveError] = useState('');
   // Drop the directory editor when the focused project changes.
   useEffect(() => { setEditingDir(false); setDirError(''); setArchiveError(''); }, [projectId]);
+  // The connection menu behind the ">" next to New chat: the connections a
+  // new chat can start on, the starred one among them, and how the load that
+  // runs each time the menu opens went.
+  const [connectionMenuOpen, setConnectionMenuOpen] = useState(false);
+  const [menuConnections, setMenuConnections] = useState<ConnectionConfig[]>([]);
+  const [menuDefaultId, setMenuDefaultId] = useState<string | null>(null);
+  const [menuLoading, setMenuLoading] = useState(false);
+  const [menuError, setMenuError] = useState('');
+  const menuId = useId();
+  const newChatRef = useRef<HTMLDivElement>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeConnectionMenu = useCallback(() => setConnectionMenuOpen(false), []);
+  useDismissOnOutsidePointer(newChatRef, connectionMenuOpen, closeConnectionMenu);
+  /**
+   * Open the menu, loading the connections afresh: one added or deactivated
+   * since the last look then shows as it is now.
+   */
+  const openConnectionMenu = () => {
+    setConnectionMenuOpen(true);
+    setMenuLoading(true);
+    setMenuError('');
+    Promise.all([getConnections(), getDefaultConnectionId().catch(() => null)])
+      .then(([rows, starred]) => {
+        // A chat runs on a text connection or on a coding agent's: a speech
+        // connection cannot start one, and a deactivated one starts nothing.
+        setMenuConnections(rows.filter((c) => isConnectionActive(c) && isLLMProvider(c.provider)));
+        setMenuDefaultId(starred);
+      })
+      .catch((err) => setMenuError(message(err)))
+      .finally(() => setMenuLoading(false));
+  };
   const alive = useRef(true);
   const pending = useRef(false);
   const refresh = useCallback(async () => {
@@ -209,7 +246,40 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
       <div className={styles.titleRow}>
         <div><p>{project?.description || 'Follow the work, understand what changed, and choose the next step.'}</p></div>
         <div className={styles.titleActions}>
-          {onNewChat && <button onClick={() => onNewChat(chatScope)}>New chat</button>}
+          {onNewChat && <div className={styles.newChat} ref={newChatRef} onKeyDown={(e) => {
+            // Escape closes the menu wherever the focus is inside the split control, and hands it back to the ">" button.
+            if (e.key !== 'Escape' || !connectionMenuOpen) return;
+            e.stopPropagation();
+            closeConnectionMenu();
+            menuTriggerRef.current?.focus();
+          }}>
+            <button onClick={() => onNewChat(chatScope)}>New chat</button>
+            <button
+              type="button"
+              className={styles.newChatMore}
+              ref={menuTriggerRef}
+              aria-expanded={connectionMenuOpen}
+              aria-controls={connectionMenuOpen ? menuId : undefined}
+              aria-label="New chat on another connection"
+              title="New chat on another connection"
+              onClick={() => connectionMenuOpen ? closeConnectionMenu() : openConnectionMenu()}
+            >{'>'}</button>
+            {connectionMenuOpen && <ul id={menuId} className={styles.connectionMenu} aria-label="Connections for the new chat">
+              {menuLoading && menuConnections.length === 0 && <li className={styles.connectionMenuNote}>Loading connections…</li>}
+              {menuError && <li className={styles.connectionMenuError} role="alert">{menuError}</li>}
+              {!menuLoading && !menuError && menuConnections.length === 0 && <li className={styles.connectionMenuNote}>No active connections</li>}
+              {menuConnections.map((c) => {
+                const kind = isAgentProvider(c.provider) ? agentName(c.provider) : c.provider;
+                const isDefault = c.id === menuDefaultId;
+                return <li key={c.id}>
+                  <button type="button" aria-label={`${c.name} (${kind}${isDefault ? ', default' : ''})`} onClick={() => { closeConnectionMenu(); onNewChat(chatScope, c); }}>
+                    <span className={styles.connectionName}>{c.name}</span>
+                    <span className={styles.connectionKind}>{kind}{isDefault ? ' · default' : ''}</span>
+                  </button>
+                </li>;
+              })}
+            </ul>}
+          </div>}
           <button className={styles.primary} onClick={() => setLaunching(true)}>New task</button>
         </div>
       </div>

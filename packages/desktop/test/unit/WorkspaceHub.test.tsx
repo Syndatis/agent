@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
@@ -8,6 +8,7 @@ import * as api from '../../src/lib/api';
 
 vi.mock('../../src/lib/api', () => ({
   getWorkspaceOverview: vi.fn(), getConnections: vi.fn().mockResolvedValue([]),
+  getDefaultConnectionId: vi.fn().mockResolvedValue(null),
   getExecutorModels: vi.fn().mockResolvedValue({ models: [{ id: 'test-model', name: 'Test model', efforts: ['low', 'high'] }], efforts: ['low', 'high'] }),
   createAgentSession: vi.fn().mockResolvedValue('created'), sendSessionMessage: vi.fn().mockResolvedValue(undefined),
   updateWorkStatus: vi.fn().mockResolvedValue(undefined), createProject: vi.fn(), createTask: vi.fn(),
@@ -140,4 +141,60 @@ test('per-task and header buttons open a new chat scoped to the right project/ta
   onNewChat.mockClear();
   fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
   expect(onNewChat).toHaveBeenCalledWith({ projectId: 'demo', taskId: 'demo:default' });
+});
+
+const chatConnections = [
+  { id: 'text', name: 'Text', provider: 'openai' },
+  { id: 'cc', name: 'My Claude', provider: 'claude-code' },
+  { id: 'spent', name: 'Out of credit', provider: 'openai', active: false },
+  { id: 'voice', name: 'Voice', provider: 'openai-tts' },
+];
+
+test('the ">" beside New chat offers the connections a chat can start on, and a pick starts the chat on it', async () => {
+  vi.mocked(api.getConnections).mockResolvedValue(chatConnections as never);
+  vi.mocked(api.getDefaultConnectionId).mockResolvedValue('text');
+  const onNewChat = vi.fn();
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" onNewChat={onNewChat} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New chat on another connection' }));
+  // A deactivated connection starts nothing and a speech one cannot chat.
+  expect(await screen.findByRole('button', { name: 'My Claude (Claude Code)' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Text (openai, default)' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Out of credit/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Voice/ })).toBeNull();
+  // The plain button is untouched: no connection, so the default is used.
+  expect(onNewChat).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'My Claude (Claude Code)' }));
+  expect(onNewChat).toHaveBeenCalledWith({ projectId: 'demo', taskId: 'demo:default' }, expect.objectContaining({ id: 'cc', provider: 'claude-code' }));
+  expect(screen.queryByRole('button', { name: 'My Claude (Claude Code)' })).toBeNull();
+});
+
+test('the connection menu closes on Escape and on a press outside it', async () => {
+  vi.mocked(api.getConnections).mockResolvedValue(chatConnections as never);
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" onNewChat={() => {}} />);
+  const more = await screen.findByRole('button', { name: 'New chat on another connection' });
+  fireEvent.click(more);
+  await screen.findByRole('button', { name: 'My Claude (Claude Code)' });
+  fireEvent.keyDown(screen.getByRole('button', { name: 'My Claude (Claude Code)' }), { key: 'Escape' });
+  expect(screen.queryByRole('button', { name: 'My Claude (Claude Code)' })).toBeNull();
+  expect(document.activeElement).toBe(more);
+
+  fireEvent.click(more);
+  await screen.findByRole('button', { name: 'My Claude (Claude Code)' });
+  fireEvent.mouseDown(document.body);
+  expect(screen.queryByRole('button', { name: 'My Claude (Claude Code)' })).toBeNull();
+});
+
+test('the connection menu says so when the connections cannot be loaded or none can start a chat', async () => {
+  vi.mocked(api.getConnections).mockRejectedValueOnce(new Error('The server is restarting.'));
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" onNewChat={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New chat on another connection' }));
+  const menu = await screen.findByRole('list', { name: 'Connections for the new chat' });
+  expect((await within(menu).findByRole('alert')).textContent).toBe('The server is restarting.');
+
+  cleanup();
+  vi.mocked(api.getConnections).mockResolvedValue([{ id: 'spent', name: 'Out of credit', provider: 'openai', active: false }] as never);
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" onNewChat={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New chat on another connection' }));
+  expect(await screen.findByText('No active connections')).toBeTruthy();
 });

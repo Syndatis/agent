@@ -37,7 +37,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
 }));
 
 // Imported after vi.mock above so the launcher picks up the mocks.
-import { ApiError, listWorkflows } from '../../src/lib/api';
+import { ApiError, getConnections, getDefaultConnectionId, listWorkflows } from '../../src/lib/api';
 import { directorySuggestions, MobileLauncher, refusesDirectory } from '../../src/mobile/MobileLauncher';
 
 const DIR_KEY = 'syndatis.mobile.projectDir';
@@ -190,5 +190,41 @@ describe('workflows from the phone', () => {
     expect(sent).toMatchObject({ type: 'workflow', workflowId: 'file-researcher', params: { filePath: 'notes.txt' } });
     expect(sent.iterative).toBeUndefined();
     expect(sent.descriptiveMode).toBeUndefined();
+  });
+});
+
+describe('a connection picked next to a project page New chat', () => {
+  const connections = [
+    { id: 'text', name: 'Text', provider: 'openai' },
+    { id: 'local', name: 'Local', provider: 'openai-compatible' },
+    { id: 'cc', name: 'My Claude', provider: 'claude-code', metadata: { directory: '/work/cc' } },
+  ];
+
+  it('is the one a text chat starts on, ahead of the starred default', async () => {
+    vi.mocked(getConnections).mockResolvedValueOnce(connections as never);
+    vi.mocked(getDefaultConnectionId).mockResolvedValueOnce('text');
+    render(<MobileLauncher initialScope={{ projectId: 'agent', taskId: 'agent:default' }} initialConnectionId="local" onCreated={() => {}} onCancel={() => {}} />);
+    await screen.findByRole('option', { name: 'Agent' });
+    await waitFor(() => expect((screen.getByLabelText('Connection') as HTMLSelectElement).value).toBe('local'));
+    expect((screen.getByLabelText('Executor') as HTMLSelectElement).value).toBe('syndatis');
+  });
+
+  it('is a CLI connection: the executor follows it, the connection decides the access, and the chat runs that CLI', async () => {
+    vi.mocked(getConnections).mockResolvedValueOnce(connections as never);
+    vi.mocked(getDefaultConnectionId).mockResolvedValueOnce('text');
+    const onCreated = vi.fn();
+    render(<MobileLauncher initialScope={{ projectId: 'agent', taskId: 'agent:default' }} initialConnectionId="cc" onCreated={onCreated} onCancel={() => {}} />);
+    await screen.findByRole('option', { name: 'Agent' });
+    await waitFor(() => expect((screen.getByLabelText('Executor') as HTMLSelectElement).value).toBe('claude-code'));
+    expect((screen.getByLabelText('Connection') as HTMLSelectElement).value).toBe('cc');
+    // A choice the connection would overrule is not offered.
+    expect(screen.queryByLabelText('Access')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('mobile-start'));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('sess_new'));
+    const sent = create.mock.calls[0][0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ type: 'chat', connectionId: 'cc', projectDirectory: '/work/agent', projectId: 'agent', taskId: 'agent:default' });
+    expect(sent.personaId).toBeUndefined();
+    expect(sent.access).toBeUndefined();
   });
 });

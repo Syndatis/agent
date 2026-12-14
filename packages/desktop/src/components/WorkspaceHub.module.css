@@ -23,6 +23,17 @@
 .titleRow { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .titleRow p { margin: 0; color: var(--text-secondary); max-width: 760px; }
 .titleActions { display: flex; gap: 6px; flex-shrink: 0; }
+/* New chat and the ">" that picks its connection: one split control, with the menu under the ">" side. */
+.newChat { position: relative; display: flex; }
+.hub .newChat > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.hub .newChatMore { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 9px; min-width: 30px; font-weight: 700; }
+.connectionMenu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; margin: 0; padding: 4px; list-style: none; min-width: 240px; max-width: min(340px, 90vw); max-height: 320px; overflow-y: auto; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
+.hub .connectionMenu button { display: flex; width: 100%; justify-content: space-between; align-items: baseline; gap: 14px; border: 0; background: transparent; text-align: left; padding: 6px 10px; font-weight: 400; }
+.hub .connectionMenu button:hover { background: var(--bg-hover); }
+.connectionName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connectionKind { color: var(--text-secondary); font-size: var(--fs-xs); white-space: nowrap; }
+.connectionMenuNote, .connectionMenuError { padding: 6px 10px; font-size: var(--fs-sm); color: var(--text-secondary); }
+.connectionMenuError { color: var(--error); }
 .hub .primary, .modal .primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); font-weight: 700; white-space: nowrap; }
 .hub .primary:hover, .modal .primary:hover { background: var(--primary-hover); }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
@@ -89,5 +100,5 @@
 .form textarea { resize: vertical; min-height: 70px; line-height: 1.5; }
 .form fieldset { display: flex; flex-direction: column; gap: 12px; border: 0; margin: 0; padding: 0; min-width: 0; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-@media (max-width: 1100px) { .overview { padding: 14px 16px; } .header { padding: 10px 16px; } .sessionTop { flex-wrap: wrap; } .sessionTop strong { flex-basis: 55%; } .titleRow { flex-direction: column; align-items: stretch; } }
+@media (max-width: 1100px) { .overview { padding: 14px 16px; } .header { padding: 10px 16px; } .sessionTop { flex-wrap: wrap; } .sessionTop strong { flex-basis: 55%; } .titleRow { flex-direction: column; align-items: stretch; } /* The actions now sit at the left, so the menu opens rightwards from them. */ .connectionMenu { right: auto; left: 0; } }
 @media (max-width: 780px) { .overview { overflow: visible; grid-template-columns: minmax(0, 1fr); } .overview > .statusPanel { grid-column: 1 / -1; } .header { flex-direction: column; align-items: flex-start; } .metrics { grid-template-columns: repeat(2, 1fr); } .metrics > div { flex-direction: column; gap: 2px; } .fields { grid-template-columns: 1fr; } .activity input { min-width: 0; flex: 1; } }

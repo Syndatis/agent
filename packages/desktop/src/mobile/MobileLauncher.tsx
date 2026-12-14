@@ -10,7 +10,7 @@
  * in are offered under the field. One is remembered only once the server has
  * started a session in it: a mistyped path kept coming back as the default.
  */
-import { isConnectionActive } from '@syndatis-agent/core/types/connection';
+import { isAgentProvider, isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings, TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
@@ -126,9 +126,12 @@ export const MobileLauncher: React.FC<{
   onCancel: () => void;
   /** File the new session here (a project overview's "chat about this task"), not where the last one went. */
   initialScope?: WorkspaceScope;
-}> = ({ onCreated, onCancel, initialScope }) => {
-  // The scope asked for when the launcher opened; the projects load once.
+  /** Start on this connection (a project page's ">" next to New chat), not on the starred default. */
+  initialConnectionId?: string;
+}> = ({ onCreated, onCancel, initialScope, initialConnectionId }) => {
+  // The scope and the connection asked for when the launcher opened; the lists load once.
   const askedScope = useRef(initialScope);
+  const askedConnection = useRef(initialConnectionId);
   const [executor, setExecutor] = useState<TaskExecutor>('syndatis');
   const [execution, setExecution] = useState<ExecutionSettings>({});
   const [access, setAccess] = useState<'read-only' | 'workspace-write'>('read-only');
@@ -175,7 +178,10 @@ export const MobileLauncher: React.FC<{
       // A deactivated connection (out of credit, say) is not offered, nor started on as the default.
       const active = conns.filter((c) => isConnectionActive(c));
       setConnections(active);
-      setConnectionId(active.find((c) => c.id === defaultConn)?.id ?? active[0]?.id ?? '');
+      // The connection asked for wins over the starred default; a chat on a CLI connection runs that CLI, so the executor follows it.
+      const chosen = active.find((c) => c.id === askedConnection.current) ?? active.find((c) => c.id === defaultConn) ?? active[0];
+      setConnectionId(chosen?.id ?? '');
+      setExecutor(chosen && isAgentProvider(chosen.provider) ? chosen.provider : 'syndatis');
       setPersonas(ps);
       setPersonaId(defaultPersonaId(ps, rememberedPersona()));
       setWorkflows(wfs);
@@ -194,6 +200,8 @@ export const MobileLauncher: React.FC<{
     () => directorySuggestions({ projectId, projects, recent, refused }),
     [projectId, projects, recent, refused],
   );
+  /** The chosen connection when it is a CLI connection of the chosen executor: the chat runs that CLI. */
+  const agentConnection = connections.find((c) => c.id === connectionId && isAgentProvider(c.provider) && c.provider === executor);
 
   /** A workflow to start from, with the values last saved for it typed in. */
   const pickWorkflow = (next: WorkflowRegistryEntry | undefined) => {
@@ -225,7 +233,21 @@ export const MobileLauncher: React.FC<{
     let sentDirectory = '';
     try {
       let id: string;
-      if (executor !== 'syndatis') {
+      if (agentConnection) {
+        if (!dir) throw new Error('Enter the working directory on the server.');
+        sentDirectory = dir;
+        // A chat on a CLI connection: the server runs its CLI with the connection's
+        // model, effort and access unless this launch picked another model or effort.
+        id = await createAgentSession({
+          type: 'chat',
+          connectionId: agentConnection.id,
+          ...execution,
+          title: title.trim() || undefined,
+          projectDirectory: dir,
+          projectId,
+          taskId,
+        });
+      } else if (executor !== 'syndatis') {
         if (!dir) throw new Error('Enter the working directory on the server.');
         sentDirectory = dir;
         id = await createAgentSession({ type: 'coding', provider: executor, ...execution, access, projectDirectory: dir, projectId, taskId, title: title.trim() || undefined });
@@ -378,7 +400,8 @@ export const MobileLauncher: React.FC<{
           <ExecutionSelector executor={executor} onExecutorChange={(value) => { setExecutor(value); setMode('chat'); }} settings={execution} onChange={setExecution} connections={connections} connectionId={connectionId} onConnectionChange={setConnectionId} disabled={busy} />
           {executor !== 'syndatis' ? <>
             {directoryField('Working directory on the server', '/home/me/project')}
-            <label className={styles.field}>Access<select className={styles.select} value={access} onChange={(e) => setAccess(e.target.value as typeof access)}><option value="read-only">Read only</option><option value="workspace-write">Allow workspace changes</option></select></label>
+            {/* A CLI connection brings its own access; this choice is a one-off session's alone. */}
+            {!agentConnection && <label className={styles.field}>Access<select className={styles.select} value={access} onChange={(e) => setAccess(e.target.value as typeof access)}><option value="read-only">Read only</option><option value="workspace-write">Allow workspace changes</option></select></label>}
           </> : mode === 'chat' ? (
             <>
               <label className={styles.field}>

@@ -1,3 +1,4 @@
+import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 import React, { useCallback, useEffect, useState, lazy, Suspense } from 'react';
 
 import './App.css';
@@ -21,6 +22,7 @@ import {
   isTauriDesktop,
   listProjects,
   probeServer,
+  type ConnectionConfig,
   type WorkspaceScope,
 } from './lib/api';
 import { initialViewFromLinks, readProjectLink, readSessionLink, updateDashboardLink, updateProjectLink, updateSessionLink } from './lib/session-links';
@@ -72,6 +74,9 @@ export function App() {
   // "chat" button). Cleared for the generic New Chat, which restores the
   // launcher's remembered scope instead.
   const [launcherScope, setLauncherScope] = useState<WorkspaceScope | undefined>(undefined);
+  // The connection a scoped chat asked for (the ">" next to New chat), which
+  // the launcher starts on when the chat could not be created outright.
+  const [launcherConnectionId, setLauncherConnectionId] = useState<string | undefined>(undefined);
   // Bumped by every request to open the launcher, which remounts it: "New
   // chat" while it shows the Workflow tab opens a fresh launcher on Chat.
   const [launcherOpenings, setLauncherOpenings] = useState(0);
@@ -167,6 +172,7 @@ export function App() {
 
   const openLauncher = useCallback((mode: LauncherMode) => {
     setLauncherScope(undefined);
+    setLauncherConnectionId(undefined);
     setLauncherMode(mode);
     setLauncherOpenings((n) => n + 1);
     setActiveSessionId(null);
@@ -175,9 +181,11 @@ export function App() {
 
   // Fallback for the quick-chat buttons: open the launcher in chat mode
   // already filed under the requested scope, so the user can pick a
-  // connection/directory when we can't create one with defaults.
-  const openScopedChat = useCallback((scope: WorkspaceScope) => {
+  // connection/directory when we can't create one with defaults. A connection
+  // the user picked stays picked.
+  const openScopedChat = useCallback((scope: WorkspaceScope, connectionId?: string) => {
     setLauncherScope(scope);
+    setLauncherConnectionId(connectionId);
     setLauncherMode('chat');
     setLauncherOpenings((n) => n + 1);
     setActiveSessionId(null);
@@ -188,22 +196,26 @@ export function App() {
   // straight away with sensible defaults (the connection the user starred as
   // default, the default project directory, knowledge + filesystem + code-nav
   // tools, and subagent/orchestrator spawning), filed under the requested
-  // scope, and open it. If no default connection is starred or there is no
-  // default directory, fall back to the launcher so the user can choose.
+  // scope, and open it. A connection given alongside (the ">" next to New
+  // chat) is used instead of the starred one. If no connection is available
+  // or there is no default directory, fall back to the launcher so the user
+  // can choose.
   const startScopedChat = useCallback(
-    async (scope: WorkspaceScope) => {
+    async (scope: WorkspaceScope, connection?: ConnectionConfig) => {
       try {
-        const [connectionId, globalRoot, projects] = await Promise.all([
-          getDefaultConnectionId().catch(() => null),
+        const [starredConnectionId, globalRoot, projects] = await Promise.all([
+          connection ? Promise.resolve(null) : getDefaultConnectionId().catch(() => null),
           getProjectRoot().catch(() => null),
           listProjects(true).catch(() => []),
         ]);
-        // A project tied to a repository opens its chats there; fall back to
-        // the global PROJECT_ROOT when it has no default of its own.
+        const connectionId = connection?.id ?? starredConnectionId;
+        // A chat on a CLI connection runs that CLI, which brings its own tools.
+        const agent = connection && isAgentProvider(connection.provider) ? connection : undefined;
+        // A project tied to a repository opens its chats there; a CLI connection's own directory comes next, as the launcher orders them; then the global PROJECT_ROOT.
         const projectDir = projects.find((p) => p.id === scope.projectId)?.defaultDirectory;
-        const root = projectDir || globalRoot;
+        const root = projectDir || agent?.metadata?.directory || globalRoot;
         if (!connectionId || !root) {
-          openScopedChat(scope);
+          openScopedChat(scope, connection?.id);
           return;
         }
         const sessionId = await createAgentSession({
@@ -212,18 +224,21 @@ export function App() {
           projectDirectory: root,
           projectId: scope.projectId,
           taskId: scope.taskId,
-          nativePlugins: ['knowledge-base', 'file-system', 'code-structure', 'subagents'],
-          // A general/scoped chat is an orchestrator: let it delegate to any
-          // persona. Without this the subagents plugin loads but fails closed
-          // (no persona → empty allow-list → nothing spawnable).
-          allowAllSubagents: true,
+          // A CLI chat is given none of the native tools: they would be ignored, and only earn a notice saying so.
+          ...(agent ? {} : {
+            nativePlugins: ['knowledge-base', 'file-system', 'code-structure', 'subagents'],
+            // A general/scoped chat is an orchestrator: let it delegate to any
+            // persona. Without this the subagents plugin loads but fails closed
+            // (no persona → empty allow-list → nothing spawnable).
+            allowAllSubagents: true,
+          }),
         });
         setChatListVersion((v) => v + 1);
         handleOpenSession(sessionId);
       } catch {
         // Creation failed (e.g. server rejected the defaults) — let the user
         // adjust and retry in the launcher rather than dropping the click.
-        openScopedChat(scope);
+        openScopedChat(scope, connection?.id);
       }
     },
     [openScopedChat, handleOpenSession],
@@ -311,12 +326,13 @@ export function App() {
           {showSelfImprovement && <SelfImprovementForm onClose={() => setShowSelfImprovement(false)} onCreated={(id) => {
             setShowSelfImprovement(false); setChatListVersion((version) => version + 1); handleOpenSession(id);
           }} />}
-          {viewMode === 'workspace' && <WorkspaceHub onOpenSession={handleOpenSession} projectId={workspaceProjectId} onNewChat={(scope) => void startScopedChat(scope)} onScopesChanged={() => setChatListVersion((v) => v + 1)} />}
+          {viewMode === 'workspace' && <WorkspaceHub onOpenSession={handleOpenSession} projectId={workspaceProjectId} onNewChat={(scope, connection) => void startScopedChat(scope, connection)} onScopesChanged={() => setChatListVersion((v) => v + 1)} />}
           {viewMode === 'launcher' && (
             <AgentSessionLauncher
               key={launcherOpenings}
               initialMode={launcherMode}
               initialScope={launcherScope}
+              initialConnectionId={launcherConnectionId}
               connectionsVersion={connectionsVersion}
               onCreated={(sid) => {
                 setChatListVersion((v) => v + 1);
