@@ -41,7 +41,7 @@
 import type { LLMExecutor, Tool } from '../classes/LLMExecutor.js';
 import { getCallDescription } from '../lib/call-description.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
-import { getToolAbortSignal } from '../lib/tool-abort.js';
+import { getToolAbortSignal, toolAbortReason } from '../lib/tool-abort.js';
 import { authorizeToolCall } from '../lib/tool-permissions.js';
 import { getExplicitWorkingDirectory } from '../lib/working-directory.js';
 import {
@@ -376,6 +376,12 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
           executor = await ConnectionService.createDefaultExecutor();
         }
 
+        // Stop means stop: the tool call's abort signal must end the spawned run.
+        // The chat's interrupt aborts this tool call's signal and its own executor,
+        // but it never reaches the state machine spawned here — without this the
+        // run keeps looping after Stop, every tool call failing with the interrupt
+        // reason while the model is still called.
+        const toolSignal = getToolAbortSignal();
         const result = await spawnWorkflowOnExecutor(executor, config, inputs, {
           instrumentation: typeof ctx.instrumentation === 'function' ? ctx.instrumentation() ?? undefined : ctx.instrumentation,
           workingDirectory,
@@ -384,6 +390,22 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
           defaultConnection: ctx.defaultConnection,
           // The definition is the whole brief: its states must not see the chat.
           freshHistory: true,
+          registerChild: (child) => {
+            if (!toolSignal) return () => {};
+            const onAbort = () => {
+              try {
+                child.requestInterrupt(toolAbortReason(toolSignal));
+              } catch {
+                /* best-effort */
+              }
+            };
+            if (toolSignal.aborted) {
+              onAbort();
+              return () => {};
+            }
+            toolSignal.addEventListener('abort', onAbort, { once: true });
+            return () => toolSignal.removeEventListener('abort', onAbort);
+          },
         });
 
         if (!result.ok) {
