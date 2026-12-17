@@ -88,7 +88,11 @@ function harness(options: { config?: object; fail?: Record<string, number>; prep
 }
 
 const settled = async (h: Harness) => {
-  await vi.waitFor(() => expect(['restarting', 'failed', 'done']).toContain(h.watch.status().update?.state), { timeout: 10_000 });
+  await vi.waitFor(() => {
+    const state = h.watch.status().update?.state;
+    expect(['restarting', 'failed', 'done']).toContain(state);
+    if (state === 'restarting') expect(h.restart.commit).toHaveBeenCalled();
+  }, { timeout: 10_000 });
   return h.watch.status().update!;
 };
 
