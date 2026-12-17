@@ -28,6 +28,8 @@ import type {
   DiskCleanupRecord,
   DiskConfigPatch,
   DiskStatus,
+  FollowupParams,
+  FollowupSummary,
   HardwareQueueStatus,
   KnowledgeAvailability,
   KnowledgeEntry,
@@ -575,6 +577,22 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
   /** The reflection chats opened on a session, newest first. */
   async listReflections(id: string): Promise<ReflectionSummary[]> {
     return (await this.request<{ reflections: ReflectionSummary[] }>(`/api/agent-sessions/${segment(id)}/reflections`)).reflections;
+  }
+
+  /**
+   * Open a followup chat from a session on a chosen connection, with read-only
+   * history tools for the previous session and an optional handoff note from
+   * the previous model. Returns the new chat's id.
+   */
+  async followupSession(id: string, params: FollowupParams = {}): Promise<string> {
+    return (await this.request<{ sessionId: string }>(`/api/agent-sessions/${segment(id)}/followup`, {
+      method: 'POST', body: json(params),
+    })).sessionId;
+  }
+
+  /** The followup chats opened from a session, newest first. */
+  async listFollowups(id: string): Promise<FollowupSummary[]> {
+    return (await this.request<{ followups: FollowupSummary[] }>(`/api/agent-sessions/${segment(id)}/followups`)).followups;
   }
 
   /** Take back a message a busy chat still holds; 404 once it was delivered or cannot be taken back. */

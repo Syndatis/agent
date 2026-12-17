@@ -751,6 +751,24 @@ pre.code:hover .copy-code {
   flex: 0 0 auto;
   color: var(--vscode-charts-purple, #8b5cf6);
 }
+.followup-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-bottom: var(--border);
+  border-left: 3px solid var(--vscode-charts-green, #16a34a);
+  background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.08));
+  font-size: 0.9em;
+}
+.followup-icon {
+  flex: 0 0 auto;
+  color: var(--vscode-charts-green, #16a34a);
+}
+.followup-meta {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
 
 /* The switch beside Queue while a chat works: pressed, the message steers the running turn. */
 .steer-toggle {

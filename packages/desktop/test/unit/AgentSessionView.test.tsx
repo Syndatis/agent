@@ -78,6 +78,9 @@ vi.mock('../../src/lib/api', () => ({
   getEarlierEvents: (...args: unknown[]) => earlierSpy(...args),
   listReflections: (id: string) => listReflectionsSpy(id),
   reflectOnSession: (id: string) => reflectSpy(id),
+  listFollowups: async () => [],
+  followupSession: async () => 'followup-1',
+  getDefaultConnectionId: async () => null,
   provideSessionInput: (id: string, option: string | string[], params?: Record<string, unknown>) =>
     provideSpy(id, option, params),
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),

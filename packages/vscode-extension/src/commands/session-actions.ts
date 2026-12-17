@@ -70,6 +70,7 @@ export function sessionActionItems(facts: SessionFacts, caps: SessionCapabilitie
   if (caps.deliverables) items.push({ command: 'syndatis.openDeliverable', label: '$(file-media) Deliverables…', description: 'files its runs published for you' });
   if (caps.compact) items.push({ command: 'syndatis.session.compact', label: '$(fold) Compact Context Now' });
   if (caps.reflect) items.push({ command: 'syndatis.session.reflect', label: '$(mirror) Reflect…', description: 'a chat that reads this session and can nudge it' });
+  if (caps.followup) items.push({ command: 'syndatis.session.followup', label: '$(arrow-swap) Followup…', description: 'start a new chat on another connection with read-only history tools' });
   items.push({ command: 'syndatis.renameSession', label: '$(edit) Rename…' });
   if (caps.generateTitle) items.push({ command: 'syndatis.generateSessionTitle', label: '$(sparkle) Generate Title from Transcript' });
   items.push({ command: 'syndatis.session.move', label: '$(arrow-right) Move to Another Task…' });
@@ -460,6 +461,64 @@ export async function reflectOn(deps: SessionActionDeps, arg: SessionArg): Promi
     await vscode.commands.executeCommand('syndatis.openSessionInEditor', id);
   } catch (err) {
     showError('open a reflection', err);
+  }
+}
+
+/**
+ * Start a followup chat from a chat session on any chosen connection, with
+ * read-only history tools for the previous session and an optional handoff
+ * note written by the previous model.
+ */
+export async function followupOn(deps: SessionActionDeps, arg: SessionArg): Promise<void> {
+  const s = await resolve(deps, arg);
+  if (!s) return;
+  if (!s.caps.followup) {
+    vscode.window.showInformationMessage('Only chat sessions can start a followup.');
+    return;
+  }
+  const connections = (await s.client.getConnections()).filter(
+    (c) => c.active !== false && (isTextProvider(c.provider) || isCodingProvider(c.provider)),
+  );
+  if (connections.length === 0) {
+    vscode.window.showWarningMessage('No active chat connection available for a followup.');
+    return;
+  }
+  const target = await vscode.window.showQuickPick(
+    connections.map((c) => ({
+      label: `$(plug) ${c.name || c.id}`,
+      description: [isCodingProvider(c.provider) ? agentName(c.provider) : c.provider, c.model].filter(Boolean).join(' · '),
+      detail: c.id === s.facts.connectionId ? 'Current connection' : undefined,
+      id: c.id,
+    })),
+    { title: `Followup from “${s.facts.title}”`, placeHolder: 'Choose the connection for the followup chat' },
+  );
+  if (!target) return;
+
+  let handoffNote = false;
+  if (!isLiveStatus(s.facts.status)) {
+    const notePick = await vscode.window.showQuickPick(
+      [
+        { label: 'Start without a handoff note', description: 'open the followup chat right away', handoff: false },
+        { label: '$(note) Ask previous model for a handoff note', description: 'previous model summarizes work up to date first', handoff: true },
+      ],
+      { title: 'Handoff note (optional)', placeHolder: 'Ask the previous model to write a handoff note?' },
+    );
+    if (!notePick) return;
+    handoffNote = notePick.handoff;
+  }
+
+  try {
+    const id = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: handoffNote ? 'Asking previous model for a handoff note…' : 'Opening followup chat…',
+      },
+      () => s.client.followupSession(s.facts.id, { connectionId: target.id, ...(handoffNote ? { handoffNote: true } : {}) }),
+    );
+    deps.refreshSessions();
+    await vscode.commands.executeCommand('syndatis.openSessionInEditor', id);
+  } catch (err) {
+    showError('open a followup', err);
   }
 }
 

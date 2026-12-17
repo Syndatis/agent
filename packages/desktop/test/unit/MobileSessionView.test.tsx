@@ -91,6 +91,10 @@ vi.mock('../../src/lib/api', () => ({
   listReflections: vi.fn(async () => []),
   getEarlierEvents: (...args: unknown[]) => earlierSpy(...args),
   reflectOnSession: (id: string) => reflectSpy(id),
+  listFollowups: vi.fn(async () => []),
+  followupSession: vi.fn(async () => 'followup-1'),
+  getConnections: vi.fn(async () => []),
+  getDefaultConnectionId: vi.fn(async () => null),
   listProjects: vi.fn(async () => []),
   subscribePermissionApprovals: async (onSnapshot: (s: { pending: unknown[] }) => void) => {
     pushApprovals = onSnapshot;

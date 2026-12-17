@@ -12,6 +12,7 @@ import { todoProtocolSection, type TodoRun } from '@syndatis-agent/core/services
 import type { CodingSessionParams, HumanInputOption, SessionAttachment, SessionEvent } from '@syndatis-agent/session-view';
 
 import { STOP_FEEDBACK_PREFIX } from '../../sessions/coding-goal.js';
+import { followupPrompt, type FollowupTarget } from '../followup.js';
 import { CODING_SKILL_INSTRUCTIONS, knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
 import { todoWiderListsLine } from '../TodoService.js';
 
@@ -54,6 +55,8 @@ export interface CodingRun extends CodingSessionParams {
   goal?: CodexGoalStart;
   /** Images attached to `prompt`; `input` carries them with its first message. Read by a runner that takes `prompt` alone. */
   images?: SessionAttachment[];
+  /** Previous session metadata when this coding chat is a followup. */
+  followupOf?: FollowupTarget;
 }
 
 /**
@@ -327,6 +330,7 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
       projectId: run.projectId ?? 'general', taskId: run.taskId ?? `${run.projectId ?? 'general'}:default`,
       readOnly: run.access !== 'workspace-write',
       ...(run.todo ? { todo: run.todo } : {}),
+      ...(run.followupOf ? { followupOf: run.followupOf } : {}),
     }, signal);
     // The user's global and project rules go ahead of everything else we add:
     // into Claude Code's system prompt, and at the head of Codex's input — the
@@ -345,8 +349,9 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
     // to, but it has developer instructions, and gets the protocol there
     // rather than as part of the user's input.
     const todo = run.todo ? [todoProtocolSection(run.todo.scope.requireBinding === true), todoWiderListsLine(run.todo)].filter(Boolean).join('\n') : '';
+    const followup = run.followupOf ? followupPrompt(run.followupOf) : '';
     const developerInstructions = todo && run.provider === 'codex' ? `${todo}\n${CODEX_TODO_LINE}\n\n${CODING_SKILL_INSTRUCTIONS}` : undefined;
-    const instructions = [rules, guidance, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
+    const instructions = [rules, guidance, followup, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
     const subagentInstructions = [rules, guidance, knowledge.instructions, ...(run.todo ? [SUBAGENT_TODO_LINE] : [])].filter(Boolean).join('\n\n');
     const lease: CodingLease = { ...knowledge, instructions, subagentInstructions, ...(developerInstructions ? { developerInstructions } : {}) };
     try {

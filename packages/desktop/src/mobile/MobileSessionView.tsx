@@ -11,6 +11,7 @@ import { todoCallFinished } from '@syndatis-agent/session-view';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import ConnectionSwitcher, { type SwitchedConnection } from '../components/ConnectionSwitcher';
+import { FollowupBanner, FollowupControl, followupTargetOf } from '../components/Followup';
 import GoalControl from '../components/GoalControl';
 import { useApprovalSession, useAskedByApprovalDialog, usePermissionApprovals } from '../components/PermissionApprovals';
 import ProjectDashboardLink from '../components/ProjectDashboardLink';
@@ -149,6 +150,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
     || (stream.snapshot?.type === 'workflow' ? (typeof workflowName === 'string' && workflowName.trim()) || 'Workflow' : 'Chat');
   // A reflection chat: the session it reflects on, linked at the top of the chat.
   const reflectionTarget = reflectionTargetOf(meta);
+  const followupTarget = followupTargetOf(meta);
   const directory = movedDir ?? (typeof meta.projectDirectory === 'string' && meta.projectDirectory ? meta.projectDirectory : undefined);
   const todoOpen = todo.state.snapshot?.counts.open ?? 0;
   const switchable = stream.snapshot?.type === 'chat' && !meta.externalProvider;
@@ -243,6 +245,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
       )}
 
       {tab === 'chat' && reflectionTarget && <ReflectionBanner target={reflectionTarget} onOpenSession={onOpenSession} />}
+      {tab === 'chat' && followupTarget && <FollowupBanner target={followupTarget} onOpenSession={onOpenSession} />}
       {tab === 'chat' && (
         <div className={styles.relative} style={{ flex: 1, minHeight: 0, display: 'flex' }}>
           <div className={styles.scroll} ref={scrollRef} onScroll={onScroll} role={dashboardChat ? undefined : 'tabpanel'} style={{ flex: 1 }}>
@@ -772,6 +775,7 @@ const InfoPanel: React.FC<{
   const { state, snapshot } = stream;
   const meta = (snapshot?.metadata ?? {}) as Record<string, unknown>;
   const reflectionTarget = reflectionTargetOf(meta);
+  const followupTarget = followupTargetOf(meta);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
   // A goal belongs to a top-level chat: native, or on Claude Code / Codex (the CLI's own /goal). Antigravity and Mistral Agents have none.
   const agent = goalAgentOf(meta);
@@ -881,7 +885,20 @@ const InfoPanel: React.FC<{
           <ReflectControl sessionId={snapshot.id} onOpenSession={onOpenSession} inline buttonClassName={styles.secondary} />
         </div>
       )}
+      {snapshot && snapshot.type === 'chat' && !reflectionTarget && (
+        <div className={styles.actions}>
+          <FollowupControl
+            sessionId={snapshot.id}
+            currentConnectionId={connectionId}
+            running={busy}
+            onOpenSession={onOpenSession}
+            inline
+            buttonClassName={styles.secondary}
+          />
+        </div>
+      )}
       {reflectionTarget && <ReflectionBanner target={reflectionTarget} onOpenSession={onOpenSession} />}
+      {followupTarget && <FollowupBanner target={followupTarget} onOpenSession={onOpenSession} />}
       {switching && snapshot && (
         <ConnectionSwitcher
           sessionId={snapshot.id}

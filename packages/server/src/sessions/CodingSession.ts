@@ -18,6 +18,7 @@ import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
 import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRunner, type CodingSettingsChange, type PermissionCall } from '../services/coding/runner.js';
+import type { FollowupTarget } from '../services/followup.js';
 import { nativePermissions } from '../services/NativePermissions.js';
 import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { storedTimeMs } from '../services/sqlite-time.js';
@@ -120,6 +121,8 @@ export type StoredCodingParams = CodingSessionParams & {
    * keeps its place, and capped, since coding agents can now start each other.
    */
   codingDepth?: number;
+  /** Previous session metadata when this coding chat is a followup. */
+  followupOf?: FollowupTarget;
 };
 
 export class CodingSession extends Session {

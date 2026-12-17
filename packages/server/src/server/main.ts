@@ -27,6 +27,7 @@ import { setCodingDelegator } from "../services/coding/delegation.js";
 import { setPersonaDelegator } from "../services/coding/persona-delegation.js";
 import { DeliverableLinker } from "../services/DeliverableLinks.js";
 import { DiskWatch, sessionManagerDiskRuns } from "../services/DiskWatch.js";
+import { setFollowupHost } from "../services/followup.js";
 import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
 import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
 import { resumeAfterRestart } from "../services/restart-resume.js";
@@ -281,6 +282,7 @@ export const initializeServer = async (
   // Serves session_list / session_history to agents: native ones in-process,
   // Claude Code and Codex through the knowledge MCP bridge.
   setSessionHistoryProvider(new SessionHistoryService(sessionManager, chatHistoryStore));
+  setFollowupHost(sessionManager);
   // Claude Code and Codex sessions start each other through the knowledge bridge.
   // One session writes to another (session_send_message): the delivery, the
   // project restriction and the hop ledger all live in the service.

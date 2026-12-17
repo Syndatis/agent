@@ -504,6 +504,25 @@ export interface ReflectionSummary {
   createdAt: string;
 }
 
+/** A followup chat opened from a session, as `GET /:id/followups` lists it. */
+export interface FollowupSummary {
+  id: string;
+  title: string;
+  status: string;
+  updatedAt: string;
+  createdAt: string;
+}
+
+/** Parameters for `POST /api/agent-sessions/:id/followup`. */
+export interface FollowupParams {
+  connectionId?: string;
+  model?: string;
+  effort?: string;
+  title?: string;
+  /** Ask the previous model to write a handoff note summarizing the work up to date first. */
+  handoffNote?: boolean;
+}
+
 /**
  * A change of a chat's connection, model or effort (`PATCH /:id/connection`).
  * `null` puts a model or an effort back to its default; a key left out (or

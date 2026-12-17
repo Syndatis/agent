@@ -19,7 +19,7 @@ import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/ind
 import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, settleWithin, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
 import { assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork } from '@syndatis-agent/core/services/todo/index';
-import { describeAgentProvider, isAgentProvider, isConnectionActive, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { describeAgentProvider, isAgentProvider, isConnectionActive, isLLMProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import { CODING_PROVIDERS, isCodingProvider, type CodingProvider, type CodingSessionParams } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
@@ -36,6 +36,7 @@ import { runCodingAgent, type CodingRunner, type CodingSettingsChange } from '..
 import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { getExecutorModels } from '../services/ExecutorModels.js';
+import { createFollowupTools, describePreviousConnection, followupPrompt, HANDOFF_NOTE_PROMPT, parseFollowupTarget, type FollowupTarget } from '../services/followup.js';
 import { GoalDriver } from '../services/goal-driver.js';
 import { createReflectionTools, reflectedState, reflectionPrompt, type ReflectionTarget } from '../services/reflection.js';
 import { improvementFollowUp, improvementScope, validateSelfImprovement, type SelfImprovementRequest } from '../services/self-improvement.js';
@@ -146,6 +147,28 @@ export class SessionManager {
         connectionId: params.connectionId?.trim() || (await ConnectionService.getDefaultExecutorConnectionId()) || undefined,
       };
     }
+    // A followup chat from another session (services/followup.ts): runs on any
+    // chosen connection (native or coding agent), with read-only history tools
+    // for the previous session, previous connection info in its system prompt,
+    // and an optional handoff note written by the previous model.
+    let followupSource: Session | undefined;
+    let followupMeta: Record<string, unknown> | undefined;
+    if (params.followupOf) {
+      if (params.reflectionOf) throw new SessionRequestError('A session cannot be both a reflection and a followup.');
+      const source = await this.getOrResumeSession(params.followupOf);
+      if (!source) throw Object.assign(new Error(`No session '${params.followupOf}' to follow up on.`), { status: 404 });
+      followupSource = source;
+      const head = source.getHead();
+      followupMeta = (head.metadata ?? {}) as Record<string, unknown>;
+      const sourceTitle = head.title?.trim() || (head.type === 'workflow' ? 'Workflow run' : 'Chat');
+      params = {
+        ...params,
+        title: params.title?.trim() || `Followup: ${sourceTitle}`.slice(0, 200),
+        projectId: params.projectId ?? (typeof followupMeta.projectId === 'string' ? followupMeta.projectId : undefined),
+        taskId: params.taskId ?? (typeof followupMeta.taskId === 'string' ? followupMeta.taskId : undefined),
+        projectDirectory: params.projectDirectory ?? (typeof followupMeta.projectDirectory === 'string' ? followupMeta.projectDirectory : undefined),
+      };
+    }
     // Fall back to the starred default when the caller names no connection.
     // Lets a persona omit connectionId and simply track whatever the server
     // default is, instead of pinning a copy of it that silently goes stale.
@@ -200,6 +223,15 @@ export class SessionManager {
     const selected = executionSettings(params);
     const connection = { ...savedConnection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
 
+    // Validate connection/directory/model BEFORE asking the previous model for
+    // a handoff note, so an invalid target fails fast without spending a turn.
+    if (followupSource && !isLLMProvider(connection.provider)) {
+      throw Object.assign(new Error(`Connection '${connection.name || connection.id}' (${connection.provider}) cannot run a chat.`), { status: 400 });
+    }
+    if (followupSource && !isConnectionActive(connection)) {
+      throw new ConnectionInactiveError(connection);
+    }
+
     if (isAgentProvider(connection.provider)) {
       if (!isConnectionActive(connection)) throw new ConnectionInactiveError(connection);
       const refuse = (message: string): never => { throw Object.assign(new Error(message), { status: 400 }); };
@@ -210,6 +242,8 @@ export class SessionManager {
       if (!path.isAbsolute(directory)) refuse('An absolute project directory is required for a CLI connection.');
       const chosen = await resolveCodingModel(connection.provider, selected.model ?? connection.model, selected.effort ?? connection.reasoningEffort);
       if (!chosen.ok) return refuse(chosen.error);
+      await sessionDirectory(directory).catch((err: unknown) => { throw badCodingRequest(err, directory); });
+      const followup = followupSource ? await this.buildFollowupTarget(followupSource, followupMeta ?? {}, params.handoffNote === true) : undefined;
       // An unknown project or task and a directory that has gone are the
       // caller's to fix: answered 400, where they read as a server error.
       const id = await this.createCodingSession({
@@ -217,11 +251,13 @@ export class SessionManager {
         projectId: params.projectId, taskId: params.taskId, title: params.title,
         access: connection.metadata?.access ?? 'workspace-write',
         ...(chosen.model ? { model: chosen.model } : {}), ...(chosen.effort ? { effort: chosen.effort } : {}),
+        ...(followup ? { followupOf: followup } : {}),
       }).catch((err: unknown) => { throw badCodingRequest(err, directory); });
       const coding = this.sessions.get(id) as CodingSession;
       if (chosen.note) coding.addNotice(chosen.note);
       if (!params.projectDirectory) coding.addNotice(`No chat directory was supplied; using ${directory}.`);
       if (params.mcpServers?.length || params.nativePlugins?.length || params.workflows?.length) coding.addNotice('The CLI brings its own tools. Chat MCP servers, native plugins and workflows are ignored.');
+      if (followup?.handoffNote) coding.addNotice(`Handoff note from ${describePreviousConnection(followup)}:\n\n${followup.handoffNote}`);
       await coding.persist();
       return id;
     }
@@ -243,6 +279,21 @@ export class SessionManager {
     // A directory that is not there is the caller's to fix (400), as for a CLI chat.
     if (workingDirectory) await sessionDirectory(workingDirectory);
 
+    let followup: FollowupTarget | undefined;
+    if (followupSource) {
+      followup = await this.buildFollowupTarget(followupSource, followupMeta ?? {}, params.handoffNote === true);
+      const inherited = await this.inheritedFollowupTools(followupSource);
+      params = {
+        ...params,
+        systemPrompt: followupPrompt(followup),
+        nativePlugins: params.nativePlugins ?? inherited.nativePlugins,
+        mcpServers: params.mcpServers ?? inherited.mcpServers,
+        workflows: params.workflows ?? inherited.workflows,
+        toolProfile: params.toolProfile ?? inherited.toolProfile,
+        allowAllSubagents: params.allowAllSubagents ?? inherited.allowAllSubagents,
+      };
+    }
+
     // Runner that executes attached workflow tools as standalone executions
     // and mirrors their progress into this chat. The chat's connection is the
     // workflow's default executor (states without a per-agent connection run
@@ -263,6 +314,7 @@ export class SessionManager {
       selfImprovementWorker: params.selfImprovementWorker === true,
       coordinator: params.coordinator === true,
       ...(reflection ? { reflectionOf: reflection } : {}),
+      ...(followup ? { followupOf: followup } : {}),
       connectionId: connection.id,
       personaId: params.personaId,
       provider: connection.provider,
@@ -293,6 +345,7 @@ export class SessionManager {
     if (params.selfImprovementWorker) restrictImprovementWorker(executor);
     if (params.coordinator === true) this.attachCoordinator(executor);
     if (reflection) this.attachReflection(executor, reflection.id);
+    if (followup) this.attachFollowup(executor, followup.id);
     const sse = new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES);
     // The user's own grouping, and the knowledge scope of every tool call in
     // this chat. Unknown or absent ids resolve to General / Default rather
@@ -330,6 +383,10 @@ export class SessionManager {
     workflowRunner.setAsker((prompt, options, signal, answer) => session.askUser(prompt, options, signal, answer));
     this.sessions.set(id, session);
     if (agentFallback) session.pushEvent({ type: 'notice', data: { level: 'info', message: agentFallback } });
+    if (followup?.handoffNote) {
+      session.pushEvent({ type: 'notice', data: { level: 'info', message: `Handoff note from ${describePreviousConnection(followup)}:\n\n${followup.handoffNote}` } });
+      await session.flush();
+    }
     return id;
   }
 
@@ -570,6 +627,8 @@ export class SessionManager {
     if (cfg.coordinator === true) this.attachCoordinator(executor);
     const reflection = reflectionOf(cfg);
     if (reflection) this.attachReflection(executor, reflection.id);
+    const followup = parseFollowupTarget(cfg.followupOf);
+    if (followup) this.attachFollowup(executor, followup.id);
 
     // A transcript that ENDS with a user message means the assistant
     // turn never happened (the session died between the user-persist and
@@ -599,6 +658,7 @@ export class SessionManager {
     // wire shape instead.
     const systemPrompt = cfg.coordinator === true ? COORDINATOR_PROMPT
       : reflection ? reflectionPrompt(reflection)
+      : followup ? followupPrompt(followup)
       : history.systemPrompt ?? (typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined);
     if (cfg.coordinator === true) cfg.systemPrompt = systemPrompt;
     if (systemPrompt) executor.setSystemPrompt(systemPrompt);
@@ -1547,6 +1607,119 @@ export class SessionManager {
     executor.setAutoPerformTool(true);
   }
 
+  private attachFollowup(executor: LLMExecutor, targetId: string): void {
+    for (const tool of createFollowupTools(this, targetId)) executor.addTool(tool);
+    executor.setAutoPerformTool(true);
+  }
+
+  /** Gather previous connection details and (optionally) ask the previous model for a handoff note. */
+  private async buildFollowupTarget(
+    source: Session,
+    meta: Record<string, unknown>,
+    includeHandoffNote: boolean,
+  ): Promise<FollowupTarget> {
+    const head = source.getHead();
+    const title = head.title?.trim() || (head.type === 'workflow' ? 'Workflow run' : 'Chat');
+    const prevConnectionId = typeof meta.connectionId === 'string' && meta.connectionId.trim() ? meta.connectionId : undefined;
+    const prevConnection = prevConnectionId ? await ConnectionService.getConnection(prevConnectionId).catch(() => null) : null;
+    const prevProvider = typeof meta.externalProvider === 'string' && meta.externalProvider.trim()
+      ? meta.externalProvider
+      : prevConnection?.provider ?? (typeof meta.provider === 'string' && meta.provider.trim() ? meta.provider : undefined);
+    const prevModel = typeof meta.model === 'string' && meta.model.trim() ? meta.model : prevConnection?.model;
+    const prevEffort = typeof meta.effort === 'string' && meta.effort.trim() ? meta.effort : undefined;
+    let handoffNote: string | undefined;
+    if (includeHandoffNote) {
+      handoffNote = await this.generateHandoffNote(source);
+    }
+    return {
+      id: source.id,
+      title,
+      ...(prevConnectionId ? { connectionId: prevConnectionId } : {}),
+      ...(prevConnection?.name ? { connectionName: prevConnection.name } : {}),
+      ...(prevProvider ? { provider: prevProvider } : {}),
+      ...(prevModel ? { model: prevModel } : {}),
+      ...(prevEffort ? { effort: prevEffort } : {}),
+      ...(handoffNote ? { handoffNote } : {}),
+    };
+  }
+
+  /** Ask the previous chat model to write a handoff note summarizing its work up to date. */
+  private async generateHandoffNote(source: Session): Promise<string> {
+    if (source.type !== 'chat') {
+      throw Object.assign(new Error('Only chat sessions can write a handoff note.'), { status: 400 });
+    }
+    if (BUSY_STATUSES.has(source.status)) {
+      throw Object.assign(
+        new Error('This session is currently running; wait for it to finish, or start the followup without a handoff note.'),
+        { status: 409 },
+      );
+    }
+    const refusal = source.messageRefusal();
+    if (refusal) throw Object.assign(new Error(refusal), { status: 409 });
+    const beforeAssistants = source.recentMessages(Number.MAX_SAFE_INTEGER).filter((m) => m.role === 'assistant').length;
+    try {
+      await source.sendMessage(HANDOFF_NOTE_PROMPT);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw Object.assign(
+        new Error(`Could not generate a handoff note from the previous model: ${reason} Retry without the handoff note option.`),
+        { status: 502, expose: true },
+      );
+    }
+    if (source.status === 'error' || source.status === 'interrupted') {
+      const reason = source.getHead().error || `session ended with status '${source.status}'`;
+      throw Object.assign(
+        new Error(`Could not generate a handoff note from the previous model: ${reason}. Retry without the handoff note option.`),
+        { status: 502, expose: true },
+      );
+    }
+    const afterAssistants = source.recentMessages(Number.MAX_SAFE_INTEGER).filter((m) => m.role === 'assistant');
+    const note = afterAssistants.length > beforeAssistants
+      ? afterAssistants[afterAssistants.length - 1]?.content?.trim()
+      : undefined;
+    if (!note) {
+      throw Object.assign(
+        new Error('The previous model did not return a handoff note. Retry without the handoff note option.'),
+        { status: 502, expose: true },
+      );
+    }
+    return note;
+  }
+
+  /** Tools a native followup chat inherits from its source (or standard working plugins when coming from a coding agent). */
+  private async inheritedFollowupTools(source: Session): Promise<{
+    nativePlugins: string[];
+    mcpServers: string[];
+    workflows: ChatWorkflowToolSpec[];
+    toolProfile?: CreateChatSessionParams['toolProfile'];
+    allowAllSubagents?: boolean;
+  }> {
+    const defaults = { nativePlugins: ['knowledge-base', 'file-system', 'shell-exec'], mcpServers: [] as string[], workflows: [] as ChatWorkflowToolSpec[] };
+    const stored = this.chatHistoryStore ? await this.chatHistoryStore.getHistory(source.id).catch(() => null) : null;
+    const cfg = stored?.agentConfig as Record<string, unknown> | undefined;
+    if (!cfg || isCodingProvider(cfg.externalProvider) || cfg.reflectionOf || cfg.coordinator === true) return defaults;
+    const nativePlugins = Array.isArray(cfg.nativePlugins) && cfg.nativePlugins.length > 0
+      ? (cfg.nativePlugins as string[])
+      : defaults.nativePlugins;
+    const mcpServers = Array.isArray(cfg.mcpServers) ? (cfg.mcpServers as string[]) : [];
+    const workflows = Array.isArray(cfg.workflows) ? (cfg.workflows as ChatWorkflowToolSpec[]) : [];
+    const toolProfile = cfg.toolProfile === 'coding' || cfg.toolProfile === 'parallel' || cfg.toolProfile === 'default' ? cfg.toolProfile : undefined;
+    const allowAllSubagents = cfg.allowAllSubagents === true ? true : undefined;
+    return { nativePlugins, mcpServers, workflows, toolProfile, allowAllSubagents };
+  }
+
+  /** The followup chats opened from a session, newest first. */
+  async listFollowups(targetId: string): Promise<Array<{ id: string; title: string; status: string; updatedAt: string; createdAt: string }>> {
+    const stored = this.chatHistoryStore ? await this.chatHistoryStore.listFollowups(targetId) : [];
+    const live = new Map(stored.map((r) => [r.id, r]));
+    for (const session of this.sessions.values()) {
+      const head = session.getHead();
+      const of = (head.metadata as { followupOf?: { id?: string } } | undefined)?.followupOf;
+      if (of?.id === targetId) live.set(session.id, { id: session.id, title: head.title ?? 'Followup', status: head.status, updatedAt: head.updatedAt, createdAt: head.createdAt });
+    }
+    return [...live.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
   /** What a reflection chat is told before each turn: the session it reflects on, as it is now. */
   private async reflectionContext(targetId: string): Promise<string> {
     try {
@@ -1615,6 +1788,7 @@ export class SessionManager {
       ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
       ...(params.todoDelegate === true ? { todoDelegate: true } : {}),
       ...(Number.isInteger(params.codingDepth) && params.codingDepth! > 0 ? { codingDepth: params.codingDepth } : {}),
+      ...(params.followupOf ? { followupOf: params.followupOf } : {}),
       ...validateCodingSettings(params.provider, params),
     }, this.chatHistoryStore, undefined, this.codingRunner, this.codingTitler);
     session.onGoalIdle = (s) => this.goals.schedule(s.id, s.goal);

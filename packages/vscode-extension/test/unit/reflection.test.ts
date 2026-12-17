@@ -11,8 +11,8 @@ import * as vscode from 'vscode';
 import type { SessionSnapshot } from '../../src/api/types';
 import { reflectionPicks, sessionActionItems } from '../../src/commands/session-actions';
 import { SessionRuntime } from '../../src/panels/session-runtime';
-import { reflectionTargetOf, sessionCapabilities, sessionFacts } from '../../src/session-capabilities';
-import { reflectionBannerHtml, reflectionsLabel } from '../../src/webview/session/reflection';
+import { followupTargetOf, reflectionTargetOf, sessionCapabilities, sessionFacts } from '../../src/session-capabilities';
+import { followupBannerHtml, reflectionBannerHtml, reflectionsLabel } from '../../src/webview/session/reflection';
 
 import { fakeLink } from './fake-link';
 
@@ -29,6 +29,9 @@ describe('Reflect in the Actions menu', () => {
     expect(sessionFacts(mirror).reflectionOf).toEqual({ id: 'target', title: 'Parser refactor' });
     expect(sessionCapabilities(sessionFacts(mirror)).reflect).toBe(false);
     expect(commands(mirror)).not.toContain('syndatis.session.reflect');
+    expect(commands(snap())).toContain('syndatis.session.followup');
+    expect(commands(snap({ type: 'workflow', status: 'running' }))).not.toContain('syndatis.session.followup');
+    expect(commands(mirror)).not.toContain('syndatis.session.followup');
   });
 
   it('offers a new reflection first, then the latest five to open', () => {
@@ -54,6 +57,15 @@ describe('the reflection banner', () => {
   it('counts reflections beside Reflect once there are some', () => {
     expect(reflectionsLabel(0)).toBeUndefined();
     expect(reflectionsLabel(3)).toBe('Reflections (3)');
+  });
+
+  it('renders a followup banner linking the previous session and its connection', () => {
+    const target = followupTargetOf({ followupOf: { id: 'prev', title: 'Parser <v1>', connectionName: 'OpenAI', model: 'gpt-5' } })!;
+    const div = document.createElement('div');
+    div.innerHTML = followupBannerHtml(target);
+    expect(div.textContent).toBe('Followup toParser <v1>(OpenAI · gpt-5)');
+    expect(div.querySelector('[data-open-session]')?.getAttribute('data-open-session')).toBe('prev');
+    expect(followupTargetOf({})).toBeUndefined();
   });
 });
 

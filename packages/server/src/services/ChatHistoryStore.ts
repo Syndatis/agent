@@ -419,6 +419,18 @@ export class ChatHistoryStore {
     return rows.map((row) => ({ ...row, updatedAt: storedTimeIso(row.updatedAt), createdAt: storedTimeIso(row.createdAt) }));
   }
 
+  /** The followup chats opened from a session (agent_config.followupOf), newest first. */
+  async listFollowups(targetId: string): Promise<Array<{ id: string; title: string; status: string; updatedAt: string; createdAt: string }>> {
+    const rows = await this.assertReady().all<Array<{ id: string; title: string; status: string; updatedAt: string; createdAt: string }>>(
+      `SELECT session_id AS id, COALESCE(title, 'Followup') AS title, COALESCE(activity_status, 'idle') AS status,
+         MAX(updated_at) AS updatedAt, MIN(created_at) AS createdAt
+       FROM chat_history WHERE json_extract(agent_config, '$.followupOf.id') = ?
+       GROUP BY session_id ORDER BY updatedAt DESC LIMIT 50`,
+      [targetId],
+    );
+    return rows.map((row) => ({ ...row, updatedAt: storedTimeIso(row.updatedAt), createdAt: storedTimeIso(row.createdAt) }));
+  }
+
   /**
    * Every working directory chats ran in, per project, with the session that
    * used it last: the one a deliverable link of that directory is signed

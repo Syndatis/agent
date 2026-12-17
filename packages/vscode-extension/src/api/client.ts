@@ -32,7 +32,7 @@ import {
 } from '@syndatis-agent/api-client';
 
 export { connectionSwitchBody } from '@syndatis-agent/api-client';
-export type { ReflectionSummary } from '@syndatis-agent/api-client';
+export type { FollowupParams, FollowupSummary, ReflectionSummary } from '@syndatis-agent/api-client';
 
 export interface ClientConfig {
   baseUrl: string;

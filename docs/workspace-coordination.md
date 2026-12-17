@@ -561,6 +561,32 @@ text, and to wait only when the user asked it to watch. Stopping the reflection
 ends a wait at once. A user's or reflection's message resets the session's
 [message hop count](cross-session-messaging.md#loops-duplicates-and-hops).
 
+## Followup chats
+
+**Followup** in a chat's bar (desktop, phone, and VS Code) opens a new chat on
+any chosen active connection — native or coding agent — to continue or follow up
+on the previous session (`POST /api/agent-sessions/:id/followup` with optional
+`connectionId`, `model`, `effort`, `title`, `handoffNote`;
+`GET /api/agent-sessions/:id/followups` lists followups opened from a session,
+newest first).
+
+The new chat is filed under the previous session's project and task, works in
+its directory, and starts ready for the user to direct how to perform the
+followup. Its system prompt identifies the previous session and connection
+(connection name, provider, model, and effort). When `handoffNote: true` is
+checked, the server first asks the previous model to write a handoff note
+detailing the work done up to date, includes that note in the new chat's system
+prompt, and posts it as a notice in the new chat (also expandable from the
+followup banner).
+
+Both native and coding-agent followup chats receive two read-only history tools
+(no nudging or waiting):
+
+| Tool | What it does |
+| --- | --- |
+| `followup_status` | The previous session's current state: status, goal, connection/model, directory, what runs under it, and latest messages |
+| `followup_history` | The previous session's stored event log: latest events by default; `before_seq` / `after_seq` page through it, `types` and `search` filter it, `seq` reads one event in full |
+
 ## REST and validation
 
 - `GET /api/agent-sessions/overview[?projectId=...&taskId=...]`

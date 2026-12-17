@@ -25,6 +25,7 @@ import { startKeepAlive } from '../server/sse.js';
 
 import { codingAgentInstructions, createCodingAgentTools } from './coding/delegation.js';
 import { createPersonaTools, LIST_PERSONAS_TOOL_NAME, personaInstructions } from './coding/persona-delegation.js';
+import { createFollowupTools, FOLLOWUP_TOOL_NAMES, getFollowupHost, type FollowupTarget } from './followup.js';
 import { nativePermissions } from './NativePermissions.js';
 import { explainOutcomeRefusal } from './TodoService.js';
 
@@ -38,6 +39,7 @@ const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read',
   DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list', LIST_PERSONAS_TOOL_NAME,
+  ...FOLLOWUP_TOOL_NAMES,
 ]);
 /**
  * The bridge's own tools that write files. They are native tools where a native
@@ -51,7 +53,7 @@ const NATIVE_WRITE_TOOLS = new Set([
   SESSION_SEND_MESSAGE_TOOL_NAME,
 ]);
 /** Claude Code exposes these tools even when its tool search is unavailable. */
-const ALWAYS_LOADED_TOOLS = new Set<string>([...TODO_TOOL_NAMES, 'skill_list', 'skill_read', 'skill_use']);
+const ALWAYS_LOADED_TOOLS = new Set<string>([...TODO_TOOL_NAMES, 'skill_list', 'skill_read', 'skill_use', ...FOLLOWUP_TOOL_NAMES]);
 /**
  * The longest answer the bridge sends. Claude Code refuses a tool answer past
  * its token limit outright ("exceeds maximum allowed tokens"), so the agent
@@ -68,6 +70,7 @@ const NARROWING: Record<string, string> = {
   activity_get: 'The entry is longer than one answer; its details were cut.',
   session_list: 'Narrow it with since, kind or query, or lower `limit`.',
   session_history: "Lower `limit`, ask for detail 'messages', or page back with `before`.",
+  followup_history: 'Lower `limit`, narrow with `types` or `search`, or page with `before_seq` / `after_seq`.',
   guideline_search: 'Give narrower keywords or lower `limit`.',
 };
 /** Writes that only add: nothing already on file is replaced or taken out of circulation. */
@@ -92,6 +95,8 @@ export interface KnowledgeMcpContext extends WorkspaceScope {
    * working tree, and the store confines a delegate whatever its access.
    */
   todo?: TodoRun;
+  /** When this run is a followup chat, the previous session whose history tools are exposed. */
+  followupOf?: FollowupTarget;
 }
 export interface KnowledgeMcpLease {
   url: string;
@@ -208,6 +213,8 @@ export class KnowledgeMcpBridge {
       ...(isAgentProvider(grant.context.provider) ? createPersonaTools({ readOnly: grant.context.readOnly }) : []),
       // ...and writes to another session by id, as a native chat does with session_send_message.
       ...(grant.context.readOnly ? [] : createSessionMessagingTools()),
+      // ...and reads the previous session's status and full event log when this is a followup chat.
+      ...(grant.context.followupOf && getFollowupHost() ? createFollowupTools(getFollowupHost()!, grant.context.followupOf.id) : []),
     ];
     const tools = isAgentProvider(grant.context.provider) ? withoutCliDuplicates(candidates) : candidates;
     const validator = new AjvJsonSchemaValidator();

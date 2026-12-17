@@ -176,6 +176,35 @@ export function createSessionsRouter(manager: SessionManager): Router {
     res.json({ reflections: await manager.listReflections(req.params.id) });
   });
 
+  // Open a followup chat from a session (services/followup.ts): runs on any
+  // chosen connection, reads the previous session's status and full log without
+  // nudging, includes previous connection info in its system prompt, and
+  // optionally asks the previous model for a handoff note first.
+  router.post('/:id/followup', async (req, res) => {
+    const { connectionId, model, effort, title, handoffNote } = req.body ?? {};
+    if ([connectionId, model, effort, title].some((v) => v !== undefined && typeof v !== 'string')) {
+      throw badRequest('connectionId, model, effort and title, when given, must be strings.');
+    }
+    if (handoffNote !== undefined && typeof handoffNote !== 'boolean') {
+      throw badRequest('handoffNote, when given, must be a boolean.');
+    }
+    try { executionSettings({ model, effort }); } catch (error) { throw badRequest((error as Error).message); }
+    const sessionId = await manager.createChatSession({
+      followupOf: req.params.id,
+      ...(connectionId ? { connectionId } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(title ? { title } : {}),
+      ...(handoffNote === true ? { handoffNote: true } : {}),
+    });
+    res.status(201).json({ sessionId });
+  });
+
+  // The followup chats opened from a session, newest first.
+  router.get('/:id/followups', async (req, res) => {
+    res.json({ followups: await manager.listFollowups(req.params.id) });
+  });
+
   // Take back a message a busy chat is still holding (queued, or a steer not yet delivered).
   router.delete('/:id/queue/:queueId', (req, res) => {
     const session = manager.getSession(req.params.id);

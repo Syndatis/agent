@@ -108,15 +108,25 @@ function waitMs(ms: number, signal: AbortSignal | undefined): Promise<void> {
   });
 }
 
-async function target(host: ReflectionHost, id: string): Promise<Session> {
+async function target(host: ReflectionHost, id: string, relation = 'this chat reflects on'): Promise<Session> {
   const session = await host.getOrResumeSession(id);
-  if (!session) throw new Error(`The session this chat reflects on (${id}) no longer exists.`);
+  if (!session) throw new Error(`The session ${relation} (${id}) no longer exists.`);
   return session;
 }
 
+function intOption(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fallback;
+}
+
 /** The session as it is now, for the status tool and the per-turn snapshot. */
-export async function reflectedState(host: ReflectionHost, id: string, detail: 'brief' | 'full'): Promise<Record<string, unknown>> {
-  const session = await target(host, id);
+export async function reflectedState(
+  host: ReflectionHost,
+  id: string,
+  detail: 'brief' | 'full',
+  relation = 'this chat reflects on',
+): Promise<Record<string, unknown>> {
+  const session = await target(host, id, relation);
   const snapshot = session.getHead();
   const meta = (snapshot.metadata ?? {}) as Record<string, unknown>;
   const pending = (session as { getPendingInput?: () => { data?: Record<string, unknown> } | undefined }).getPendingInput?.();
@@ -140,6 +150,72 @@ export async function reflectedState(host: ReflectionHost, id: string, detail: '
   return state;
 }
 
+/** Read a session's stored event log, paged, filtered, or one event whole. */
+export async function readSessionHistory(
+  host: ReflectionHost,
+  targetId: string,
+  input: Record<string, unknown>,
+  relation = 'this chat reflects on',
+): Promise<unknown> {
+  if (input.seq !== undefined && input.seq !== null && input.seq !== '') {
+    const entry = await host.readStoredEvent(targetId, intOption(input.seq, 0, 0, Number.MAX_SAFE_INTEGER));
+    if (!entry) return { error: 'No stored event with that seq.' };
+    const full = JSON.stringify(entry.event);
+    return { seq: entry.seq, event: full.length > 60_000 ? `${full.slice(0, 60_000)}… (cut at 60,000 of ${full.length} chars)` : entry.event };
+  }
+  const limit = intOption(input.limit, 60, 1, 200);
+  const types = typeof input.types === 'string' && input.types.trim()
+    ? new Set(input.types.split(',').map((t) => t.trim()).filter(Boolean)) : undefined;
+  const search = typeof input.search === 'string' && input.search.trim() ? input.search.trim().toLowerCase() : undefined;
+  const keep = (entry: BufferedEvent) => {
+    const type = String((entry.event as { type?: string }).type ?? '');
+    if (NOISE.has(type)) return false;
+    if (types && !types.has(type) && !types.has(type.replace(/^subagent_/, ''))) return false;
+    return !search || JSON.stringify(entry.event).toLowerCase().includes(search);
+  };
+  const tail = await host.readStoredTail(targetId, 1);
+  const lastSeq = tail[0]?.seq ?? 0;
+  const kept: BufferedEvent[] = [];
+  // Forward from after_seq; otherwise backward from before_seq (or the end).
+  const forward = input.after_seq !== undefined && input.after_seq !== null && input.after_seq !== '';
+  let after = forward ? intOption(input.after_seq, 0, 0, Number.MAX_SAFE_INTEGER) : 0;
+  let before = input.before_seq !== undefined && input.before_seq !== null && input.before_seq !== ''
+    ? intOption(input.before_seq, lastSeq + 1, 0, Number.MAX_SAFE_INTEGER) : lastSeq + 1;
+  const PAGE = 2_000;
+  // Filtering scans at most this many stored events per call.
+  let budget = 40_000;
+  while (kept.length < limit && budget > 0) {
+    let page: BufferedEvent[];
+    if (forward) {
+      page = await host.readStoredEvents(targetId, { afterSeq: after, beforeSeq: before, limit: PAGE });
+      if (!page.length) break;
+      after = page[page.length - 1].seq;
+      for (const entry of page) if (keep(entry) && kept.length < limit) kept.push(entry);
+    } else {
+      const from = Math.max(0, before - PAGE - 1);
+      page = await host.readStoredEvents(targetId, { afterSeq: from, beforeSeq: before, limit: PAGE });
+      for (let i = page.length - 1; i >= 0 && kept.length < limit; i--) if (keep(page[i])) kept.unshift(page[i]);
+      before = from + 1;
+      if (from === 0) break;
+    }
+    budget -= PAGE;
+  }
+  if (!kept.length && lastSeq === 0) {
+    // A session with no stored log (a legacy chat): its messages are all there is.
+    const session = await target(host, targetId, relation);
+    return {
+      note: 'This session has no stored event log; these are its latest messages.',
+      messages: session.recentMessages(limit).map((m) => ({ role: m.role, content: m.content.slice(0, 2000), timestamp: m.timestamp })),
+    };
+  }
+  return {
+    lastSeq, returned: kept.length,
+    ...(kept.length ? { firstReturnedSeq: kept[0].seq, lastReturnedSeq: kept[kept.length - 1].seq } : {}),
+    ...(budget <= 0 && kept.length < limit ? { note: 'Scanned 40,000 events without filling the page; narrow the range to look further.' } : {}),
+    events: kept.map((entry) => describeEvent(entry)),
+  };
+}
+
 export function createReflectionTools(host: ReflectionHost, targetId: string): Tool[] {
   const tool = (name: string, description: string, parameters: ToolParameter[], run: (input: Record<string, unknown>) => Promise<unknown>): Tool => ({
     name, description, parameters,
@@ -147,10 +223,6 @@ export function createReflectionTools(host: ReflectionHost, targetId: string): T
       try { return JSON.stringify(await run(input ?? {}), null, 1); } catch (error) { return `Error: ${error instanceof Error ? error.message : String(error)}`; }
     },
   });
-  const int = (value: unknown, fallback: number, min: number, max: number) => {
-    const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
-    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fallback;
-  };
   return [
     tool('reflect_status', 'The reflected session as it is now: status, goal, queued messages, a question it waits on, what runs under it, its latest messages.', [],
       async () => reflectedState(host, targetId, 'full')),
@@ -165,63 +237,7 @@ export function createReflectionTools(host: ReflectionHost, targetId: string): T
         param('types', 'string', 'Comma-separated event types to keep (subagent_ variants are kept with them).'),
         param('search', 'string', 'Keep only events whose text contains this.'),
       ],
-      async (input) => {
-        if (input.seq !== undefined && input.seq !== null && input.seq !== '') {
-          const entry = await host.readStoredEvent(targetId, int(input.seq, 0, 0, Number.MAX_SAFE_INTEGER));
-          if (!entry) return { error: 'No stored event with that seq.' };
-          const full = JSON.stringify(entry.event);
-          return { seq: entry.seq, event: full.length > 60_000 ? `${full.slice(0, 60_000)}… (cut at 60,000 of ${full.length} chars)` : entry.event };
-        }
-        const limit = int(input.limit, 60, 1, 200);
-        const types = typeof input.types === 'string' && input.types.trim()
-          ? new Set(input.types.split(',').map((t) => t.trim()).filter(Boolean)) : undefined;
-        const search = typeof input.search === 'string' && input.search.trim() ? input.search.trim().toLowerCase() : undefined;
-        const keep = (entry: BufferedEvent) => {
-          const type = String((entry.event as { type?: string }).type ?? '');
-          if (NOISE.has(type)) return false;
-          if (types && !types.has(type) && !types.has(type.replace(/^subagent_/, ''))) return false;
-          return !search || JSON.stringify(entry.event).toLowerCase().includes(search);
-        };
-        const tail = await host.readStoredTail(targetId, 1);
-        const lastSeq = tail[0]?.seq ?? 0;
-        const kept: BufferedEvent[] = [];
-        // Forward from after_seq; otherwise backward from before_seq (or the end).
-        const forward = input.after_seq !== undefined && input.after_seq !== null && input.after_seq !== '';
-        let after = forward ? int(input.after_seq, 0, 0, Number.MAX_SAFE_INTEGER) : 0;
-        let before = input.before_seq !== undefined && input.before_seq !== null && input.before_seq !== ''
-          ? int(input.before_seq, lastSeq + 1, 0, Number.MAX_SAFE_INTEGER) : lastSeq + 1;
-        const PAGE = 2_000;
-        // Filtering scans at most this many stored events per call.
-        let budget = 40_000;
-        while (kept.length < limit && budget > 0) {
-          let page: BufferedEvent[];
-          if (forward) {
-            page = await host.readStoredEvents(targetId, { afterSeq: after, beforeSeq: before, limit: PAGE });
-            if (!page.length) break;
-            after = page[page.length - 1].seq;
-            for (const entry of page) if (keep(entry) && kept.length < limit) kept.push(entry);
-          } else {
-            const from = Math.max(0, before - PAGE - 1);
-            page = await host.readStoredEvents(targetId, { afterSeq: from, beforeSeq: before, limit: PAGE });
-            for (let i = page.length - 1; i >= 0 && kept.length < limit; i--) if (keep(page[i])) kept.unshift(page[i]);
-            before = from + 1;
-            if (from === 0) break;
-          }
-          budget -= PAGE;
-        }
-        if (!kept.length && lastSeq === 0) {
-          // A session with no stored log (a legacy chat): its messages are all there is.
-          const session = await target(host, targetId);
-          return { note: 'This session has no stored event log; these are its latest messages.',
-            messages: session.recentMessages(limit).map((m) => ({ role: m.role, content: m.content.slice(0, 2000), timestamp: m.timestamp })) };
-        }
-        return {
-          lastSeq, returned: kept.length,
-          ...(kept.length ? { firstReturnedSeq: kept[0].seq, lastReturnedSeq: kept[kept.length - 1].seq } : {}),
-          ...(budget <= 0 && kept.length < limit ? { note: 'Scanned 40,000 events without filling the page; narrow the range to look further.' } : {}),
-          events: kept.map((entry) => describeEvent(entry)),
-        };
-      }),
+      async (input) => readSessionHistory(host, targetId, input)),
 
     tool('reflect_nudge',
       'Send the reflected session a message, marked as coming from this reflection chat. mode "steer": into the turn it is running now (read with its next tool result). mode "queue" (default): delivered when it comes to rest. An idle session starts a turn with it. Only when the user asked for it or agreed.',
@@ -249,7 +265,7 @@ export function createReflectionTools(host: ReflectionHost, targetId: string): T
         param('stop_on_waiting_input', 'boolean', 'Also return as soon as the session waits on a question (default false: waiting-input counts as busy).'),
       ],
       async (input) => {
-        const timeoutSeconds = int(input.timeout_seconds, 600, 1, 86_400);
+        const timeoutSeconds = intOption(input.timeout_seconds, 600, 1, 86_400);
         const stopOnWaiting = input.stop_on_waiting_input === true;
         const signal = getToolAbortSignal();
         const startedAt = Date.now();

@@ -61,6 +61,8 @@ export type {
   DiskConfig,
   DiskReading,
   DiskStatus,
+  FollowupParams,
+  FollowupSummary,
   McpServerConfig,
   ModelId,
   NativeDefault,
@@ -624,6 +626,14 @@ export const reflectOnSession = (id: string, params: { connectionId?: string; mo
   sharedClient.reflectOnSession(id, params);
 /** The reflection chats opened on a session, newest first. */
 export const listReflections = (id: string) => sharedClient.listReflections(id);
+/**
+ * Open a followup chat from a session on a chosen connection, with read-only
+ * history tools for the previous session and an optional handoff note.
+ */
+export const followupSession = (id: string, params: import('@syndatis-agent/api-client').FollowupParams = {}) =>
+  sharedClient.followupSession(id, params);
+/** The followup chats opened from a session, newest first. */
+export const listFollowups = (id: string) => sharedClient.listFollowups(id);
 /** Take back a message a busy chat still holds; 404 once it was delivered or cannot be taken back. */
 export const cancelQueuedMessage = (id: string, queueId: string) => sharedClient.cancelQueuedMessage(id, queueId);
 export const provideSessionInput = (id: string, option: string | string[], params?: Record<string, unknown>) =>

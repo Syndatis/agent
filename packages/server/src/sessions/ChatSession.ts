@@ -1658,6 +1658,7 @@ export class ChatSession extends Session {
         executor: 'syndatis',
         coordinator: this.historyMeta.agentConfig?.coordinator === true,
         ...(this.historyMeta.agentConfig?.reflectionOf ? { reflectionOf: this.historyMeta.agentConfig.reflectionOf } : {}),
+        ...(this.historyMeta.agentConfig?.followupOf ? { followupOf: this.historyMeta.agentConfig.followupOf } : {}),
         hasEventLog: this.sseInstrumentation.bufferStats().events > 0,
         messageCount: this.messages.length,
         ...(this.workingDirectory ? { projectDirectory: this.workingDirectory } : {}),

@@ -33,7 +33,7 @@ import {
   type TodoSyncState,
 } from '@syndatis-agent/session-view';
 
-import { goalStateLabel, reflectionTargetOf } from '../../session-capabilities';
+import { followupTargetOf, goalStateLabel, reflectionTargetOf } from '../../session-capabilities';
 import { escapeHtml, renderMarkdown } from '../markdown';
 import { getVsCodeApi } from '../vscode-api';
 
@@ -41,7 +41,7 @@ import { composerFacts, deliveryBadgesHtml, queuedStripHtml, steerToggleTitle } 
 import { openDisclosures, restoreDisclosures, toggleDisclosure } from './disclosures';
 import { revealGroup, setAllCollapsed, setGroupCollapsed, setSubtreeCollapsed } from './groups';
 import { OUTLINE_ROOT_KEY, buildOutlineTree, outlineHtml, outlineKeys, type OutlineNode } from './outline';
-import { reflectionBannerHtml, reflectionsLabel } from './reflection';
+import { followupBannerHtml, reflectionBannerHtml, reflectionsLabel } from './reflection';
 import { groupLabel, runBodyHtml } from './run-view';
 import {
   goalPillLabel,
@@ -104,6 +104,7 @@ let meta: SessionMeta = {};
 /** How many reflection chats were opened on this session. */
 let reflectionCount = 0;
 let lastReflectionHtml = '';
+let lastFollowupHtml = '';
 /** Reasoning blocks are drawn (folded) unless the user hid them all. */
 let showReasoning = persisted().showReasoning ?? true;
 
@@ -149,6 +150,7 @@ root.innerHTML = `
       <button class="icon-button" id="resume" title="Resume the workflow from where it stopped" hidden>Resume</button>
       <button class="icon-button" id="reflect" title="Open a chat that reflects on this session: it reads its status and whole history, and can nudge it while it runs" hidden>Reflect</button>
       <button class="icon-button" id="reflections" title="Open a reflection chat on this session, or start a new one" hidden></button>
+      <button class="icon-button" id="followup" title="Start a followup chat on a chosen connection with read-only history tools and an optional handoff note" hidden>Followup</button>
       <button class="icon-button" id="todoToggle" title="Show or hide the TODO list this session works from">TODO</button>
       <button class="icon-button" id="reasoningToggle" title="Show or hide the models' reasoning">Reasoning</button>
       <button class="icon-button" id="collapseAll" title="Collapse every subagent and workflow box">Collapse all</button>
@@ -162,6 +164,7 @@ root.innerHTML = `
     </div>
   </header>
   <div class="reflection-banner" id="reflectionBanner" role="note" hidden></div>
+  <div class="followup-banner" id="followupBanner" role="note" hidden></div>
   <div class="banner" id="banner" hidden></div>
   <div class="workspace">
     <aside class="outline" id="outline" hidden>
@@ -205,8 +208,10 @@ const els = {
   resume: document.getElementById('resume') as HTMLButtonElement,
   reflect: document.getElementById('reflect') as HTMLButtonElement,
   reflections: document.getElementById('reflections') as HTMLButtonElement,
+  followup: document.getElementById('followup') as HTMLButtonElement,
   reflectionChip: document.getElementById('reflectionChip')!,
   reflectionBanner: document.getElementById('reflectionBanner')!,
+  followupBanner: document.getElementById('followupBanner')!,
   todoToggle: document.getElementById('todoToggle') as HTMLButtonElement,
   reasoningToggle: document.getElementById('reasoningToggle') as HTMLButtonElement,
   actions: document.getElementById('actions') as HTMLButtonElement,
@@ -392,12 +397,15 @@ els.goal.addEventListener('click', () => runCommand('syndatis.session.goal'));
 els.resume.addEventListener('click', () => runCommand('syndatis.session.resume'));
 els.reflect.addEventListener('click', () => runCommand('syndatis.session.reflect'));
 els.reflections.addEventListener('click', () => runCommand('syndatis.session.reflect'));
-els.reflectionBanner.addEventListener('click', (e: MouseEvent) => {
+els.followup.addEventListener('click', () => runCommand('syndatis.session.followup'));
+const handleSessionLinkClick = (e: MouseEvent) => {
   const link = (e.target as HTMLElement).closest('[data-open-session]') as HTMLElement | null;
   if (!link) return;
   e.preventDefault();
   vscode.postMessage({ type: 'open-session', id: link.dataset.openSession });
-});
+};
+els.reflectionBanner.addEventListener('click', handleSessionLinkClick);
+els.followupBanner.addEventListener('click', handleSessionLinkClick);
 els.actions.addEventListener('click', () => runCommand('syndatis.session.actions'));
 els.reasoningToggle.addEventListener('click', () => {
   showReasoning = !showReasoning;
@@ -869,9 +877,18 @@ function renderHeader(): void {
     els.reflectionBanner.innerHTML = bannerHtml;
   }
   toggle(els.reflect, !reflection);
+  toggle(els.followup, state.sessionType === 'chat' && !reflection);
   const reflections = reflection ? undefined : reflectionsLabel(reflectionCount);
   toggle(els.reflections, !!reflections);
   if (reflections && els.reflections.textContent !== reflections) els.reflections.textContent = reflections;
+
+  const followup = followupTargetOf(meta);
+  toggle(els.followupBanner, !!followup);
+  const fBannerHtml = followup ? followupBannerHtml(followup) : '';
+  if (fBannerHtml !== lastFollowupHtml) {
+    lastFollowupHtml = fBannerHtml;
+    els.followupBanner.innerHTML = fBannerHtml;
+  }
 
   const facts = headerFacts(state, meta);
   toggle(els.interrupt, state.status === 'running');

@@ -33,6 +33,10 @@ export interface CreateChatSessionParams {
   coordinator?: boolean;
   /** Open a reflection chat on this session (services/reflection.ts). */
   reflectionOf?: string;
+  /** Open a followup chat from this session (services/followup.ts). */
+  followupOf?: string;
+  /** When opening a followup chat, ask the previous model to write a handoff note first. */
+  handoffNote?: boolean;
   /**
    * Connection backing this chat. Optional: when omitted the server falls
    * back to the starred default (`DEFAULT_CONNECTION_ID`), which lets a

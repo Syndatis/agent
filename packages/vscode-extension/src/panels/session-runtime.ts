@@ -47,6 +47,7 @@ export const WEBVIEW_SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'syndatis.session.browseFiles',
   'syndatis.session.resume',
   'syndatis.session.reflect',
+  'syndatis.session.followup',
   'syndatis.openDeliverable',
 ]);
 

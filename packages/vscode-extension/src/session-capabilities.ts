@@ -32,6 +32,27 @@ export function reflectionTargetOf(metadata: unknown): ReflectionTarget | undefi
     : undefined;
 }
 
+/** The session a followup chat continues from (`metadata.followupOf`). */
+export interface FollowupTarget {
+  id: string;
+  title: string;
+  connectionName?: string;
+  provider?: string;
+  model?: string;
+}
+
+export function followupTargetOf(metadata: unknown): FollowupTarget | undefined {
+  const of = (metadata as { followupOf?: Record<string, unknown> } | undefined)?.followupOf;
+  if (!of || typeof of.id !== 'string' || !of.id) return undefined;
+  return {
+    id: of.id,
+    title: typeof of.title === 'string' ? of.title : '',
+    ...(typeof of.connectionName === 'string' && of.connectionName ? { connectionName: of.connectionName } : {}),
+    ...(typeof of.provider === 'string' && of.provider ? { provider: of.provider } : {}),
+    ...(typeof of.model === 'string' && of.model ? { model: of.model } : {}),
+  };
+}
+
 export interface SessionFacts {
   id: string;
   type: SessionSnapshot['type'];
@@ -48,6 +69,8 @@ export interface SessionFacts {
   goal: ChatGoal | null;
   /** A reflection chat: the session it reflects on. */
   reflectionOf?: ReflectionTarget;
+  /** A followup chat: the previous session it continues from. */
+  followupOf?: FollowupTarget;
 }
 
 function str(value: unknown): string | undefined {
@@ -61,6 +84,7 @@ export function sessionFacts(snapshot: SessionFactsSource): SessionFacts {
   const meta = (snapshot.metadata ?? {}) as Record<string, unknown>;
   const goal = meta.goal && typeof meta.goal === 'object' ? (meta.goal as ChatGoal) : null;
   const reflectionOf = reflectionTargetOf(meta);
+  const followupOf = followupTargetOf(meta);
   return {
     id: snapshot.id,
     type: snapshot.type,
@@ -74,6 +98,7 @@ export function sessionFacts(snapshot: SessionFactsSource): SessionFacts {
     projectDirectory: str(meta.projectDirectory),
     goal,
     ...(reflectionOf ? { reflectionOf } : {}),
+    ...(followupOf ? { followupOf } : {}),
   };
 }
 
@@ -88,6 +113,8 @@ export interface SessionCapabilities {
   compact: boolean;
   /** Open a reflection chat on it: any session but a reflection itself (a run can be read, not nudged). */
   reflect: boolean;
+  /** Open a followup chat on a chosen connection: any chat except a reflection. */
+  followup: boolean;
   /** Generate a title from the transcript: the server reads a chat's transcript only. A workflow run is renamed by hand. */
   generateTitle: boolean;
 }
@@ -108,6 +135,7 @@ export function sessionCapabilities(facts: SessionFacts): SessionCapabilities {
     resume: facts.type === 'workflow' && !isLiveStatus(facts.status) && facts.status !== 'completed',
     compact: native,
     reflect: !facts.reflectionOf,
+    followup: chat && !facts.reflectionOf,
     generateTitle: chat,
   };
 }

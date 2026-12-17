@@ -27,6 +27,7 @@ import {
   changeModel,
   compactNow,
   editGoal,
+  followupOn,
   reflectOn,
   resumeWorkflow,
   setWorkingDirectory,
@@ -238,6 +239,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   register('syndatis.session.resume', (arg: SessionArg) => resumeWorkflow(sessionActions, arg));
   register('syndatis.session.compact', (arg: SessionArg) => compactNow(sessionActions, arg));
   register('syndatis.session.reflect', (arg: SessionArg) => reflectOn(sessionActions, arg));
+  register('syndatis.session.followup', (arg: SessionArg) => followupOn(sessionActions, arg));
 
   // ---- dashboard ----
 

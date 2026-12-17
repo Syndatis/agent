@@ -451,6 +451,12 @@
         "icon": "$(mirror)"
       },
       {
+        "command": "syndatis.session.followup",
+        "title": "Followup on Session…",
+        "category": "Syndatis",
+        "icon": "$(arrow-swap)"
+      },
+      {
         "command": "syndatis.project.setDirectory",
         "title": "Set Default Directory…",
         "category": "Syndatis",

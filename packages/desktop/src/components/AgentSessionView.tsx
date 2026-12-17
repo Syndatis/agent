@@ -85,6 +85,7 @@ import AgentSettingsSwitcher, { type AgentSettings } from './AgentSettingsSwitch
 import ConnectionSwitcher, { type SwitchedConnection } from './ConnectionSwitcher';
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionLog from './ExecutionLog';
+import { FollowupBanner, FollowupControl, followupTargetOf } from './Followup';
 import GoalControl from './GoalControl';
 import Message, { MessageTextBlock, ThinkingBlock } from './Message';
 import { OUTLINE_ROOT_KEY, ancestorKeys } from './outline';
@@ -1614,6 +1615,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
 
   // A reflection chat: the session it reflects on, linked at the top.
   const reflectionTarget = reflectionTargetOf(session.metadata);
+  // A followup chat: the previous session it continues from, linked at the top.
+  const followupTarget = followupTargetOf(session.metadata);
   const workflowConfig = (session.metadata as any)?.workflowConfig ?? null;
   const isWorkflow = session.type === 'workflow';
   // Iterative workflows are driven from the chat composer (each message is
@@ -1671,6 +1674,16 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         {/* Any session can be reflected on; a run cannot be nudged, but it can be read. */}
         {!dashboardChat && !reflectionTarget && (
           <ReflectControl sessionId={session.id} onOpenSession={onOpenSession} buttonClassName={styles.barButton} />
+        )}
+        {/* Any chat can spawn a followup chat on a chosen connection. */}
+        {!dashboardChat && session.type === 'chat' && !reflectionTarget && (
+          <FollowupControl
+            sessionId={session.id}
+            currentConnectionId={movedTo?.connectionId ?? (session.metadata as { connectionId?: string } | undefined)?.connectionId}
+            running={turnLive}
+            onOpenSession={onOpenSession}
+            buttonClassName={styles.barButton}
+          />
         )}
         {!dashboardChat && shared.usage && <TokenBadge usage={shared.usage} />}
         {!dashboardChat && session.type === 'chat' && !session.metadata?.externalProvider && (
@@ -1852,6 +1865,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         </div>
       </div>
       {reflectionTarget && <ReflectionBanner target={reflectionTarget} onOpenSession={onOpenSession} />}
+      {followupTarget && <FollowupBanner target={followupTarget} onOpenSession={onOpenSession} />}
       {switchingConnection && session.type === 'chat' && !session.metadata?.externalProvider && (
         <ConnectionSwitcher
           sessionId={session.id}
