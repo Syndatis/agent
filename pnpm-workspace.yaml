@@ -119,6 +119,8 @@ overrides:
   'protobufjs@>=7.5.0 <=7.6.5': 7.6.6
   # GHSA-jqcg-44mw-7w3h (critical: IP spoofing via IPv4-mapped IPv6); express under the MCP SDK.
   'proxy-addr@<2.0.8': 2.0.8
+  # GHSA-rfgr-cjwv-66j6 (ReDoS in range parsing), fixed in 7.8.6; through sqlite3's node-gyp / node-abi.
+  'semver@>=7.0.0 <7.8.6': 7.8.6
   'source-map-js@<1.2.2': 1.2.2
   # Nineteen node-tar advisories (symlink containment, PAX header handling,
   # resource exhaustion), fixed on 8.x from 8.0.2. node-gyp, which sqlite3
@@ -128,6 +130,8 @@ overrides:
   # GHSA-mrhx-c7xc-m3w5: validating an oversized constrained collection can exhaust memory.
   'zod@>=4.0.0 <4.6.7': 4.6.7
   'undici@>=7.0.0 <7.30.1': 7.30.1
+  # GHSA-p4f5-76q4-ffq7 (critical: network-exposed dev server RCE), fixed in 8.3.7; through @tailwindcss/vite.
+  'vite@>=8.3.0 <8.3.7': 8.3.7
 
 minimumReleaseAgeExclude:
   # Security fixes newer than the release-age window: cross-spawn 7.1.2
@@ -137,6 +141,8 @@ minimumReleaseAgeExclude:
   - cross-spawn@7.1.2
   - tar@8.0.5
   - minimatch@11.0.10
+  - semver@7.8.6
+  - vite@8.3.7
   - '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.322'
   - '@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.322'
   - '@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.322'
