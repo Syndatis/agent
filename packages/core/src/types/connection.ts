@@ -113,6 +113,15 @@ export interface ConnectionConfig {
   /** Connection timeout in milliseconds */
   timeout?: number;
   /**
+   * Quiet-stream timeout of the stall watchdog, in milliseconds: how long a
+   * streaming response may send nothing before the request is aborted and
+   * retried as `[STREAM_STALL]`. Unset derives the window from `timeout`
+   * (floored at 60 s). The first-token allowance scales from this value — ×5
+   * on a local endpoint, ×2 on a hosted one, with floors of 10 and 2 minutes —
+   * so raise it for a slow model or a gateway with a long prefill.
+   */
+  stallTimeout?: number;
+  /**
    * Effective context window for this connection, in tokens. Without it
    * the executor knows a window only when its provider reports one, and
    * nothing compacts ahead of an overflow. Set it for local servers

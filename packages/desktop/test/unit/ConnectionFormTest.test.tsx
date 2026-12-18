@@ -27,7 +27,7 @@ describe('ConnectionForm test requests', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Connection' }));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({
       id: connection.id, name: connection.name, provider: connection.provider, model: connection.model,
-      contextWindow: null, maxCompletionTokens: null, maxParallel: null, wireApi: null, reasoningEffort: null,
+      stallTimeout: null, contextWindow: null, maxCompletionTokens: null, maxParallel: null, wireApi: null, reasoningEffort: null,
     }));
   });
 

@@ -127,6 +127,7 @@ export function createConnectionsTree(link: ServerLink): ConfigTreeProvider<Conn
           conn.model ? `- Model: \`${conn.model}\`` : undefined,
           conn.baseUrl ? `- Base URL: ${conn.baseUrl}` : undefined,
           conn.contextWindow ? `- Context window: ${conn.contextWindow}` : undefined,
+          conn.stallTimeout ? `- Stall timeout: ${conn.stallTimeout} ms` : undefined,
           `- Id: \`${conn.id}\``,
         ]
           .filter((l) => l !== undefined)

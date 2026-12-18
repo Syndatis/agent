@@ -35,6 +35,8 @@ export interface ConnectionConfig {
   apiKey?: string;
   model?: string;
   timeout?: number;
+  /** Quiet-stream timeout of the stall watchdog, in ms; the first-token allowance scales from it. */
+  stallTimeout?: number;
   contextWindow?: number;
   maxCompletionTokens?: number;
   maxParallel?: number;

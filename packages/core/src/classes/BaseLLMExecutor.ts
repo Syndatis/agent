@@ -807,8 +807,10 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * `for await` for ever. The first chunk gets a longer allowance than the
      * gaps after it, sized by where the endpoint is (lib/endpoint-locality): a
      * local model may prefill for minutes, a hosted one that has sent nothing
-     * for two minutes is down. A local request's allowance also grows with
-     * the prompt the server must read ({@link preparePrefillWindow}).
+     * for two minutes is down. A connection may declare its own
+     * `stallTimeout` (setStreamStallTimeout), which both windows derive from.
+     * A local request's allowance also grows with the prompt the server must
+     * read ({@link preparePrefillWindow}).
      */
     static readonly LOCAL_FIRST_CHUNK_FLOOR_MS = 600_000;
     static readonly REMOTE_FIRST_CHUNK_FLOOR_MS = 120_000;
@@ -841,13 +843,19 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     }
 
     /**
-     * Derive the watchdog from a connection's `timeout` (ms). Floored at 60 s
-     * so an aggressive connect timeout does not kill slow but live
-     * generations; the first-chunk allowance scales with it but never drops
-     * below the floor for the endpoint's locality.
+     * Derive the watchdog from a connection's `timeout` (ms) and, when the
+     * connection declares one, its `stallTimeout` (ms). An explicit stall
+     * timeout is taken as given — it is the parameter the user chose for the
+     * watchdog, which may be longer than the connect timeout. A `timeout`-only
+     * connection keeps the 60 s floor, so an aggressive connect timeout does
+     * not kill slow but live generations. Either way the first-chunk allowance
+     * scales with the stall window but never drops below the floor for the
+     * endpoint's locality.
      */
-    setStreamStallTimeout(timeoutMs: number | undefined): void {
-        if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    setStreamStallTimeout(timeoutMs: number | undefined, stallTimeoutMs?: number): void {
+        if (typeof stallTimeoutMs === 'number' && Number.isFinite(stallTimeoutMs) && stallTimeoutMs > 0) {
+            this.streamStallTimeoutMs = stallTimeoutMs;
+        } else if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
             this.streamStallTimeoutMs = Math.max(timeoutMs, 60_000);
         }
         this.streamFirstChunkTimeoutMs = this.firstChunkAllowance(this.streamStallTimeoutMs);

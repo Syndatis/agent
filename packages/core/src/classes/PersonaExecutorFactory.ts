@@ -146,6 +146,15 @@ export class PersonaExecutorFactory {
         executor.setMaxContextSize(config.contextWindow);
       }
 
+      // The connection's stall watchdog window, when it declares one.
+      if (
+        typeof config.stallTimeout === 'number' &&
+        Number.isFinite(config.stallTimeout) &&
+        config.stallTimeout > 0
+      ) {
+        executor.setStreamStallTimeout(undefined, config.stallTimeout);
+      }
+
       // Enforce tool response size limit to prevent context overflow
       // Default: 15000 tokens (~45K chars). Override via executor.setToolResponseLimit(n)
       executor.setToolResponseLimit(15000);
@@ -339,6 +348,7 @@ export class PersonaExecutorFactory {
       // `maxCompletionTokens`) unapplied on the workflow path.
       contextWindow: connectionConfig.contextWindow,
       maxCompletionTokens: connectionConfig.maxCompletionTokens,
+      stallTimeout: connectionConfig.stallTimeout,
       systemPrompt
     };
   }

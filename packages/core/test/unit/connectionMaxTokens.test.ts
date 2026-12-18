@@ -35,4 +35,36 @@ describe('ConnectionService — stream stall timeout', () => {
       expect((exec as unknown as BaseLLMExecutor).getStreamStallWindows().stallMs, provider).toBe(300_000);
     }
   });
+
+  it('honours a connection stallTimeout over the timeout-derived window', async () => {
+    for (const provider of ['anthropic', 'gemini', 'mistral', 'openai'] as const) {
+      const exec = await ConnectionService.createExecutor(
+        conn({ provider, model: 'm', timeout: 12_000, stallTimeout: 300_000 }),
+      );
+      // Hosted endpoints: 2× the stall window for the first token (floored at 2 minutes).
+      expect((exec as unknown as BaseLLMExecutor).getStreamStallWindows(), provider).toEqual({
+        stallMs: 300_000,
+        firstChunkMs: 600_000,
+      });
+    }
+  });
+
+  it('scales the first-token allowance ×5 from a local connection stallTimeout', async () => {
+    const exec = await ConnectionService.createExecutor(
+      conn({ provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1', model: 'm', stallTimeout: 300_000 }),
+    );
+    expect((exec as unknown as BaseLLMExecutor).getStreamStallWindows()).toEqual({
+      stallMs: 300_000,
+      firstChunkMs: 1_500_000,
+    });
+  });
+
+  it('rejects a non-positive stallTimeout', async () => {
+    expect((await ConnectionService.validateConnection(conn({ stallTimeout: 600_000 }))).isValid).toBe(true);
+    for (const bad of [0, -1, Number.NaN]) {
+      const result = await ConnectionService.validateConnection(conn({ stallTimeout: bad }));
+      expect(result.isValid, String(bad)).toBe(false);
+      expect(result.errors, String(bad)).toContain('Stall timeout must be a positive number');
+    }
+  });
 });

@@ -130,6 +130,9 @@ export class FileService {
     if (obj.timeout !== undefined && typeof obj.timeout !== 'number') {
       return false;
     }
+    if (obj.stallTimeout !== undefined && typeof obj.stallTimeout !== 'number') {
+      return false;
+    }
     if (obj.metadata !== undefined && (typeof obj.metadata !== 'object' || obj.metadata === null)) {
       return false;
     }

@@ -175,6 +175,12 @@ function fieldsFor(k: FormKind): Field[] {
           hint: 'Batch width for parallel Foreach loops. Unset or 1 = sequential.',
         },
         { key: 'timeout', label: 'Timeout (ms)', type: 'number' },
+        {
+          key: 'stallTimeout',
+          label: 'Stall timeout (ms)',
+          type: 'number',
+          hint: 'How long a streaming answer may send nothing before the request is aborted and retried. Empty derives it from the timeout; the first token gets 5× this locally, 2× hosted.',
+        },
         // Read-only: the probed input modalities stored on the connection.
         // The text is computed at render time from `value.modalities`.
         { key: '__modalities', label: 'Input modalities', type: 'info' },

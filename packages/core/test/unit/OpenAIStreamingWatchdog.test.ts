@@ -264,6 +264,28 @@ describe('OpenAILLMExecutor first-chunk allowance', () => {
     expect(executor.getStreamStallWindows()).toEqual({ stallMs: 300_000, firstChunkMs: 600_000 });
   });
 
+  it('a connection stallTimeout overrides the timeout-derived window', () => {
+    const hosted = new OpenAILLMExecutor('https://api.example.com/v1', 'k');
+    hosted.setStreamStallTimeout(12_000, 300_000);
+    expect(hosted.getStreamStallWindows()).toEqual({ stallMs: 300_000, firstChunkMs: 600_000 });
+
+    const local = new OpenAILLMExecutor('http://127.0.0.1:8080/v1', 'k');
+    local.setStreamStallTimeout(12_000, 300_000);
+    expect(local.getStreamStallWindows()).toEqual({ stallMs: 300_000, firstChunkMs: 1_500_000 });
+  });
+
+  it('takes an explicit stallTimeout as given (no 60 s floor) and ignores an invalid one', () => {
+    const executor = new OpenAILLMExecutor('https://api.example.com/v1', 'k');
+    executor.setStreamStallTimeout(12_000, 20_000);
+    expect(executor.getStreamStallWindows()).toEqual({ stallMs: 20_000, firstChunkMs: 120_000 });
+
+    executor.setStreamStallTimeout(30_000, 0);
+    expect(executor.getStreamStallWindows()).toEqual({ stallMs: 60_000, firstChunkMs: 120_000 });
+
+    executor.setStreamStallTimeout(30_000, Number.NaN);
+    expect(executor.getStreamStallWindows()).toEqual({ stallMs: 60_000, firstChunkMs: 120_000 });
+  });
+
   it('an unset or unparseable base URL keeps the generous local allowance', () => {
     expect(new OpenAILLMExecutor(undefined, 'k').getStreamStallWindows().firstChunkMs).toBe(240_000); // api.openai.com default
     expect(new OpenAILLMExecutor('not a url', 'k').getStreamStallWindows().firstChunkMs).toBe(local);

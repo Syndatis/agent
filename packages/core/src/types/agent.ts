@@ -20,6 +20,11 @@ export interface AgentConfig {
    * applies it; unset → the executor's provider default.
    */
   maxCompletionTokens?: number;
+  /**
+   * Quiet-stream timeout of the stall watchdog (ms). Copied from the resolved
+   * ConnectionConfig so the persona/workflow executor path applies it.
+   */
+  stallTimeout?: number;
 
   // Existing fields
   selectedServerNames: string[];

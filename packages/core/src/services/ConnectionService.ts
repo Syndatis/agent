@@ -329,6 +329,14 @@ export class ConnectionService {
         errors.push('Timeout must be a positive number');
       }
 
+      // Validate stallTimeout if provided
+      if (
+        connectionConfig.stallTimeout !== undefined &&
+        (!Number.isFinite(connectionConfig.stallTimeout) || connectionConfig.stallTimeout <= 0)
+      ) {
+        errors.push('Stall timeout must be a positive number');
+      }
+
       // Validate maxParallel if provided
       if (
         connectionConfig.maxParallel !== undefined &&
@@ -718,7 +726,9 @@ export class ConnectionService {
       // abort a slow but legitimate local prefill. A stalled stream or a
       // wedged proxy then aborts and retries instead of hanging the run.
       executor.setRetryPolicy?.(connectionConfig.retryPolicy ?? this.DEFAULT_RETRY_POLICY);
-      if (executor instanceof BaseLLMExecutor) executor.setStreamStallTimeout(connectionConfig.timeout);
+      if (executor instanceof BaseLLMExecutor) {
+        executor.setStreamStallTimeout(connectionConfig.timeout, connectionConfig.stallTimeout);
+      }
 
       // Apply a user-declared context window when present. Without it the
       // executor knows no window (unless its provider reports one), so

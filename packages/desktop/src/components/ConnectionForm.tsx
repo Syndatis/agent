@@ -250,6 +250,9 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     if (formData.timeout && formData.timeout <= 0) {
       newErrors.timeout = 'Timeout must be a positive number';
     }
+    if (formData.stallTimeout && formData.stallTimeout <= 0) {
+      newErrors.stallTimeout = 'Stall timeout must be a positive number';
+    }
 
     if (formData.retryPolicy) {
       const retry = formData.retryPolicy;
@@ -316,6 +319,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
       apiKey: newKey.trim() || (forTest ? savedKey : undefined),
       model: formData.model,
       timeout: formData.timeout,
+      stallTimeout: positive(formData.stallTimeout),
       contextWindow: positive(formData.contextWindow),
       maxCompletionTokens: positive(formData.maxCompletionTokens),
       // 1 is sequential, the default.
@@ -748,6 +752,37 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             disabled={isLoading}
           />
           {errors.timeout && <span className={styles.error}>{errors.timeout}</span>}
+        </div>
+
+        <div className={styles.formGroup}>
+          <label htmlFor="stallTimeout" className={styles.label}>
+            Stall timeout (ms, optional)
+          </label>
+          <input
+            type="number"
+            id="stallTimeout"
+            value={formData.stallTimeout ?? ''}
+            placeholder="auto (from timeout)"
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              const parsed = raw === '' ? undefined : parseInt(raw, 10);
+              handleInputChange(
+                'stallTimeout',
+                parsed !== undefined && Number.isFinite(parsed) && parsed > 0 ? parsed : undefined,
+              );
+            }}
+            className={`${styles.input} ${errors.stallTimeout ? styles.inputError : ''}`}
+            min="1000"
+            step="1000"
+            disabled={isLoading}
+          />
+          {errors.stallTimeout && <span className={styles.error}>{errors.stallTimeout}</span>}
+          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
+            How long a streaming answer may send nothing before the request is aborted and
+            retried. The first token gets a longer allowance: 5× this on a local endpoint,
+            2× on a hosted one (at least 10 and 2 minutes). Leave empty to derive it from
+            the timeout above (at least 60 seconds).
+          </div>
         </div>
 
         <div className={styles.formGroup}>
