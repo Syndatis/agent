@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { reapChild, reapProcessGroup } from './child-reaper.js';
+import { scopedCommand } from './command-scope.js';
 
 export interface RunCommandOptions {
     /** The executable, or with `shell`, a script for `sh -c` (`/bin/sh`; Git for Windows' sh.exe on Windows). */
@@ -11,6 +12,8 @@ export interface RunCommandOptions {
     args?: string[];
     /** Run `command` as a `/bin/sh -c` script instead of an executable. */
     shell?: boolean;
+    /** Apply the server's per-command memory limit to agent and workflow commands. */
+    limitMemory?: boolean;
     cwd?: string;
     /** The whole environment (default: the server's). */
     env?: NodeJS.ProcessEnv;
@@ -138,9 +141,10 @@ export function runCommand(options: RunCommandOptions): Promise<RunCommandResult
             return Promise.resolve(finish({ exitCode: null, signal: null, stoppedBy: null, spawnError: (error as Error).message }));
         }
     }
-    const [file, argv] = options.shell
+    let [file, argv] = options.shell
         ? [shell, ['-c', options.command, 'sh', ...(options.args ?? [])]]
         : [options.command, options.args ?? []];
+    if (options.limitMemory) [file, argv] = scopedCommand(file, argv);
 
     return new Promise<RunCommandResult>((resolve) => {
         let stoppedBy: RunCommandResult['stoppedBy'] = null;

@@ -15,6 +15,7 @@ import type { TaskPauseRecord } from '@syndatis-agent/session-view';
 import type { SessionWireEvent } from '../../../src/instrumentation/event-log.js';
 import { ACTIVITY_BUCKET_MS, ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { gitCommonDir, parsePushReflog, resetGitPushCache } from '../../../src/services/git-pushes.js';
+import { resumeAfterRestart } from '../../../src/services/restart-resume.js';
 import { bucketSpans, resumeMessage, TaskDashboard } from '../../../src/services/TaskDashboard.js';
 
 let dir: string;
@@ -312,6 +313,58 @@ describe('pause and resume', () => {
     const pauses = await store.listPauses<TaskPauseRecord>();
     expect(pauses.find((p) => p.sessionId === 'root')?.record).toMatchObject({ reason: 'restart', stopped: [{ id: 'child' }] });
     expect(pauses.find((p) => p.sessionId === 'other')?.record.reason).toBe('user');
+  });
+
+  it('resumes Codex even when its process exits during the first shutdown write', async () => {
+    const codex = { id: 'coding', provider: 'codex', status: 'running' };
+    const m = manager([codex, { id: 'failed', provider: 'codex', status: 'error' }]);
+    const dashboard = new TaskDashboard(m as never, store);
+    const write = store.setState.bind(store);
+    vi.spyOn(store, 'setState').mockImplementationOnce(async (key, value) => {
+      codex.status = 'error';
+      await write(key, value);
+    });
+    expect(await dashboard.recordRestart()).toEqual(['coding']);
+    await resumeAfterRestart(store, (id) => dashboard.resume(id), new AbortController().signal, {});
+    expect(m.sessions.get('coding')!.sendMessage).toHaveBeenCalledOnce();
+    expect(m.sessions.get('failed')!.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('records a workflow once under the ID the next server can restore', async () => {
+    const workflow = { type: 'workflow', executionId: 'exec_run', status: 'waiting-input' };
+    const m = manager([{ ...workflow, id: 'sess_run' }, { ...workflow, id: 'exec_run' },
+      { id: 'child', parent: 'sess_run', status: 'running' }]);
+    expect(await new TaskDashboard(m as never, store).recordRestart()).toEqual(['exec_run']);
+    expect(await store.listPauses()).toMatchObject([{ sessionId: 'exec_run',
+      record: { sessionId: 'exec_run', stopped: [{ id: 'child' }] } }]);
+    const next = manager([{ ...workflow, id: 'exec_run', status: 'interrupted' }]);
+    const dashboard = new TaskDashboard(next as never, store);
+    await resumeAfterRestart(store, (id) => dashboard.resume(id), new AbortController().signal, {});
+    expect(next.resumeWorkflow).toHaveBeenCalledExactlyOnceWith('exec_run');
+  });
+
+  it('keeps the last report of a workflow delegate under its execution ID', async () => {
+    const m = manager([{ id: 'parent', status: 'idle' }, {
+      id: 'sess_child', parent: 'parent', type: 'workflow', executionId: 'exec_child', status: 'running',
+      events: [{ type: 'message_assistant', data: { content: 'Working' }, timestamp: at(1) }],
+    }]);
+    expect(await new TaskDashboard(m as never, store).recordRestart()).toEqual(['parent']);
+    expect(await store.listPauses()).toMatchObject([{ record: {
+      stopped: [{ id: 'exec_child', lastReported: 'last said "Working"' }],
+    } }]);
+  });
+
+  it('respects a user pause under either name of a workflow', async () => {
+    const m = manager(['sess_run', 'exec_run'].map((id) => ({
+      id, type: 'workflow', executionId: 'exec_run', status: 'running',
+    })));
+    const dashboard = new TaskDashboard(m as never, store);
+    for (const id of ['sess_run', 'exec_run']) {
+      await store.savePause(id, at(1), { sessionId: id, reason: 'user' });
+      expect(await dashboard.recordRestart()).toEqual([]);
+      expect(await store.listPauses()).toMatchObject([{ sessionId: id, record: { reason: 'user' } }]);
+      await store.deletePause(id);
+    }
   });
 
   it('says which kind of stop it was', () => {

@@ -83,6 +83,8 @@ interface Node {
   workflow?: string;
   /** A live workflow session's run, whose stored row is keyed by it. */
   executionId?: string;
+  /** Source of the event buffer when a restart maps this node to its execution ID. */
+  liveId?: string;
   /** Whether a live session named its own project and task (a workflow session's head does not). */
   scoped?: boolean;
 }
@@ -563,7 +565,7 @@ export class TaskDashboard {
       summary: root.summary || undefined,
       stopped: members
         .filter((n) => n.id !== root.id && isBusy(n))
-        .map((n) => ({ ...TaskDashboard.ref(n), status: 'stopped', lastReported: this.whereItStood(n.id) })),
+        .map((n) => ({ ...TaskDashboard.ref(n), status: 'stopped', lastReported: this.whereItStood(n.liveId ?? n.id) })),
     };
   }
 
@@ -592,12 +594,26 @@ export class TaskDashboard {
    */
   async recordRestart(now = Date.now()): Promise<string[]> {
     if (!this.store) return [];
+    // A group stop can also kill the coding CLIs. Their exit handlers can
+    // change running to error as soon as we yield, even to the first write.
+    const live = this.liveNodes();
     const batch = { bootId: bootIdentity.bootId, pausedAt: new Date(now).toISOString(), ids: [] as string[] };
     await this.store.setState(RESTART_STATE_KEY, JSON.stringify(batch));
-    if (!this.sessions.listSessions().some((s) => BUSY.has(s.status))) return [];
-    const nodes = this.liveNodes();
+    if (![...live.values()].some(isBusy)) return [];
+
+    // The same workflow can be open under both IDs. Only the execution ID
+    // survives a restart. Fold aliases before grouping delegates by parent.
+    const durableId = (id: string) => live.get(id)?.executionId ?? id;
+    const nodes = new Map<string, Node>();
+    for (const node of live.values()) {
+      const id = durableId(node.id);
+      const previous = nodes.get(id);
+      const parentId = node.parentId ? durableId(node.parentId) : previous?.parentId;
+      const current = previous && !isBusy(node) ? previous : node;
+      nodes.set(id, { ...current, id, parentId, liveId: current.liveId ?? current.id });
+    }
     await this.fill(nodes, []);
-    const paused = await this.pauses();
+    const paused = new Set([...(await this.pauses()).keys()].map(durableId));
     const recorded: string[] = [];
     for (const tree of TaskDashboard.trees(nodes).values()) {
       if (paused.has(tree.root.id) || !tree.members.some(isBusy)) continue;

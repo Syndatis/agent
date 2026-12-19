@@ -33,6 +33,26 @@ HTTPS endpoint ending in `/api/mcp/knowledge`. See
 [Shared knowledge MCP](workspace-coordination.md#shared-knowledge-mcp) for
 transport, authentication, proxy, and local sidecar configuration.
 
+## Memory limits for commands
+
+When systemd starts the server as a Linux user service, the server checks
+whether it can enforce a memory limit in a separate scope for each
+`shell_exec` call and each workflow executable provider. The default is
+one quarter of physical RAM, capped at 8 GiB. Set
+`SYNDATIS_SHELL_MEMORY_MIB` to a positive integer to change the limit in
+MiB or to `0` to disable it. Restart the server to apply a change.
+
+The command and its children share the limit. The scope has no swap and
+systemd stops it with the server. If the command runs out of memory, the
+kernel kills the scope's processes together. Other commands have separate
+limits. These limits do not cover external coding CLIs or jobs that move
+to another scope.
+
+This requires a cgroup v2 memory controller and a user `systemd-run` that
+supports `--expand-environment=no`. The server checks the kernel's limit
+at startup. If the probe fails, it logs a warning and runs commands without
+the limit. Servers started outside a systemd user service run as before.
+
 ## Authentication
 
 Every route requires one of the following, except `POST /api/sessions`,

@@ -69,7 +69,7 @@ function createShellExecTool(): Tool {
       // The command runs in a process group of its own, so a timeout or an
       // interrupt kills the shell and every process it started (a loop's next
       // iteration included), and the answer comes once the whole group is gone.
-      const result = await runCommand({ command, shell: true, cwd, env: { ...process.env, ...envOverrides }, timeoutMs, signal });
+      const result = await runCommand({ command, shell: true, limitMemory: true, cwd, env: { ...process.env, ...envOverrides }, timeoutMs, signal });
       if (result.spawnError !== undefined) return fail(`spawn failed: ${result.spawnError}`, { cwd, command });
       const report = {
         cwd,

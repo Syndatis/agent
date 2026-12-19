@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
+import { configureCommandScope } from "@syndatis-agent/core/lib/command-scope";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
 import { closeKnowledgeBase, FileService, getWorkspaceRegistry, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import { recoverHardwareScopes } from "@syndatis-agent/core/services/hardware-workload";
@@ -48,11 +49,13 @@ import { serverPackageDir, workspaceRoot } from "./paths.js";
 import { corsOptions, resolveServerHost, resolveSessionSecret, secretsEqual } from "./securityConfig.js";
 import { mountStaticBundle } from "./staticBundle.js";
 
+const systemdService = !!process.env.INVOCATION_ID && !process.env.TERM;
 adoptSystemdInvocation();
 adoptRestartSupervisor();
 await awaitRestartHandoff(Number(process.env.PORT || 4040), resolveServerHost());
 // packages/server/.env, wherever the server was started from.
 configDotenv({ path: path.join(serverPackageDir(), ".env") });
+if (systemdService) configureCommandScope();
 initializeOpenTelemetry();
 
 /** This package's version, for /api/health. */
@@ -489,11 +492,10 @@ function installShutdownHandlers(): void {
 }
 
 export const closeServer = async () => {
+  void _sessionManager?.beginShutdown();
   restartSweep.abort();
   restartController.stopWatching();
-  // Before the sessions and the base it uses: a sweep stops between two
-  // probes and keeps what it probed, and a pass stops following its run,
-  // which the session manager then records for the dashboard to resume.
+  // Let consolidation save its progress before interrupting the sessions it uses.
   try {
     await _consolidation?.stop();
   } catch (err) {

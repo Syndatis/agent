@@ -139,6 +139,7 @@ export class ExecutableProviderExecutor extends BaseProviderExecutor<ExecutableP
 
       const result = await runCommand({
         ...run,
+        limitMemory: true,
         cwd,
         env,
         timeoutMs: provider.timeout ?? DEFAULT_TIMEOUT,

@@ -2259,17 +2259,27 @@ export class SessionManager {
     return this.dashboard.isPaused(id);
   }
 
-  async shutdown(): Promise<void> {
+  private restartRecording?: Promise<void>;
+
+  /** Capture the busy sessions before shutdown yields to child exit handlers. */
+  beginShutdown(): Promise<void> {
+    return this.restartRecording ??= this.recordRestart();
+  }
+
+  private async recordRestart(): Promise<void> {
     this.goals.stop();
     if (this.idleSweep) clearInterval(this.idleSweep);
     this.idleSweep = undefined;
-    // Before the sessions stop: what was running is recorded, for the dashboard to resume.
     try {
       const recorded = await this.dashboard.recordRestart();
       if (recorded.length > 0) console.log(`[SessionManager] recorded ${recorded.length} running task(s) to resume: ${recorded.join(', ')}`);
     } catch (err) {
       console.warn('[SessionManager] could not record the running tasks:', err);
     }
+  }
+
+  async shutdown(): Promise<void> {
+    await this.beginShutdown();
     for (const session of this.sessions.values()) {
       if (['running', 'waiting-input'].includes(session.getHead().status)) session.interrupt('The server is restarting.');
     }

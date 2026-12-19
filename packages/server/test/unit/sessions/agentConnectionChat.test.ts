@@ -42,6 +42,19 @@ beforeEach(async () => {
 });
 afterEach(async () => { await manager.shutdown(); await store.close(); setWorkspaceRegistry(null); vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
 
+test('shutdown uses the first snapshot even after the coding process exits', async () => {
+  const id = await manager.createChatSession({ nativePlugins: [], mcpServers: [] });
+  const session = manager.getSession(id)!;
+  const head = session.getHead();
+  const snapshot = vi.spyOn(session, 'getHead').mockReturnValue({ ...head, status: 'running' });
+  const record = vi.spyOn(manager.dashboard, 'recordRestart');
+  void manager.beginShutdown();
+  snapshot.mockReturnValue({ ...head, status: 'error' });
+  await manager.shutdown();
+  expect(record).toHaveBeenCalledOnce();
+  expect(await store.listPauses()).toMatchObject([{ sessionId: id, record: { reason: 'restart', kind: 'codex' } }]);
+});
+
 test('starred CLI connection creates and restores a coding chat with its settings and fallback notice', async () => {
   const id = await manager.createChatSession({ nativePlugins: ['file-system'], mcpServers: [] });
   const session = manager.getSession(id);

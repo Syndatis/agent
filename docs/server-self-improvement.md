@@ -147,6 +147,12 @@ the two files.
 
 ## Restart recovery and hot reload
 
+The server takes a snapshot of running tasks as soon as shutdown starts,
+before it waits for database writes or other cleanup. A coding CLI that
+exits during cleanup stays on the recovery list. The server records each
+workflow once under its execution ID, even if clients opened the run under
+both its session ID and its execution ID.
+
 Graceful shutdown stores the timestamp of the pauses it creates in
 `app_state[server.restart]` before saving any, and their IDs once all are
 saved. Startup consumes that batch atomically. Every `reason: restart` pause

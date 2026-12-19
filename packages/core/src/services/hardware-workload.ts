@@ -3,15 +3,11 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, readdirSync, readlinkSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
+import { serverCgroup } from '../lib/command-scope.js';
+
 import type { HardwareReleaseGuard, HardwareReleaseGuardFactory } from './hardware-queue.js';
 
 const SCOPE_NAME = /^syndatis-hw-[a-f0-9]{16}-[a-zA-Z0-9_-]+\.scope$/;
-
-function serverCgroup(): string | undefined {
-  if (process.platform !== 'linux' || !process.getuid) return undefined;
-  const group = readFileSync('/proc/self/cgroup', 'utf8').trim().split('\n').find((line) => line.startsWith('0::'))?.slice(3);
-  return group && basename(group).endsWith('.service') && group.startsWith(`/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/`) ? group : undefined;
-}
 
 function scopeProperties(unit: string): Map<string, string> {
   const properties = execFileSync('systemctl', ['--user', 'show', unit, '--property=ControlGroup,BindsTo,After,ActiveState'], {
