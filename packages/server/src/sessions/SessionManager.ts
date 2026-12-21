@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { ADHOC_WORKFLOW_TOOL_NAME, createAdhocWorkflowTool } from '@syndatis-agent/core/agents/adhoc-workflow-tool';
 import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-tool';
-import { createWorkflowTools, type WorkflowToolSpec } from '@syndatis-agent/core/agents/workflow-tools';
+import { createWorkflowTools, resolvePinnedConnectionParams, type WorkflowToolSpec } from '@syndatis-agent/core/agents/workflow-tools';
 import type { LLMExecutor, Tool  } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
 import { getCallDescription } from '@syndatis-agent/core/lib/call-description';
@@ -24,11 +24,9 @@ import { CODING_PROVIDERS, isCodingProvider, type CodingProvider, type CodingSes
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
-import { findMistralAgentsConnectionId, MISSING_KEY_MESSAGE, resolveMistralAgentsKey } from '../services/agent/mistral-agents.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import type { CodingDelegator } from '../services/coding/delegation.js';
-import { removeHistory } from '../services/coding/mistral-agents-run.js';
 import { resolveCodingModel, resolveDelegateModel } from '../services/coding/models.js';
 import type { PersonaDelegator } from '../services/coding/persona-delegation.js';
 import { PersonaRuns } from '../services/coding/persona-runs.js';
@@ -532,6 +530,7 @@ export class SessionManager {
     if (workflows.length > 0) {
       try {
         const specs: WorkflowToolSpec[] = [];
+        const secondaryConnectionId = await ConnectionService.resolveDefaultSecondaryConnectionId().catch(() => undefined);
         for (const wf of workflows) {
           if (!wf?.workflowId) continue;
           const config = await WorkflowService.getWorkflow(wf.workflowId);
@@ -539,7 +538,13 @@ export class SessionManager {
             console.warn(`[SessionManager] Workflow tool '${wf.workflowId}' not found; skipping.`);
             continue;
           }
-          specs.push({ workflowId: wf.workflowId, config, pinnedParams: wf.pinnedParams });
+          const pinnedParams = resolvePinnedConnectionParams(
+            config,
+            wf.pinnedParams,
+            connection?.id,
+            secondaryConnectionId,
+          );
+          specs.push({ workflowId: wf.workflowId, config, pinnedParams });
         }
         const tools = createWorkflowTools(specs, {
           executor,
@@ -1508,9 +1513,6 @@ export class SessionManager {
     // Its own TODO list is closed to it first: a turn still unwinding below
     // is refused from here on, and cannot write the list back once it is gone.
     this.todos?.revokeSession(id);
-    // A Mistral Agents chat keeps its conversation in a file of its own, which
-    // holds tool output: it goes with the chat, as the transcript does.
-    void removeHistory(id).catch(() => { /* best effort */ });
     if (!session) {
       // Not live in memory — it is shown from the DB, either as a persisted
       // chat (chat_history) or a workflow run (executions). Try both stores;
@@ -1841,9 +1843,11 @@ export class SessionManager {
    * caller's scope AND streamed inline as a nested subagent box.
    *
    * Unattended: read-only claude-code never prompts (it only exposes
-   * Read/Glob/Grep). A workspace-write delegate would otherwise block on
-   * `human_input_required` with nobody to answer, so we auto-approve its
-   * permission prompts here — the caller opted into workspace-write.
+   * Read/Glob/Grep), while read-only ACP runners (Antigravity, Mistral Agents)
+   * send out-of-directory reads, network fetches, sub-agents and unknown tools
+   * to the permission gate; read-only delegates deny those prompts so they stay
+   * confined. A workspace-write delegate auto-approves permission prompts here —
+   * the caller opted into workspace-write and nobody is present to answer.
    */
   runCodingDelegate: ChatCodingDelegate = async (req) => {
     const started = await this.startCodingDelegateRun(req);
@@ -1907,18 +1911,11 @@ export class SessionManager {
     // refused with the choices. No effort named means the delegate default.
     const chosen = await resolveDelegateModel(req.provider, req.model, req.effort);
     if (!chosen.ok) return { ok: false, error: `${chosen.error} (list_coding_models shows the choices)` };
-    // A delegate names no connection, so Mistral Agents takes the key of the first connection that holds one, else the server's environment.
-    let connectionId: string | undefined;
-    if (req.provider === 'mistral-agents') {
-      connectionId = await findMistralAgentsConnectionId();
-      if (!connectionId && !(await resolveMistralAgentsKey())) return { ok: false, error: MISSING_KEY_MESSAGE };
-    }
     const todoCaller = getTodoHost() ? getTodoRun() : undefined;
     let id: string;
     try {
       id = await this.createCodingSession({
         provider: req.provider,
-        ...(connectionId ? { connectionId } : {}),
         projectDirectory,
         ...(chosen.model ? { model: chosen.model } : {}),
         ...(chosen.effort ? { effort: chosen.effort } : {}),
@@ -1972,7 +1969,8 @@ export class SessionManager {
         const d = data ?? {};
         if (type === 'human_input_required') {
           const options = (session.getPendingInput()?.data as { options?: Array<{ name: string }> } | undefined)?.options ?? [];
-          const choice = options.find((o) => o.name.startsWith('allow:')) ?? options[0];
+          const preferred = req.access === 'workspace-write' ? 'allow:' : 'deny:';
+          const choice = options.find((o) => o.name.startsWith(preferred)) ?? options[0];
           if (choice) session.provideInput(choice.name);
         } else if (type === 'message_assistant') {
           const content = String(d.content ?? '');
@@ -2497,8 +2495,8 @@ export function codingDelegateDirectory(req: { directory?: string; projectDirect
  * has no shell (its delegates kept being sent to run tests that way).
  */
 export function codingDelegateLabel(provider: CodingProvider, model?: string, effort?: string, access?: string): string {
-  // Claude Code and Mistral Agents have no shell when read-only; Codex still runs commands in its sandbox, Antigravity's are refused.
-  const noShell = provider === 'claude-code' || provider === 'mistral-agents';
+  // Claude Code has no shell when read-only; Codex still runs commands in its sandbox, Antigravity's and Mistral Agents' are refused.
+  const noShell = provider === 'claude-code';
   const readOnly = access === 'workspace-write' ? undefined : noShell ? 'read-only, no shell' : 'read-only';
   return [codingAgentLabel(provider), model, effort, readOnly].filter(Boolean).join(' · ');
 }

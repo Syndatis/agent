@@ -22,7 +22,7 @@ describe('coding providers', () => {
 
   it('names what each agent runs, never another agent', () => {
     expect(describeAgentProvider('antigravity')).toBe('the Antigravity CLI');
-    expect(describeAgentProvider('mistral-agents')).toBe('the Mistral Agents SDK');
+    expect(describeAgentProvider('mistral-agents')).toBe('the Mistral Vibe ACP CLI');
     expect(agentName('antigravity')).toBe('Antigravity');
     expect(agentName('mistral-agents')).toBe('Mistral Agents');
   });

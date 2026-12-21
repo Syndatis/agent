@@ -4,24 +4,16 @@ import type { AgentAuthStatus } from '@syndatis-agent/session-view';
 import { Router } from 'express';
 
 import { badRequest, notFound } from '../server/http-error.js';
-import { getAgentAuth, invalidateAgentAuth } from '../services/agent/status.js';
+import { getAgentAuth } from '../services/agent/status.js';
 import { keyUpdate, withoutKey, withStoredKey } from '../services/connection-keys.js';
 
 import { requireAuth } from './auth.js';
 import { handle, mountRegistryRoutes } from './registry-router.js';
 
-/** What the form's "Check" button says: the reason when the check failed, never "signed in" for an agent that takes a key. */
+/** What the form's "Check" button says: the reason when the check failed. */
 function agentCheckMessage(auth: AgentAuthStatus): string {
-  if (auth.provider === 'mistral-agents') return auth.authenticated ? 'The Mistral API key is set and the helper can start.' : auth.error ?? 'No Mistral API key.';
   return auth.authenticated ? 'The CLI is signed in.' : auth.error ?? 'The CLI is not signed in.';
 }
-
-/**
- * A Mistral Agents key lives on its connection, and the status page remembers
- * its answer for a while: a saved, changed or deleted connection must not be
- * answered with what was true before.
- */
-const forgetAgentAuth = () => invalidateAgentAuth('mistral-agents');
 
 /**
  * Connection CRUD. Mounted at /api/connections.
@@ -40,8 +32,8 @@ export function createConnectionsRouter(): Router {
     if (!body || typeof body !== 'object') throw badRequest('Connection data is required and must be an object.');
     const config = await withStoredKey(body as ConnectionConfig);
     if (isAgentProvider(config.provider)) {
-      // The user asked, so look now; a Mistral Agents check reads the key the form holds, which is not on file yet for a new connection.
-      const auth = await getAgentAuth(config.provider, { fresh: true, apiKey: config.apiKey });
+      // The user asked, so look now.
+      const auth = await getAgentAuth(config.provider, { fresh: true });
       res.status(200).json({ success: auth.authenticated, response: agentCheckMessage(auth), auth, modalities: await ConnectionService.probeModalities(config) });
       return;
     }
@@ -84,7 +76,6 @@ export function createConnectionsRouter(): Router {
     list: async () => ({ connections: (await ConnectionService.listConnections()).map((c) => withoutKey(c)) }),
     create: async (body) => {
       const connection = withoutKey(await ConnectionService.createConnection(await withStoredKey(body as unknown as ConnectionConfig)));
-      forgetAgentAuth();
       return { connection };
     },
     get: async (id) => {
@@ -93,22 +84,18 @@ export function createConnectionsRouter(): Router {
     },
     update: async (id, body) => {
       const connection = await ConnectionService.updateConnection(id, await keyUpdate(id, body as Partial<ConnectionConfig>));
-      forgetAgentAuth();
       return connection ? { connection: withoutKey(connection) } : null;
     },
     remove: async (id) => {
       const removed = await ConnectionService.deleteConnection(id);
-      forgetAgentAuth();
       return removed;
     },
     duplicate: async (id, newName) => {
       const connection = await ConnectionService.duplicateConnection(id, newName as string | undefined);
-      forgetAgentAuth();
       return connection ? { connection: withoutKey(connection) } : null;
     },
     importJson: async (json) => {
       const connection = withoutKey(await ConnectionService.importConnection(json));
-      forgetAgentAuth();
       return { connection };
     },
     exportJson: (id) => ConnectionService.exportConnection(id),
@@ -119,7 +106,6 @@ export function createConnectionsRouter(): Router {
     const active = (req.body ?? {}).active;
     if (typeof active !== 'boolean') throw badRequest('active (boolean) is required.');
     const connection = await ConnectionService.setConnectionActive(req.params.id as string, active);
-    forgetAgentAuth();
     if (!connection) throw notFound(`Connection '${req.params.id}' not found.`);
     res.status(200).json({ connection: withoutKey(connection) });
   }));

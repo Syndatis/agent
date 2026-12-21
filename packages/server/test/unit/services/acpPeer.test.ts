@@ -4,7 +4,7 @@
  * while a line is still arriving, requests both ways with the agent's own ids,
  * and a child that fails to start.
  */
-import { spawnAcpAgent, ACP_MAX_LINE, AcpError, type AcpPeerHandlers } from '../../../src/services/agent/acp-peer.js';
+import { spawnAcpAgent, ACP_MAX_LINE, AcpError, redact, type AcpPeerHandlers } from '../../../src/services/agent/acp-peer.js';
 
 /** A child running `script` with node, wired as an ACP agent. */
 function agent(script: string, handlers: AcpPeerHandlers = {}) {
@@ -98,5 +98,18 @@ describe('the ACP peer’s requests', () => {
     const { peer } = started({}, `setInterval(() => {}, 1000);`);
     await expect(peer.request('quiet', {}, 100)).rejects.toThrow('Fake did not answer quiet within 0 s.');
     expect(peer.closed).toBe(false);
+  });
+});
+
+describe('credential redaction', () => {
+  it('masks a header value under the header’s own name, Bearer token included', () => {
+    expect(redact('x-api-key: abc123secret')).toBe('x-api-key: [hidden]');
+    expect(redact('authorization: sk-live-1234')).toBe('authorization: [hidden]');
+    expect(redact('wat Authorization: Bearer abc123def456')).toBe('wat Authorization: [hidden] [hidden]');
+    expect(redact('nothing here')).toBe('nothing here');
+  });
+
+  it('masks a secret we handed the child however it is written', () => {
+    expect(redact('token was test-lease-token', ['test-lease-token'])).toBe('token was [hidden]');
   });
 });

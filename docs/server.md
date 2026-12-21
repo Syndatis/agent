@@ -33,6 +33,15 @@ HTTPS endpoint ending in `/api/mcp/knowledge`. See
 [Shared knowledge MCP](workspace-coordination.md#shared-knowledge-mcp) for
 transport, authentication, proxy, and local sidecar configuration.
 
+Coding-agent sessions drive their CLIs on the server: Claude Code, Codex,
+Antigravity and Mistral Agents, the last through Mistral Vibe's ACP server
+(`vibe-acp`). Mistral Agents signs in with a browser from the connections list
+or the sign-in command; it takes no API key (a stored legacy `apiKey` field is
+ignored). Vibe keeps its state under `VIBE_HOME` (default `~/.vibe`). Tests
+point `VIBE_HOME` at a temporary directory with `VIBE_TOKEN_STORE=file` and
+`VIBE_TEST_DISABLE_KEYRING=1`, so they never touch the real `~/.vibe` or the OS
+keyring.
+
 ## Memory limits for commands
 
 When systemd starts the server as a Linux user service, the server checks

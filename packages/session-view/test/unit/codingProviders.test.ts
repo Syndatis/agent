@@ -69,20 +69,21 @@ describe('coding providers', () => {
 });
 
 describe('what a connection row offers per agent', () => {
-  it('starts a sign-in only for Claude Code and Codex, which have one the server can drive', () => {
-    for (const provider of CODING_PROVIDERS) expect(agentSignsInHere(provider), provider).toBe(provider === 'claude-code' || provider === 'codex');
+  it('starts a sign-in for Claude Code, Codex and Mistral Agents, which have one the server can drive', () => {
+    for (const provider of CODING_PROVIDERS) expect(agentSignsInHere(provider), provider).toBe(provider !== 'antigravity');
+    expect(agentSignsInHere('mistral-agents')).toBe(true);
     expect(agentSignsInHere(undefined)).toBe(false);
   });
 
   it('reads plan usage for Claude Code, Codex and Antigravity (through agy’s own /usage), not for Mistral Agents', () => {
     for (const provider of CODING_PROVIDERS) expect(agentReportsUsage(provider), provider).toBe(provider !== 'mistral-agents');
+    expect(agentReportsUsage('mistral-agents')).toBe(false);
     expect(agentReportsUsage(undefined)).toBe(false);
   });
 });
 
 describe('agentDefaultLabel', () => {
-  it('calls the agent’s own model choice a CLI default, or an agent default for the SDK', () => {
-    expect(['claude-code', 'codex', 'antigravity'].map(agentDefaultLabel)).toEqual(['CLI default', 'CLI default', 'CLI default']);
-    expect(agentDefaultLabel('mistral-agents')).toBe('Agent default');
+  it('calls the agent’s own model choice a CLI default for every agent', () => {
+    expect(['claude-code', 'codex', 'antigravity', 'mistral-agents'].map(agentDefaultLabel)).toEqual(['CLI default', 'CLI default', 'CLI default', 'CLI default']);
   });
 });

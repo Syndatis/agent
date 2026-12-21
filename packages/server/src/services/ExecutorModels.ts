@@ -5,7 +5,7 @@ import type { ExecutorModel, ExecutorModelCatalog, TaskExecutor } from '@syndati
 
 import { antigravityModels } from './agent/antigravity.js';
 import { CodexAppServer } from './agent/codex-app-server.js';
-import { mistralAgentsModels } from './agent/mistral-agents.js';
+import { vibeModels } from './agent/vibe.js';
 import { DEFAULT_CODING_MODELS } from './coding/defaults.js';
 import { ModelService } from './ModelService.js';
 
@@ -21,9 +21,14 @@ export function getExecutorModels(executor: TaskExecutor, connectionId?: string)
   return result;
 }
 
+/** Forget an executor's cached catalog: a sign-in changes what its CLI can list. */
+export function invalidateExecutorModels(executor: TaskExecutor): void {
+  for (const key of [...cache.keys()]) if (key.startsWith(`${executor}:`)) cache.delete(key);
+}
+
 async function discoverModels(executor: TaskExecutor, connectionId?: string): Promise<ExecutorModelCatalog> {
   if (executor === 'antigravity') return antigravityModels();
-  if (executor === 'mistral-agents') return mistralAgentsModels(connectionId);
+  if (executor === 'mistral-agents') return vibeModels();
   if (executor === 'codex') return { models: await codexModels(), efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] };
   if (executor === 'claude-code') return { models: await claudeModels(), efforts: reasoningEfforts('anthropic') };
   const id = connectionId || (await ConnectionService.getDefaultExecutorConnectionId());

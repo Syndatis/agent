@@ -4,7 +4,10 @@ import { join } from 'node:path';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
-import { claudeModels, codexModels, getExecutorModels } from '../../../src/services/ExecutorModels.js';
+import { getAgentLogin, startAgentLogin } from '../../../src/services/agent/login.js';
+import { resetVibeProbe } from '../../../src/services/agent/vibe.js';
+import { claudeModels, codexModels, getExecutorModels, invalidateExecutorModels } from '../../../src/services/ExecutorModels.js';
+import { fakeVibe } from '../../fixtures/vibe-test.js';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 
@@ -75,4 +78,17 @@ test('a connection\'s own effort is the default of each model that takes it', as
     ['mistral-large-4', 'high'],
     ['mistral-large-latest', undefined],
   ]);
+});
+
+test('a finished Vibe sign-in makes the next model fetch probe again instead of the signed-out catalog', async () => {
+  const fake = fakeVibe();
+  resetVibeProbe(); invalidateExecutorModels('mistral-agents');
+  try {
+    vi.stubEnv('FAKE_AUTH_FAIL', '1');
+    expect(await getExecutorModels('mistral-agents')).toMatchObject({ models: [], warning: expect.stringContaining('Sign in from') });
+    vi.stubEnv('FAKE_AUTH_FAIL', '0');
+    const login = await startAgentLogin('mistral-agents');
+    await vi.waitFor(() => expect(getAgentLogin(login.id)?.state).toBe('succeeded'));
+    expect((await getExecutorModels('mistral-agents')).models.map((model) => model.id)).toEqual(['devstral', 'small']);
+  } finally { resetVibeProbe(); invalidateExecutorModels('mistral-agents'); fake.close(); }
 });

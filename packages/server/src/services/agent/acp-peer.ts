@@ -176,7 +176,7 @@ export function redact(text: string, secrets: readonly string[] = []): string {
   for (const secret of secrets) if (secret.length >= 4) out = out.split(secret).join('[hidden]');
   return out
     .replace(/\bBearer\s+[\w.~+/=-]+/gi, 'Bearer [hidden]')
-    .replace(/\b(?:x-api-key|api-key|authorization)\s*:\s*\S+/gi, '$1: [hidden]')
+    .replace(/\b(x-api-key|api-key|authorization)\s*:\s*\S+/gi, '$1: [hidden]')
     .replace(/\b(?:ya29\.|AIza)[\w-]{10,}/g, '[hidden]');
 }
 
@@ -233,7 +233,7 @@ export interface AcpConfigOption {
 }
 
 /** The choices of a select option, whether the agent lists them flat or in groups. */
-export function configChoices(option: AcpConfigOption): AcpConfigChoice[] {
+export function configChoices(option: AcpConfigOption, useDescription = false): AcpConfigChoice[] {
   const choices: AcpConfigChoice[] = [];
   const read = (entries: unknown) => {
     if (!Array.isArray(entries)) return;
@@ -241,7 +241,8 @@ export function configChoices(option: AcpConfigOption): AcpConfigChoice[] {
       if (entry && typeof entry === 'object' && Array.isArray((entry as any).options)) { read((entry as any).options); continue; }
       const value = (entry as any)?.value;
       if (typeof value !== 'string') continue;
-      choices.push({ value, name: typeof (entry as any).name === 'string' ? (entry as any).name : value,
+      choices.push({ value, name: typeof entry.name === 'string' ? entry.name
+      : useDescription && typeof entry.description === 'string' ? entry.description : value,
         ...(typeof (entry as any).description === 'string' ? { description: (entry as any).description } : {}) });
     }
   };

@@ -273,12 +273,11 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
   const unset = (connection ? null : undefined) as undefined;
 
   /**
-   * A CLI connection carries only what the agent takes: no base URL, wire
-   * API, timeout, window, token cap or retry policy, whatever the form held
-   * for another provider before, and a key only where the form asks for one.
-   * `forTest` sends the server's placeholder for a saved key, as a text test does.
+   * A CLI connection carries only what the agent takes: no base URL, API key,
+   * wire API, timeout, window, token cap or retry policy, whatever the form
+   * held for another provider before.
    */
-  const buildAgentConfig = (forTest: boolean): ConnectionConfig => {
+  const buildAgentConfig = (): ConnectionConfig => {
     const { access: _access, directory: _directory, ...rest } = formData.metadata ?? {};
     const directory = formData.metadata?.directory?.trim();
     const model = formData.model?.trim();
@@ -289,7 +288,6 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
       provider: formData.provider as ConnectionConfig['provider'],
       ...(model ? { model } : connection ? { model: unset } : {}),
       ...(formData.reasoningEffort ? { reasoningEffort: formData.reasoningEffort } : connection ? { reasoningEffort: unset } : {}),
-      ...(agentForm?.apiKey ? withoutUndefined({ apiKey: newKey.trim() || (forTest ? savedKey : undefined) }) : {}),
       metadata: {
         ...rest,
         access: formData.metadata?.access === 'read-only' ? 'read-only' : 'workspace-write',
@@ -331,7 +329,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     });
   };
 
-  const buildConfig = (forTest = false): ConnectionConfig => (isAgent ? buildAgentConfig(forTest) : buildTextConfig(forTest));
+  const buildConfig = (forTest = false): ConnectionConfig => (isAgent ? buildAgentConfig() : buildTextConfig(forTest));
 
   const handleTestConnection = async () => {
     if (!validateForm() || !onTest || isTesting) return;
@@ -416,8 +414,6 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             value={formData.provider || ''}
             onChange={(v) => {
               setFormData((prev) => ({ ...prev, provider: v as ConnectionConfig['provider'], baseUrl: baseUrlAfterProviderChange(prev.baseUrl, prev.provider, v) }));
-              // A key typed for another provider is not this agent's.
-              if (isAgentProvider(v) && AGENT_FORMS[v].apiKey && v !== formData.provider) setNewKey('');
               if (errors.provider || errors.baseUrl) setErrors((prev) => ({ ...prev, provider: '', baseUrl: '' }));
               // OpenAI's own endpoint serves its newest models on the Responses API.
               if (!connection && v === 'openai' && !formData.wireApi) handleInputChange('wireApi', 'responses');
@@ -444,30 +440,6 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
           <>
             <div className={styles.helpText}>{agentForm?.intro}</div>
             {agentForm?.terms && <div className={styles.helpText}>{agentForm.terms}</div>}
-
-            {agentForm?.apiKey && (
-              <div className={styles.formGroup}>
-                <label htmlFor="apiKey" className={styles.label}>
-                  API Key (optional)
-                </label>
-                <input
-                  type="password"
-                  id="apiKey"
-                  autoComplete="new-password"
-                  value={newKey}
-                  onChange={(e) => setNewKey(e.target.value)}
-                  className={styles.input}
-                  placeholder={savedKey ? 'Key stored: type to replace it' : 'Leave empty to use the key the server holds'}
-                  aria-describedby={savedKey ? 'apiKeyStored' : undefined}
-                  disabled={isLoading}
-                />
-                {savedKey && (
-                  <div id="apiKeyStored" className={styles.helpText}>
-                    {newKey ? 'Saving replaces the stored key with this one.' : 'A key is stored with this connection. Leave the box empty to keep it.'}
-                  </div>
-                )}
-              </div>
-            )}
 
             <div className={styles.formGroup}>
               <label htmlFor="agentModel" className={styles.label}>
@@ -991,7 +963,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               disabled={isLoading || isTesting}
               className={`${styles.button} ${styles.testButton}`}
             >
-              {isTesting ? (isAgent ? 'Checking...' : 'Testing...') : isAgent ? (formData.provider === 'mistral-agents' ? 'Check key' : 'Check sign-in') : 'Test Connection'}
+              {isTesting ? (isAgent ? 'Checking...' : 'Testing...') : isAgent ? 'Check sign-in' : 'Test Connection'}
             </button>
           )}
 

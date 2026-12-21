@@ -122,6 +122,27 @@ describe('the session manager', () => {
     expect(box[0]).toMatchObject({ type: 'subagent_started', data: { personaId: 'antigravity', personaName: 'Antigravity · read-only' } });
   });
 
+  test('denies gated permission prompts on read-only delegates and allows them on workspace-write delegates', async () => {
+    const decisions: Array<{ access: string | undefined; allowed: boolean }> = [];
+    manager.codingRunner = vi.fn<CodingRunner>(async (run, emit, permission) => {
+      const allowed = await permission('read_file', { file_path: '/etc/passwd' });
+      decisions.push({ access: run.access, allowed });
+      emit({ type: 'message_assistant', data: { content: allowed ? 'allowed' : 'denied' } });
+    });
+    const caller = await parent();
+    for (const access of ['read-only', 'workspace-write'] as const) {
+      const started = await manager.codingDelegator.start(caller.id, { provider: 'mistral-agents', instruction: 'Check file.', access });
+      if (!started.ok) throw new Error(started.error);
+      expect(await manager.codingDelegator.wait(caller.id, started.sessionId, 5_000)).toMatchObject({
+        state: 'finished', result: { ok: true, report: access === 'workspace-write' ? 'allowed' : 'denied' },
+      });
+    }
+    expect(decisions).toEqual([
+      { access: 'read-only', allowed: false },
+      { access: 'workspace-write', allowed: true },
+    ]);
+  });
+
   test('reads a stored child after a restart, whichever agent it is, instead of calling it unknown', async () => {
     const caller = await parent();
     const started = await manager.codingDelegator.start(caller.id, { provider: 'antigravity', instruction: 'Review the parser.', access: 'read-only' });
@@ -146,7 +167,6 @@ describe('the session manager', () => {
       manager.codingDelegator.start(callerId, { provider, instruction: 'Review the parser.', access: 'read-only' });
 
     test('a second delegate is refused while one runs, other agents are not, and finishing frees the slot', async () => {
-      vi.stubEnv('MISTRAL_API_KEY', 'sk-env-0004');
       const caller = await parent();
       const first = await start(caller.id);
       if (!first.ok) throw new Error(first.error);
@@ -202,43 +222,27 @@ describe('the session manager', () => {
       .rejects.toThrow(/No connection 'gone'/);
   });
 
-  test('a Mistral Agents delegate runs on the first connection that holds a key, and refuses to start without any key', async () => {
+  test('a Mistral Agents delegate starts with no key or connection: Vibe signs in itself', async () => {
     vi.stubEnv('MISTRAL_API_KEY', '');
-    const connections = [
-      { id: 'idle', provider: 'mistral-agents', active: false, apiKey: 'sk-idle-0001' },
-      { id: 'text', provider: 'mistral', apiKey: 'sk-text-0002' },
+    const listed = vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([
       { id: 'studio', provider: 'mistral-agents', apiKey: 'sk-studio-0003' },
-    ];
-    const listed = vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue(connections as never);
-    // A chat's connection must belong to its agent, so the one the delegate picks is read back by id.
-    vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id: string) =>
-      (connections.find((connection) => connection.id === id) ?? null) as never);
+    ] as never);
     const caller = await parent();
     const started = await manager.codingDelegator.start(caller.id, { provider: 'mistral-agents', instruction: 'Summarise the README.', access: 'read-only' });
     if (!started.ok) throw new Error(started.error);
     const child = manager.getSession(started.sessionId) as CodingSession;
-    expect(child.params).toMatchObject({ provider: 'mistral-agents', connectionId: 'studio' });
+    expect(child.params).toMatchObject({ provider: 'mistral-agents' });
+    expect(child.params).not.toHaveProperty('connectionId');
+    expect(listed).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(gates.has(child.id)).toBe(true));
     gates.get(child.id)!();
     await manager.codingDelegator.wait(caller.id, child.id, 5_000);
-
-    listed.mockResolvedValue([]);
-    expect(await manager.codingDelegator.start(caller.id, { provider: 'mistral-agents', instruction: 'x', access: 'read-only' }))
-      .toMatchObject({ ok: false, error: expect.stringContaining('No Mistral API key') });
-    // The server's own key serves when no connection has one, and then no connection is named.
-    vi.stubEnv('MISTRAL_API_KEY', 'sk-env-0004');
-    const withEnv = await manager.codingDelegator.start(caller.id, { provider: 'mistral-agents', instruction: 'x', access: 'read-only' });
-    if (!withEnv.ok) throw new Error(withEnv.error);
-    expect((manager.getSession(withEnv.sessionId) as CodingSession).params).not.toHaveProperty('connectionId');
-    await vi.waitFor(() => expect(gates.has(withEnv.sessionId)).toBe(true));
-    gates.get(withEnv.sessionId)!();
-    vi.unstubAllEnvs();
   });
 
   test('names each agent on its box, and says which have no shell when read-only', () => {
     expect(codingDelegateLabel('codex', 'gpt-6.2-sol', 'high', 'read-only')).toBe('Codex · gpt-6.2-sol · high · read-only');
     expect(codingDelegateLabel('claude-code', undefined, undefined, 'read-only')).toBe('Claude Code · read-only, no shell');
-    expect(codingDelegateLabel('mistral-agents', 'mistral-large-4', undefined, 'read-only')).toBe('Mistral Agents · mistral-large-4 · read-only, no shell');
+    expect(codingDelegateLabel('mistral-agents', 'mistral-large-4', undefined, 'read-only')).toBe('Mistral Agents · mistral-large-4 · read-only');
     expect(codingDelegateLabel('antigravity', undefined, undefined, 'workspace-write')).toBe('Antigravity');
   });
 
@@ -370,7 +374,7 @@ describe('the bridge tools', () => {
     const caller = await parent();
     const all = await call('list_coding_models', {}, caller.id);
     expect(Object.keys(all)).toEqual(expect.arrayContaining(['codex', 'claude-code', 'antigravity', 'mistral-agents']));
-    expect(await call('list_coding_models', { provider: 'mistral-agents' }, caller.id)).toMatchObject({ ok: true, 'mistral-agents': { defaultModel: 'mistral-large-4' } });
+    expect(await call('list_coding_models', { provider: 'mistral-agents' }, caller.id)).toMatchObject({ ok: true, 'mistral-agents': { defaultModel: '' } });
     expect(await call('list_coding_models', { provider: 'gemini' }, caller.id)).toMatchObject({ ok: false, error: expect.stringContaining('mistral-agents') });
   });
 

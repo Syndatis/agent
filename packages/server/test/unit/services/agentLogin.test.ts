@@ -8,7 +8,7 @@ import { CodexAppServer } from '../../../src/services/agent/codex-app-server.js'
 import { activeAgentLogin, cancelAgentLogin, getAgentLogin, startAgentLogin, stopAgentLogins } from '../../../src/services/agent/login.js';
 import { claudeAuthJson } from '../../../src/services/agent/status.js';
 
-vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => ({ ...await importOriginal<typeof import('node:child_process')>(), spawn: vi.fn() }));
 vi.mock('@syndatis-agent/core/lib/child-reaper', () => ({ reapChild: vi.fn(async () => {}), withParentDeathSignal: (command: string, args: string[]) => ({ command, args }) }));
 vi.mock('../../../src/services/agent/status.js', () => ({ claudeAuthJson: vi.fn(), invalidateAgentAuth: vi.fn() }));
 vi.mock('../../../src/services/agent/usage.js', () => ({ invalidateAgentUsage: vi.fn() }));

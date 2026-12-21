@@ -37,11 +37,6 @@ function severityOf(window: AgentUsageWindow): 'normal' | 'warning' | 'critical'
 }
 
 function authLine(auth: AgentAuthStatus): string {
-  // Mistral Agents runs in a Python helper and takes a key, not a sign-in.
-  if (auth.provider === 'mistral-agents') {
-    if (!auth.binary.found) return 'Mistral Agents helper not available';
-    return auth.authenticated ? 'API key available' : 'No API key';
-  }
   if (!auth.binary.found) return `${agentName(auth.provider)} CLI not found`;
   if (!auth.authenticated) return 'Not signed in';
   const account = auth.account ?? {};

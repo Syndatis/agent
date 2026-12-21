@@ -53,7 +53,7 @@ const ANTIGRAVITY_USAGE_TTL_MS = 5 * 60_000;
 export function getAgentUsage(provider: CodingProvider): Promise<AgentUsage> {
   const hit = cache.get(provider);
   if (hit && hit.expires > Date.now()) return hit.result;
-  // Mistral Agents reports no plan usage, and asking Codex would be the wrong answer, not a fallback.
+  // Mistral Agents draws on the Mistral Vibe CLI's sign-in, not plan usage read here; asking Codex would be the wrong answer, not a fallback.
   if (provider !== 'claude-code' && provider !== 'codex' && provider !== 'antigravity') {
     return Promise.resolve({ provider, available: false, windows: [], error: `${agentName(provider)} does not report plan usage here.`, fetchedAt: new Date().toISOString() });
   }

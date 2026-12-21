@@ -5,8 +5,8 @@ holds your chats, workflows and agent sessions; a web and desktop app, an
 Android app, a VS Code extension and a terminal CLI all work against it. It runs
 with hosted models (OpenAI, Anthropic, Gemini, Mistral, OpenRouter) and local
 ones (llama.cpp, LM Studio, Ollama, any OpenAI-compatible endpoint), and it can
-drive Claude Code, Codex, Antigravity and Mistral's Agents SDK through their own
-CLIs and SDKs.
+drive Claude Code, Codex, Antigravity and Mistral Agents through their own CLIs
+and SDKs.
 
 It is for developers who want agents that work in their own checkouts, on their
 own models, with transcripts, knowledge and plans kept on their own machine.
@@ -84,7 +84,8 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
 - Optional: [Grizabella](docs/knowledge-base.md#installing-the-engine) for the
   knowledge base, the `codex` CLI for Codex sessions, a Claude subscription
   for Claude Code sessions, the `agy` CLI (signed in) for Antigravity sessions,
-  `uv` for Mistral Agents sessions, Docker for the Python sandbox.
+  the `vibe-acp` CLI (from `mistral-vibe`, signed in with a browser) for Mistral
+  Agents sessions, Docker for the Python sandbox.
 
 ## Quick start
 
@@ -314,8 +315,14 @@ shows a notice saying so.
   writes, and a decision model can hold risky calls for your approval. Rules
   match tool calls, not their effects on the system: they are a guard, not a
   sandbox. Claude Code and Codex keep their own permission systems. Antigravity
-  runs in its own approval mode. A Mistral Agents chat's file and shell tools are
-  native tools, so the same packs and decision review apply to them.
+  runs in its own approval mode. A writable Mistral Agents chat puts each call
+  its CLI raises to the packs and decision review as the matching native call
+  (a shell command as `shell_exec`, an edit as `fs_edit`), so it waits for you
+  only when they hold it. A read-only run lets reads inside the working
+  directory pass, refuses edits and commands and asks you about the rest; the
+  run's own knowledge-bridge tools are allowed. The packs and decision review cover the native tools the server
+  runs, including the knowledge bridge's write tools and a persona started with
+  `persona_start`.
 - **Agent-written pages are sandboxed.** The server serves deliverables and
   artifacts with `Content-Security-Policy: sandbox`, so their scripts cannot
   reach the API. Their links carry a token: anyone holding a link can open it.

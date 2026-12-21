@@ -1,5 +1,3 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ConnectionService } from '@syndatis-agent/core/services';
@@ -9,7 +7,9 @@ import request from 'supertest';
 
 import { createConnectionsRouter } from '../../../src/routes/connectionsRoutes.js';
 import { invalidateAgentAuth } from '../../../src/services/agent/status.js';
+import { resetVibeProbe } from '../../../src/services/agent/vibe.js';
 import { storedKeyPlaceholder } from '../../../src/services/connection-keys.js';
+import { fakeVibe } from '../../fixtures/vibe-test.js';
 
 vi.mock('@syndatis-agent/core/services', () => ({
   ConnectionService: {
@@ -190,46 +190,38 @@ describe('connectionsRoutes', () => {
       expect(Mocked.testConnection).toHaveBeenCalledWith({ id: 'a', name: 'A', provider: 'openai' });
     });
     describe('a Mistral Agents connection', () => {
-      let dir: string;
+      let fake: ReturnType<typeof fakeVibe>;
       beforeEach(() => {
-        dir = mkdtempSync(join(tmpdir(), 'connections-test-route-'));
-        const bridge = join(dir, 'bridge.sh');
-        writeFileSync(bridge, '#!/bin/sh\n', { mode: 0o755 });
-        vi.stubEnv('SYNDATIS_MISTRAL_AGENTS_CMD', bridge);
-        vi.stubEnv('MISTRAL_API_KEY', '');
-        Mocked.listConnections.mockResolvedValue([]);
+        fake = fakeVibe();
         Mocked.probeModalities.mockResolvedValue({ image: false, audio: false });
+        resetVibeProbe();
         invalidateAgentAuth('mistral-agents');
       });
       afterEach(() => {
-        vi.unstubAllEnvs();
+        resetVibeProbe();
         invalidateAgentAuth('mistral-agents');
-        rmSync(dir, { recursive: true, force: true });
+        fake.close();
       });
 
-      test('the first check of a new connection reads the key typed in the form, which is not on file yet', async () => {
-        const res = await request(buildApp()).post('/api/connections/test').send({ id: '', name: 'Studio', provider: 'mistral-agents', apiKey: 'sk-typed-0009' });
+      test('checks the Vibe sign-in fresh, and a legacy apiKey is neither sent nor needed', async () => {
+        vi.stubEnv('MISTRAL_API_KEY', 'sk-legacy-0009');
+        const res = await request(buildApp()).post('/api/connections/test').send({ id: '', name: 'Studio', provider: 'mistral-agents', apiKey: 'sk-legacy-0009' });
         expect(res.status).toBe(200);
-        expect(res.body).toMatchObject({ success: true, response: expect.stringContaining('key is set'), auth: { authenticated: true } });
-        expect(JSON.stringify(res.body)).not.toContain('sk-typed');
+        expect(res.body).toMatchObject({ success: true, response: 'The CLI is signed in.', auth: { provider: 'mistral-agents', authenticated: true } });
+        expect(JSON.stringify(res.body)).not.toContain('sk-legacy');
+        // Vibe's child never sees the legacy key: the environment strips Mistral keys.
+        const rows = fake.logged().filter((row) => row.envNames);
+        expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) expect(row.envNames).not.toContain('MISTRAL_API_KEY');
+        expect(fake.requests().map(({ method }) => method)).toEqual(expect.arrayContaining(['initialize', 'session/new']));
       });
 
-      test('says why there is no key, and is not answered from an earlier check', async () => {
-        const body = { id: '', name: 'Studio', provider: 'mistral-agents' };
-        const none = await request(buildApp()).post('/api/connections/test').send(body);
-        expect(none.body).toMatchObject({ success: false, response: expect.stringContaining('No Mistral API key') });
-        Mocked.listConnections.mockResolvedValue([{ id: 'saved', provider: 'mistral-agents', apiKey: 'sk-saved-0001' }]);
-        const saved = await request(buildApp()).post('/api/connections/test').send(body);
-        expect(saved.body).toMatchObject({ success: true });
-      });
-
-      test('saving a connection drops the status page\'s remembered answer', async () => {
-        const { getAgentAuth } = await import('../../../src/services/agent/status.js');
-        expect(await getAgentAuth('mistral-agents')).toMatchObject({ authenticated: false });
-        Mocked.listConnections.mockResolvedValue([{ id: 'saved', provider: 'mistral-agents', apiKey: 'sk-saved-0001' }]);
-        Mocked.createConnection.mockResolvedValue({ id: 'saved', provider: 'mistral-agents' });
-        expect((await request(buildApp()).post('/api/connections').send({ name: 'Studio', provider: 'mistral-agents', apiKey: 'sk-saved-0001' })).status).toBe(201);
-        expect(await getAgentAuth('mistral-agents')).toMatchObject({ authenticated: true });
+      test('names a missing vibe-acp binary, never a missing Mistral API key', async () => {
+        vi.stubEnv('SYNDATIS_VIBE_BIN', join(fake.dir, 'missing-vibe-acp'));
+        const res = await request(buildApp()).post('/api/connections/test').send({ provider: 'mistral-agents', name: 'Studio' });
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ success: false, response: expect.stringContaining('vibe-acp') });
+        expect(res.body.response).not.toMatch(/Mistral API key/);
       });
     });
 

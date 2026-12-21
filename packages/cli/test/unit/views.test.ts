@@ -165,8 +165,8 @@ describe('agent status', () => {
   const base = { binary: { found: true, version: '1.0' }, checkedAt: '' };
   it('words Antigravity and Mistral Agents by what they need, not as a Claude Code sign-in', () => {
     expect(formatAgentStatus('ag', { auth: { ...base, provider: 'antigravity', authenticated: false } })).toContain('not signed in: run agy in a terminal on the server to sign in');
-    expect(formatAgentStatus('ma', { auth: { ...base, provider: 'mistral-agents', authenticated: true } })).toMatch(/helper: found 1\.0\n {2}API key available/);
-    expect(formatAgentStatus('ma', { auth: { ...base, provider: 'mistral-agents', binary: { found: false, error: 'no uv' }, authenticated: false, error: 'no key' } })).toMatch(/helper: not found: no uv\n {2}no API key: no key/);
+    expect(formatAgentStatus('ma', { auth: { ...base, provider: 'mistral-agents', authenticated: true } })).toMatch(/CLI: found 1\.0\n {2}signed in/);
+    expect(formatAgentStatus('ma', { auth: { ...base, provider: 'mistral-agents', binary: { found: false, error: 'vibe-acp is not on PATH.' }, authenticated: false, error: 'Mistral Vibe is not signed in. Sign in from the Mistral Agents connection, then try again.' } })).toMatch(/CLI: not found: vibe-acp is not on PATH\.\n {2}not signed in: Mistral Vibe is not signed in\. Sign in from the Mistral Agents connection, then try again\./);
     expect(formatAgentStatus('cc', { auth: { ...base, provider: 'claude-code', authenticated: true } })).toMatch(/CLI: found 1\.0\n {2}signed in/);
   });
 });

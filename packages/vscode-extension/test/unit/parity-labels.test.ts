@@ -66,16 +66,16 @@ describe('describeAgentStatus', () => {
     expect(lines).toEqual(['CLI not found: ENOENT', 'Not signed in']);
   });
 
-  it('points Antigravity at its terminal sign-in, and words Mistral Agents by its helper and key', () => {
+  it('points Antigravity at its terminal sign-in, and words Mistral Agents as a CLI with a sign-in', () => {
     expect(describeAgentStatus({
       auth: { provider: 'antigravity', binary: { found: true, version: '1.2.3' }, authenticated: false, checkedAt: '' },
     })).toEqual(['CLI: 1.2.3', 'Not signed in: sign in with agy in a terminal on the server']);
     expect(describeAgentStatus({
-      auth: { provider: 'mistral-agents', binary: { found: true, version: 'uv 0.9' }, authenticated: true, checkedAt: '' },
-    })).toEqual(['Helper: uv 0.9', 'API key available']);
+      auth: { provider: 'mistral-agents', binary: { found: true, version: '3.2.7' }, authenticated: true, checkedAt: '' },
+    })).toEqual(['CLI: 3.2.7', 'Signed in']);
     expect(describeAgentStatus({
-      auth: { provider: 'mistral-agents', binary: { found: false, error: 'uv is not on PATH.' }, authenticated: false, error: 'No key.', checkedAt: '' },
-    })).toEqual(['Helper not found: uv is not on PATH.', 'No API key: No key.']);
+      auth: { provider: 'mistral-agents', binary: { found: false, error: 'vibe-acp is not on PATH.' }, authenticated: false, error: 'Mistral Vibe is not signed in. Sign in from the Mistral Agents connection, then try again.', checkedAt: '' },
+    })).toEqual(['CLI not found: vibe-acp is not on PATH.', 'Not signed in: Mistral Vibe is not signed in. Sign in from the Mistral Agents connection, then try again.']);
   });
 });
 

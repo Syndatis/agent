@@ -34,7 +34,7 @@ export const PROVIDERS: ProviderInfo[] = [
   { value: 'claude-code', label: 'Claude Code (subscription)' },
   { value: 'codex', label: 'Codex (subscription)' },
   { value: 'antigravity', label: 'Antigravity (subscription)' },
-  { value: 'mistral-agents', label: 'Mistral Agents (Studio)' },
+  { value: 'mistral-agents', label: 'Mistral Agents' },
   { value: 'openai', label: 'OpenAI', apiKey: 'required', models: { source: 'openai' }, openaiFamily: true },
   {
     value: 'openai-compatible', label: 'OpenAI Compatible', apiKey: 'optional',
@@ -53,8 +53,6 @@ export interface AgentFormInfo {
   terms?: string;
   /** What "Read only" means for this agent. */
   readOnly: string;
-  /** The form asks for an API key (never required: the server may hold its own). */
-  apiKey?: boolean;
 }
 
 export const AGENT_FORMS: Record<AgentProvider, AgentFormInfo> = {
@@ -72,10 +70,9 @@ export const AGENT_FORMS: Record<AgentProvider, AgentFormInfo> = {
     readOnly: 'Read only runs agy in its sandbox and turns down edits and commands.',
   },
   'mistral-agents': {
-    intro: "Chats on this connection run Mistral's Agents SDK in a helper process on the server, with the API key below (or MISTRAL_API_KEY on the server). There is no address here.",
+    intro: 'Chats on this connection run Mistral Vibe on the server (the vibe-acp ACP server). Vibe signs in with a browser from the connections list, so there is no API key or address here.',
     terms: "Mistral Agents runs under Mistral's own terms for its API.",
-    readOnly: 'Read only gives the agent its reading and search tools only: no edits and no shell.',
-    apiKey: true,
+    readOnly: 'Read only turns down edits and commands, and lets it read and search files only.',
   },
 };
 

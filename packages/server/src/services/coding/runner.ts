@@ -9,6 +9,7 @@ import { CLAUDE_CODE_GUIDANCE_FILES, renderProjectGuidance } from '@syndatis-age
 import { renderRules } from '@syndatis-agent/core/services/rules';
 import { STORAGE_GUIDANCE } from '@syndatis-agent/core/services/storage-guidance';
 import { todoProtocolSection, type TodoRun } from '@syndatis-agent/core/services/todo/index';
+import type { ToolInvocation } from '@syndatis-agent/permissions';
 import type { CodingSessionParams, HumanInputOption, SessionAttachment, SessionEvent } from '@syndatis-agent/session-view';
 
 import { STOP_FEEDBACK_PREFIX } from '../../sessions/coding-goal.js';
@@ -22,10 +23,10 @@ import { codexConfigOverrides, runCodexAppServer, type CodexGoalStart, type Code
 import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import { withClaudeKnowledge } from './knowledge.js';
-import { runMistralAgents } from './mistral-agents-run.js';
 import { withClaudeRepoSkillGate } from './repo-skills.js';
 import { CLAUDE_AGENT_TOOLS, defaultConnectionModel, isRecord, SUBAGENT_TODO_LINE, SubagentBriefing, withClaudeSubagents } from './subagents.js';
 import { CODEX_TODO_LINE, CodexPlanWatch, withClaudeTodo } from './todo.js';
+import { runVibeAcp } from './vibe-acp-run.js';
 
 export interface CodingRun extends CodingSessionParams {
   prompt: string;
@@ -195,9 +196,12 @@ export class CodingInput implements AsyncIterable<string> {
   }
 }
 export type CodingEmitter = (event: SessionEvent) => void;
-/** What a run knows of a call beyond the text it shows the user: its exact arguments, what the tool does, and a copy cut for the eye. */
-export interface PermissionCall { arguments: Record<string, unknown>; description?: string; shown?: Record<string, unknown> }
-export type PermissionRequest = (tool: string, input: Record<string, unknown>, call?: PermissionCall) => Promise<boolean>;
+/**
+ * Ask whether a tool call may run. With `gate`, the call goes to the user's
+ * permission packs and decision review as that native call, and only a call
+ * they hold for approval reaches the user; without it, the user decides.
+ */
+export type PermissionRequest = (tool: string, input: Record<string, unknown>, options?: { gate?: ToolInvocation }) => Promise<boolean>;
 /**
  * Ask one question and resolve with the chosen option's name or typed answer,
  * or `null` if the turn was aborted/dismissed. Used to relay
@@ -291,7 +295,9 @@ export const CLAUDE_READ_ONLY_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'
  */
 export function codingGuidance(run: Pick<CodingRun, 'provider' | 'projectDirectory' | 'access'>): string {
   if (!run.projectDirectory) return '';
-  // Antigravity and Mistral Agents are sent every file: whether `agy` reads any of them itself is unverified, and a repeat costs less than a missing rule.
+  // Antigravity and Mistral Agents are sent every file: whether `agy` reads any of them itself, or
+  // whether Vibe treats the project as a trusted folder and reads them, is unverified, and a
+  // repeat costs less than a missing rule.
   const loadedNatively = run.provider === 'codex' ? ['AGENTS.md']
     : run.provider === 'claude-code' && run.access === 'workspace-write' ? CLAUDE_CODE_GUIDANCE_FILES : [];
   return renderProjectGuidance(run.projectDirectory, { loadedNatively }).text;
@@ -314,7 +320,7 @@ export type CodingProviderRunner = (
  */
 const BUILTIN_PROVIDER_RUNNERS: Partial<Record<CodingRun['provider'], CodingProviderRunner>> = {
   antigravity: runAntigravityAcp,
-  'mistral-agents': runMistralAgents,
+  'mistral-agents': runVibeAcp,
 };
 
 /**

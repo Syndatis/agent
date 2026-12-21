@@ -5,7 +5,7 @@ import type { AgentAuthStatus, CodingProvider } from '@syndatis-agent/session-vi
 
 import { antigravityAuth } from './antigravity.js';
 import { CodexAppServer } from './codex-app-server.js';
-import { mistralAgentsAuth } from './mistral-agents.js';
+import { vibeAuth } from './vibe.js';
 
 const cache = new Map<CodingProvider, { expires: number; result: Promise<AgentAuthStatus> }>();
 export function invalidateAgentAuth(provider: CodingProvider): void { cache.delete(provider); }
@@ -47,17 +47,14 @@ export function mapCodexAuth(data: Record<string, any>): Pick<AgentAuthStatus, '
 export interface AgentAuthOptions {
   /** Check now instead of reading the last answer (a check the user asked for). */
   fresh?: boolean;
-  /** A key typed into a form and not saved yet (Mistral Agents). Its answer is never cached: it is about that key, not the provider. */
-  apiKey?: string;
 }
 
 export function getAgentAuth(provider: CodingProvider, options: AgentAuthOptions = {}): Promise<AgentAuthStatus> {
-  if (provider === 'mistral-agents' && options.apiKey?.trim()) return mistralAgentsAuth(options.apiKey);
   const hit = cache.get(provider);
   if (!options.fresh && hit && hit.expires > Date.now()) return hit.result;
   const result = (async (): Promise<AgentAuthStatus> => {
     if (provider === 'antigravity') return antigravityAuth();
-    if (provider === 'mistral-agents') return mistralAgentsAuth();
+    if (provider === 'mistral-agents') return vibeAuth(options.fresh);
     const checkedAt = new Date().toISOString();
     const path = provider === 'codex' ? process.env.SYNDATIS_CODEX_BIN || 'codex' : process.env.SYNDATIS_CLAUDE_BIN || 'claude';
     try {

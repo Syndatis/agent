@@ -3,7 +3,7 @@ import { agentDefaultLabel, agentName, effortLabel, type ExecutorModelCatalog } 
 
 export { agentDefaultLabel, agentName, effortLabel };
 
-/** "the Codex CLI", "the Mistral Agents SDK": what a connection runs, for a sentence. */
+/** "the Codex CLI", "the Mistral Vibe ACP CLI": what a connection runs, for a sentence. */
 export function agentRuns(provider: string | undefined): string {
   return isAgentProvider(provider) ? describeAgentProvider(provider) : 'a coding agent';
 }

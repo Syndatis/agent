@@ -202,12 +202,12 @@ export function isConnectionActive(connection: Pick<ConnectionConfig, 'active'> 
   return !!connection && connection.active !== false;
 }
 
-/** How the user knows each agent, and what it is ("the Codex CLI", "the Mistral Agents SDK"). */
+/** How the user knows each agent, and what it is ("the Codex CLI", "the Mistral Vibe ACP CLI"). */
 const AGENT_PROVIDER_NAMES: Record<AgentProvider, { label: string; what: string }> = {
   'claude-code': { label: 'Claude Code', what: 'the Claude Code CLI' },
   codex: { label: 'Codex', what: 'the Codex CLI' },
   antigravity: { label: 'Antigravity', what: 'the Antigravity CLI' },
-  'mistral-agents': { label: 'Mistral Agents', what: 'the Mistral Agents SDK' },
+  'mistral-agents': { label: 'Mistral Agents', what: 'the Mistral Vibe ACP CLI' },
 };
 
 /** "Codex", "Antigravity": the agent a connection drives, for messages. */
@@ -215,7 +215,7 @@ export function agentProviderLabel(provider: AgentProvider): string {
   return AGENT_PROVIDER_NAMES[provider].label;
 }
 
-/** "the Codex CLI", "the Mistral Agents SDK": what a connection runs, for messages. */
+/** "the Codex CLI", "the Mistral Vibe ACP CLI": what a connection runs, for messages. */
 export function describeAgentProvider(provider: AgentProvider): string {
   return AGENT_PROVIDER_NAMES[provider].what;
 }

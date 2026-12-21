@@ -7,6 +7,7 @@ import { SkillContext, type SkillContextOptions } from '@syndatis-agent/core/plu
 import { ConnectionService, inactiveConnectionError } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
+import type { ToolInvocation } from '@syndatis-agent/permissions';
 import { agentName, CODING_PROVIDERS, type ChatGoal, type CodingSessionParams, type HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
@@ -17,7 +18,7 @@ import { splitCodingAttachments, unsentFilesNote, unsentFilesNotice } from '../s
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
-import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRunner, type CodingSettingsChange, type PermissionCall } from '../services/coding/runner.js';
+import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import type { FollowupTarget } from '../services/followup.js';
 import { nativePermissions } from '../services/NativePermissions.js';
 import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
@@ -42,6 +43,13 @@ import type { SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, 
  * through a burst of tool calls.
  */
 const CHECKPOINT_MS = 2_000;
+
+/**
+ * Failed saves in a row before a run is stopped. Each retry waits twice as
+ * long (4, 8, 16, 32 s): a store that is only locked for a while does not end
+ * the run; one that cannot be written (a full disk) still does.
+ */
+const CHECKPOINT_FAILURES_BEFORE_STOP = 5;
 
 interface CodingState {
   providerSessionId?: string;
@@ -160,6 +168,8 @@ export class CodingSession extends Session {
    */
   private readonly background = new Set<Promise<void>>();
   private checkpoint?: NodeJS.Timeout;
+  /** Checkpoint saves that failed in a row. */
+  private checkpointFailures = 0;
   private closed = false;
   private permissionQueue: Promise<unknown> = Promise.resolve();
   /** The one question open at a time (a permission prompt, a question of the CLI's, the skill review). */
@@ -609,7 +619,7 @@ export class CodingSession extends Session {
         ...(images.length ? { images } : {}),
         ...(prepared.todo ? { todo: prepared.todo } : {}),
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
-        (event) => this.receive(event), (tool, input, call) => this.permissionFor(tool, input, call, signal), signal,
+        (event) => this.receive(event), (tool, input, options) => this.permissionFor(tool, input, signal, options?.gate), signal,
         Object.assign(
           (prompt: string, options: HumanInputOption[]) => this.askQuestion(prompt, options, signal),
           { choose: (prompt: string, options: HumanInputOption[]) => this.requestChoices(signal, prompt, options) },
@@ -760,13 +770,33 @@ export class CodingSession extends Session {
     }
     this.touch();
     this.emitStatus();
-    if (!this.checkpoint) this.checkpoint = setTimeout(() => {
+    if (!this.checkpoint) this.scheduleCheckpoint(CHECKPOINT_MS);
+  }
+
+  private scheduleCheckpoint(delay: number): void {
+    this.checkpoint = setTimeout(() => {
       this.checkpoint = undefined;
-      void this.persist().catch((error) => {
-        this.error = `Could not save the coding task: ${String(error)}`;
-        this.interrupt();
+      void this.persist().then(() => {
+        if (this.checkpointFailures > 0) {
+          this.emit({ type: 'notice', data: { level: 'info', ephemeral: true, message: 'Saving this session works again.' } });
+        }
+        this.checkpointFailures = 0;
+      }, (error) => {
+        this.checkpointFailures += 1;
+        if (this.checkpointFailures >= CHECKPOINT_FAILURES_BEFORE_STOP) {
+          this.checkpointFailures = 0;
+          this.error = `Could not save the coding task: ${String(error)}`;
+          this.interrupt();
+          return;
+        }
+        console.warn(`[CodingSession ${this.id}] save failed (${this.checkpointFailures} in a row), retrying:`, error);
+        if (this.checkpointFailures === 1) {
+          this.emit({ type: 'notice', data: { level: 'warning', ephemeral: true,
+            message: `Could not save this session (${error instanceof Error ? error.message : String(error)}). Retrying; the run stops if saving keeps failing.` } });
+        }
+        if (!this.checkpoint && !this.closed) this.scheduleCheckpoint(CHECKPOINT_MS * 2 ** this.checkpointFailures);
       });
-    }, CHECKPOINT_MS);
+    }, delay);
   }
 
   /**
@@ -803,23 +833,21 @@ export class CodingSession extends Session {
   }
 
   /**
-   * A Mistral Agents run's file and shell tools are core's native tools, so
-   * they pass the packs and decision review of a native chat and only a call
-   * that needs a decision reaches the user (the CLIs' own auto approval, from
-   * our settings). The other agents ask the user, or decide for themselves.
+   * An agent's permission request: one the runner names as a native call
+   * (`gate`) passes the user's permission packs and decision review, and
+   * reaches the user only when they hold it; any other asks the user.
    */
-  private permissionFor(tool: string, input: Record<string, unknown>, call: PermissionCall | undefined, signal: AbortSignal): Promise<boolean> {
-    return this.params.provider === 'mistral-agents' ? this.authorizeNativeCall(tool, call, input, signal) : this.askPermission(tool, input, signal);
+  private permissionFor(tool: string, input: Record<string, unknown>, signal: AbortSignal, gate?: ToolInvocation): Promise<boolean> {
+    return gate ? this.gatedPermission(gate, signal) : this.askPermission(tool, input, signal);
   }
 
-  private async authorizeNativeCall(tool: string, call: PermissionCall | undefined, shown: Record<string, unknown>, signal: AbortSignal): Promise<boolean> {
+  private async gatedPermission(call: ToolInvocation, signal: AbortSignal): Promise<boolean> {
+    // A call the packs or the review hold is shown as this session's question, as for a persona run.
     const release = this.holdNativeApprovals();
     try {
-      const verdict = await nativePermissions.authorize({
-        name: tool, arguments: call?.arguments ?? shown, ...(call?.description ? { description: call.description } : {}),
-        ...(call?.shown ? { shown: call.shown } : {}),
-      }, this.nativeGateSession(), signal);
-      return verdict.allowed;
+      return (await nativePermissions.authorize(call, this.nativeGateSession(), signal)).allowed;
+    } catch {
+      return false;
     } finally { release(); }
   }
 

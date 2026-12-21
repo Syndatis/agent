@@ -264,16 +264,14 @@ export function formatNativeDefault(native: NativeDefault): string {
 export function formatAgentStatus(id: string, report: AgentStatusReport, now: Date = new Date()): string {
   const { auth, usage, login } = report;
   const out = [`${chalk.bold(id)} (${auth.provider})`];
-  // Mistral Agents runs in a Python helper (uv) and takes an API key, not a sign-in.
-  const helper = auth.provider === 'mistral-agents';
-  out.push(`  ${helper ? 'helper' : 'CLI'}: ${auth.binary.found ? `${auth.binary.path ?? 'found'}${auth.binary.version ? ` ${auth.binary.version}` : ''}` : chalk.red(`not found${auth.binary.error ? `: ${auth.binary.error}` : ''}`)}`);
+  out.push(`  CLI: ${auth.binary.found ? `${auth.binary.path ?? 'found'}${auth.binary.version ? ` ${auth.binary.version}` : ''}` : chalk.red(`not found${auth.binary.error ? `: ${auth.binary.error}` : ''}`)}`);
   if (auth.authenticated) {
     const account = auth.account;
     const who = [account?.email, account?.organization, account?.plan].filter(Boolean).join(' · ');
-    out.push(`  ${helper ? 'API key available' : 'signed in'}${who ? `: ${who}` : ''}${account?.expiresAt ? chalk.dim(` (expires ${shortTime(account.expiresAt, now)})`) : ''}`);
+    out.push(`  signed in${who ? `: ${who}` : ''}${account?.expiresAt ? chalk.dim(` (expires ${shortTime(account.expiresAt, now)})`) : ''}`);
   } else {
     const why = auth.error ?? (auth.provider === 'antigravity' ? 'run agy in a terminal on the server to sign in' : undefined);
-    out.push(chalk.yellow(`  ${helper ? 'no API key' : 'not signed in'}${why ? `: ${why}` : ''}`));
+    out.push(chalk.yellow(`  not signed in${why ? `: ${why}` : ''}`));
   }
   if (usage) {
     if (!usage.available) out.push(chalk.dim(`  usage: not available${usage.error ? ` (${usage.error})` : ''}`));

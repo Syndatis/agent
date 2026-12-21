@@ -295,9 +295,9 @@ export function agentName(provider: string | undefined): string {
   }
 }
 
-/** What a model picker calls the agent's own choice: a CLI picks its model itself, the Mistral Agents SDK has a default. */
-export function agentDefaultLabel(provider: string | undefined): string {
-  return provider === 'mistral-agents' ? 'Agent default' : 'CLI default';
+/** What a model picker calls the agent's own choice: every agent is a CLI and picks its model itself. */
+export function agentDefaultLabel(_provider: string | undefined): string {
+  return 'CLI default';
 }
 
 /** An effort level as the pickers name it. */

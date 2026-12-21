@@ -565,7 +565,7 @@ function createConnectionsAgentStatusCommand(): Command {
 function createConnectionsLoginCommand(): Command {
   return withServerOptions(
     new Command('login')
-      .description('Sign a Claude Code / Codex connection in: prints the link (and code) to open, then waits (Antigravity signs in with agy in a terminal; Mistral Agents takes an API key)')
+      .description('Sign a Claude Code, Codex or Mistral Agents connection in: prints the link (and code) to open, then waits (Antigravity signs in with agy in a terminal)')
       .argument('<id>', 'Connection ID')
       .option('--timeout <seconds>', 'give up after this long', '600'),
   ).action(async (id: string, options: ServerOptions & { timeout?: string }) => {

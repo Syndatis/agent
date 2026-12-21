@@ -139,13 +139,15 @@ On a phone-sized layout in a desktop browser, append `?surface=mobile` to the UR
     (`SYNDATIS_RUN_DOCKER_TESTS=1`), the d1 tests in `server`
     (`SYNDATIS_RUN_D1_TESTS=1`), and the `server` tests that run a real
     Antigravity, Mistral Agents or persona-bridge session
-    (`SYNDATIS_LIVE_AGY=1`, `SYNDATIS_LIVE_MISTRAL=1`,
+    (`SYNDATIS_LIVE_AGY=1`, `SYNDATIS_LIVE_VIBE=1`,
     `SYNDATIS_LIVE_PERSONA=<connection id>`), which spend real model calls.
 - **Isolation:** the Vitest configs point every per-user store at a temporary
   path (`SYNDATIS_RULES_FILE`, `SYNDATIS_TODO_DB`, `SYNDATIS_ARTIFACTS_DIR`,
   `SYNDATIS_HISTORY_DIR`, `SYNDATIS_DISK_CONFIG_FILE`, `SYNDATIS_KB_DB_PATH`, …)
   and point `SYNDATIS_KB_COMMAND` at nothing, so tests do not write the user's
-  stores and never start the knowledge engine. A new store needs the same
+  stores and never start the knowledge engine. Vibe tests get a temporary
+  `VIBE_HOME` with `VIBE_TOKEN_STORE=file` and `VIBE_TEST_DISABLE_KEYRING=1`, so
+  they never touch `~/.vibe` or the OS keyring. A new store needs the same
   treatment.
 - **Types:** Vitest checks assertions only. Each package's `check-types` covers
   its sources and tests.
@@ -311,9 +313,13 @@ connection (`list_personas`, `persona_start`, `persona_wait`, `persona_stop`;
 and its native tool calls pass the permission gate below.
 
 Antigravity runs the stock `agy acp` over the Agent Client Protocol
-(`services/coding/antigravity-acp-run.ts`); Mistral Agents runs Mistral's Python
-SDK through a bridge process (`python/mistral_agents_bridge.py`,
-`services/coding/mistral-agents-run.ts`). Neither is an executor or a coordinator
+(`services/coding/antigravity-acp-run.ts`); Mistral Agents drives Mistral Vibe's
+ACP server, the `vibe-acp` script of `mistral-vibe`, over the same protocol
+(`services/coding/vibe-acp-run.ts`). A Mistral Agents connection takes no API
+key: sign in with a browser from the connections list (or the sign-in command in
+the CLI and VS Code), which `services/agent/login.ts` drives through ACP
+delegated auth; `SYNDATIS_VIBE_BIN` overrides the binary and Vibe's state lives
+under `VIBE_HOME` (default `~/.vibe`). Neither is an executor or a coordinator
 launch, and `list_coding_models` lists their models. Google's Antigravity terms bar using its
 credentials in third-party software, using the harness as a model proxy, and pooling
 an account across users, so the server never reads `agy`'s sign-in files and passes
@@ -377,8 +383,14 @@ and one scored above a threshold waits for the user to allow it once or deny
 it (the desktop and mobile apps show pending approvals; other clients answer
 them as session input). Rules check tool calls, not operating-system
 effects. Claude Code and Codex keep their own permission systems, and
-Antigravity runs in `agy`'s own approval mode; a Mistral Agents chat's file and
-shell tools are native tools and pass the gate. See
+Antigravity runs in `agy`'s own approval mode. A writable Mistral Agents chat
+puts each call `vibe-acp` raises to these packs and the review as the matching
+native call (`bash` as `shell_exec`, edits as `fs_edit`/`fs_write`, a sub-agent
+as `run_subagent`), so only a call they hold waits for the user; a read-only
+run's in-directory reads pass, its edits and commands are refused and the rest
+asks the user, and the run's own knowledge-bridge tools are allowed. The packs
+and the review also cover the native tools the server runs (the knowledge bridge's
+write tools, a persona started with `persona_start`). See
 `docs/native-permissions.md`.
 
 ### Shared server, adoption and auth

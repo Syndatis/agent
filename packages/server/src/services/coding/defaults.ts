@@ -9,8 +9,9 @@ export const DEFAULT_CODING_MODELS: Readonly<Record<CodingProvider, string>> = {
   // Empty: `agy` runs the model the account's own default names; a runner treats
   // an empty model as unset and sends none.
   antigravity: '',
-  // The model every example in the Agents SDK docs uses.
-  'mistral-agents': 'mistral-large-4',
+  // Empty: `vibe-acp` runs the model the account's own default names; the
+  // runner sends no model override when the value is empty.
+  'mistral-agents': '',
 };
 
 /**

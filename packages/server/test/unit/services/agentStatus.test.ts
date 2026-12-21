@@ -2,6 +2,8 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import { getAgentAuth, invalidateAgentAuth, mapClaudeAuth, mapCodexAuth } from '../../../src/services/agent/status.js';
 import { getAgentUsage, invalidateAgentUsage, mapClaudeUsage, mapCodexUsage } from '../../../src/services/agent/usage.js';
+import { resetVibeProbe } from '../../../src/services/agent/vibe.js';
+import { fakeVibe } from '../../fixtures/vibe-test.js';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); invalidateAgentAuth('claude-code'); invalidateAgentUsage('claude-code'); });
@@ -37,4 +39,19 @@ test('missing Claude binary is safe and cached', async () => {
   const auth = await getAgentAuth('claude-code');
   expect(auth).toMatchObject({ authenticated: false, binary: { found: false }, error: 'Claude Code CLI is not on PATH.' });
   expect(await getAgentAuth('claude-code')).toBe(auth);
+});
+
+test('a fresh Vibe check probes again while a plain read reuses both caches', async () => {
+  const fake = fakeVibe();
+  resetVibeProbe();
+  try {
+    const probes = () => fake.requests().filter(({ method }) => method === 'initialize').length;
+    await getAgentAuth('mistral-agents');
+    await getAgentAuth('mistral-agents');
+    expect(probes()).toBe(1);
+    await getAgentAuth('mistral-agents', { fresh: true });
+    expect(probes()).toBe(2);
+  } finally {
+    invalidateAgentAuth('mistral-agents'); resetVibeProbe(); fake.close();
+  }
 });

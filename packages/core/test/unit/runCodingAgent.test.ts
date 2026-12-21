@@ -99,7 +99,7 @@ describe('run_coding_agent', () => {
     const host: SubagentHost = { emit: () => {}, runCodingAgent: async () => ({ ok: true, report: 'done' }) };
     const mistral = await run(host, { provider: 'mistral-agents', instruction: 'run the tests' });
     expect(mistral.accessNote).toContain('Mistral Agents');
-    expect(mistral.accessNote).toContain('no shell');
+    expect(mistral.accessNote).toContain('refused');
     const agy = await run(host, { provider: 'antigravity', instruction: 'run the tests' });
     expect(agy.accessNote).toContain('Antigravity');
     expect(agy.accessNote).toContain('refused');

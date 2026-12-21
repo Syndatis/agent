@@ -1,8 +1,8 @@
 /**
  * A coding-agent connection's status: whether the agent is found and ready,
  * its plan usage and a sign-in from the editor, where the agent has them
- * (Claude Code and Codex; Antigravity signs in with `agy` in a terminal, and
- * Mistral Agents takes an API key).
+ * (Claude Code, Codex and Mistral Agents; Antigravity signs in with `agy` in a
+ * terminal).
  *
  * Signing in runs on the server (the CLI lives there). It hands back a link
  * to open and often a code to enter; this opens the link, shows the code and
@@ -26,20 +26,18 @@ const LOGIN_TIMEOUT_MS = 10 * 60_000;
 export function describeAgentStatus(report: AgentStatusReport): string[] {
   const { auth, usage } = report;
   const lines: string[] = [];
-  // Mistral Agents runs in a Python helper (uv) and takes a key, not a sign-in.
-  const helper = auth.provider === 'mistral-agents';
   lines.push(
     auth.binary.found
-      ? `${helper ? 'Helper' : 'CLI'}: ${auth.binary.version ?? 'found'}${auth.binary.path ? ` (${auth.binary.path})` : ''}`
-      : `${helper ? 'Helper' : 'CLI'} not found${auth.binary.error ? `: ${auth.binary.error}` : ''}`,
+      ? `CLI: ${auth.binary.version ?? 'found'}${auth.binary.path ? ` (${auth.binary.path})` : ''}`
+      : `CLI not found${auth.binary.error ? `: ${auth.binary.error}` : ''}`,
   );
   if (auth.authenticated) {
     const account = auth.account;
     const who = [account?.email, account?.organization].filter(Boolean).join(', ');
-    lines.push(`${helper ? 'API key available' : `Signed in${who ? ` as ${who}` : ''}`}${account?.plan ? ` · ${account.plan}` : ''}${account?.apiKeySource ? ` · key from ${account.apiKeySource}` : ''}`);
+    lines.push(`Signed in${who ? ` as ${who}` : ''}${account?.plan ? ` · ${account.plan}` : ''}${account?.apiKeySource ? ` · key from ${account.apiKeySource}` : ''}`);
   } else {
     const why = auth.error ?? (auth.provider === 'antigravity' ? 'sign in with agy in a terminal on the server' : undefined);
-    lines.push(`${helper ? 'No API key' : 'Not signed in'}${why ? `: ${why}` : ''}`);
+    lines.push(`Not signed in${why ? `: ${why}` : ''}`);
   }
   if (usage) {
     if (!usage.available) lines.push(`Usage: unavailable${usage.error ? ` (${usage.error})` : ''}`);
@@ -69,7 +67,7 @@ export async function showAgentStatus(link: ServerLink, connection: ConnectionCo
     showError(`read the ${name} status`, err);
     return;
   }
-  // The server starts a sign-in for Claude Code and Codex only; the others have their own, said in the detail above.
+  // The server starts a sign-in for Claude Code, Codex and Mistral Agents; Antigravity has its own, said in the detail above.
   const actions = !agentSignsInHere(connection.provider)
     ? []
     : report.login?.state === 'waiting'

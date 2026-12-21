@@ -113,13 +113,13 @@ export function createCodingAgentTools(options: { readOnly?: boolean } = {}): To
       + 'ask you anything: say what to do, where, how to check it and what to report. It gets the guidelines '
       + 'and knowledge-base entries that fit the assignment, and an element in your TODO.',
     parameters: [
-      { name: 'provider', type: 'string', enum: [...PROVIDERS], description: "'codex' or 'claude-code'; 'antigravity' or 'mistral-agents' only when the user asked for that agent by name (they spend the user's own Google allowance or Mistral key; Antigravity takes one assignment at a time, so a second start is refused while one runs).", required: true },
+      { name: 'provider', type: 'string', enum: [...PROVIDERS], description: "'codex' or 'claude-code'; 'antigravity' or 'mistral-agents' only when the user asked for that agent by name (they spend the user's own Google allowance or Mistral Vibe sign-in; Antigravity takes one assignment at a time, so a second start is refused while one runs).", required: true },
       { name: 'instruction', type: 'string', description: `The whole assignment. ${ASSIGNMENT_CHECKLIST}`, required: true },
       {
         name: 'access', type: 'string', enum: ['read-only', 'workspace-write'], required: false,
         description: "'read-only' (default) or 'workspace-write'. Read-only Claude Code has no shell (Read, Glob and "
-          + "Grep only), read-only Mistral Agents has file reading and search tools only, and read-only Antigravity has edits "
-          + "and commands refused: an assignment that must run a command needs 'workspace-write', with \"do not change files\" "
+          + "Grep only), read-only Antigravity and Mistral Agents have edits and commands refused, and read-only "
+          + "Codex runs commands in its sandbox: an assignment that must run a command needs 'workspace-write', with \"do not change files\" "
           + 'in the instruction if that applies.',
       },
       { name: 'title', type: 'string', description: 'Short label for the session, for the transcript.', required: false },

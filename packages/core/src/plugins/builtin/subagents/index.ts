@@ -99,11 +99,11 @@ export const CLAUDE_READ_ONLY_NOTE =
   'report says it could not run was not run; if the assignment needed commands, run it again ' +
   'with access="workspace-write" and tell it not to change files.';
 
-/** The same for a read-only Mistral Agents run: its reading tools only. */
+/** The same for a read-only Mistral Agents run: edits and commands are refused. */
 export const MISTRAL_READ_ONLY_NOTE =
-  'This run had no shell (read-only Mistral Agents: file reading and search tools only). Anything the ' +
-  'report says it could not run was not run; if the assignment needed commands, run it again ' +
-  'with access="workspace-write" and tell it not to change files.';
+  'This run was read-only Mistral Agents: edits and commands were refused. Anything the report says it ' +
+  'could not run was not run; if the assignment needed commands, run it again with ' +
+  'access="workspace-write" and tell it not to change files.';
 
 /** And for a read-only Antigravity run: its sandbox refuses edits and commands. */
 export const ANTIGRAVITY_READ_ONLY_NOTE =
@@ -412,14 +412,14 @@ export function createSubagentsPlugin(): NativePlugin {
     description:
       'Delegate a self-contained coding assignment to an EXTERNAL coding agent — Claude Code ' +
       '(`claude-code`), Codex (`codex`), Antigravity (`antigravity`, the agy CLI) or Mistral Agents ' +
-      '(`mistral-agents`, Mistral\'s Agents SDK) — running in this chat\'s working directory, and get ' +
+      '(`mistral-agents`, Mistral\'s Vibe CLI over ACP (vibe-acp)) — running in this chat\'s working directory, and get ' +
       'back its report. Use this instead of run_subagent when you want a real coding agent (its ' +
       'own editing/shell/search stack), not a native persona. It runs autonomously and cannot ' +
       'ask you questions, so the instruction must carry everything. The delegate is told to ' +
       "consult the shared knowledge base for this project's architectural goals and conventions " +
       'before it works AND to record what it learns back into it, so name any relevant KB topics ' +
       'you already know of in the instruction. ' +
-      'Defaults to read-only, which on claude-code and mistral-agents means NO shell and on antigravity ' +
+      'Defaults to read-only, which on claude-code means NO shell and on antigravity and mistral-agents ' +
       'refuses edits and commands (see `access`); pass ' +
       'access="workspace-write" when editing files, or when any of those must run commands. Remote SSH/network assignments are supported through Codex sandbox escalation ' +
       'and automatic review. Carry the user-authorized host, operations, and constraints into the ' +
@@ -436,7 +436,7 @@ export function createSubagentsPlugin(): NativePlugin {
           'Which coding agent to run the assignment on. Codex is the usual choice for coding work. ' +
           'Pick antigravity or mistral-agents only when the user asked for that agent by name: ' +
           'Antigravity spends the user\'s own Google account allowance and takes one assignment at a time ' +
-          '(a second one is refused while another Antigravity session runs), and Mistral Agents their Mistral API key.',
+          '(a second one is refused while another Antigravity session runs), and Mistral Agents the signed-in Mistral Vibe allowance.',
         required: true,
       },
       {
@@ -456,8 +456,8 @@ export function createSubagentsPlugin(): NativePlugin {
         description:
           'read-only (default): the agent may read and report but not change files. On claude-code ' +
           'it gets Read, Glob and Grep only — no shell, so it cannot run git, tests, builds, gh, curl ' +
-          'or any other command; mistral-agents gets file reading and search tools only, also with no shell; ' +
-          'antigravity runs in its sandbox and its edits and commands are refused; on codex it runs commands in a read-only sandbox. ' +
+          'or any other command; antigravity runs in its sandbox and both antigravity and mistral-agents ' +
+          'have edits and commands refused; on codex it runs commands in a read-only sandbox. ' +
           'workspace-write: the agent may edit files and run commands. Request it for edits, or whenever a ' +
           'Claude Code, Mistral Agents or Antigravity assignment must run a command (verify with tests or a build, probe a tool, read git or CI ' +
           'state), and say in the instruction if it must not change files. ' +

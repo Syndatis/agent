@@ -16,12 +16,12 @@ export interface AgentLogin { id: string; provider: CodingProvider; state: Agent
 export interface AgentStatusReport { auth: AgentAuthStatus; usage?: AgentUsage; login?: AgentLogin }
 
 /**
- * Whether the server can start this agent's sign-in from a client. Claude Code
- * and Codex can; Antigravity keeps its own sign-in (run in a terminal on the
- * server), and Mistral Agents takes an API key instead of a sign-in.
+ * Whether the server can start this agent's sign-in from a client. Claude Code,
+ * Codex and Mistral Agents can; Antigravity keeps its own sign-in (run in a
+ * terminal on the server).
  */
 export function agentSignsInHere(provider: string | undefined): boolean {
-  return provider === 'claude-code' || provider === 'codex';
+  return provider === 'claude-code' || provider === 'codex' || provider === 'mistral-agents';
 }
 
 /** Whether the agent reports plan usage: Claude Code and Codex do, and Antigravity through its own `/usage`; Mistral Agents does not. */

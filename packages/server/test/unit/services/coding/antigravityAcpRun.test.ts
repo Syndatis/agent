@@ -473,7 +473,7 @@ describe('an Antigravity run through agy acp', () => {
   });
 
   it.each([['rate limit', 'rate limit reached'], ['a 429', 'HTTP 429 from the model'], ['resource exhausted', 'RESOURCE_EXHAUSTED']])('treats %s like a quota refusal', async (_label, wording) => {
-    const { refusesRetry } = await import('../../../../src/services/coding/antigravity-acp-run.js');
+    const { refusesRetry } = await import('../../../../src/services/coding/acp-run-support.js');
     const { AcpError } = await import('../../../../src/services/agent/acp-peer.js');
     expect(refusesRetry(new AcpError(wording, -32603))).toBe(true);
     expect(refusesRetry(new AcpError('Anything', -32000))).toBe(true);

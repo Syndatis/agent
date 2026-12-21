@@ -492,3 +492,71 @@ test('a stop that arrives while a child is still starting still cancels it', asy
   session.onInterrupt(later);
   expect(later).toHaveBeenCalledTimes(1);
 });
+
+describe('a save that fails mid-run', () => {
+  const locked = () => Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+  /** A run held open until stopped, with a handle to emit events into it once it is under way. */
+  function heldRun() {
+    let emitNow!: Parameters<CodingRunner>[1];
+    let ready!: () => void;
+    const started = new Promise<void>((resolve) => { ready = resolve; });
+    const runner: CodingRunner = async (_run, emit, _permission, signal) => {
+      emitNow = emit;
+      ready();
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    };
+    return { runner, started, emit: (event: Parameters<Parameters<CodingRunner>[1]>[0]) => emitNow(event) };
+  }
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  test('is retried, and the run carries on', async () => {
+    const held = heldRun();
+    const session = make('save-retry', held.runner);
+    const notices: string[] = [];
+    session.sseInstrumentation.setOnEventCallback((event) => {
+      const { type, data } = event as { type?: string; data?: { message?: string } };
+      if (type === 'notice') notices.push(String(data?.message));
+    });
+    const turn = session.sendMessage('Work');
+    await held.started;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(store, 'appendEvents').mockResolvedValue(undefined);
+    let failing = true;
+    const write = vi.spyOn(store, 'write').mockImplementation(async () => { if (failing) throw locked(); });
+    held.emit({ type: 'tool_call', data: { id: 't1', name: 'command_execution', arguments: 'ls' } });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(session.status).toBe('running');
+    expect(notices).toContainEqual(expect.stringContaining('Could not save this session'));
+    failing = false;
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(notices).toContain('Saving this session works again.');
+    expect(session.status).toBe('running');
+    vi.useRealTimers();
+    session.interrupt();
+    await turn;
+  });
+
+  test('stops the run when saving keeps failing', async () => {
+    const held = heldRun();
+    const session = make('save-fails', held.runner);
+    // The run's last save fails too, so the turn rejects: handled from the start, as callers do.
+    const turn = session.sendMessage('Work').catch((error: unknown) => error);
+    await held.started;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(store, 'appendEvents').mockResolvedValue(undefined);
+    const write = vi.spyOn(store, 'write').mockImplementation(async () => { throw locked(); });
+    held.emit({ type: 'tool_call', data: { id: 't1', name: 'command_execution', arguments: 'ls' } });
+    await vi.advanceTimersByTimeAsync(2_000 + 4_000 + 8_000 + 16_000);
+    expect(write).toHaveBeenCalledTimes(4);
+    expect(session.status).toBe('running');
+    await vi.advanceTimersByTimeAsync(32_000);
+    vi.useRealTimers();
+    expect(String(await turn)).toContain('SQLITE_BUSY');
+    expect(session.status).toBe('interrupted');
+    expect(session.getSnapshot().error).toContain('Could not save the coding task');
+  });
+});

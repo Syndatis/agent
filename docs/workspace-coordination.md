@@ -52,7 +52,7 @@ their authors report, not independent proof that verification succeeded.
 | `WorkspaceOverview` | Read-only projection of saved chat/workflow history and current session state |
 | `SessionManager` | Creates/resumes native and coding sessions; deduplicates concurrent restore requests |
 | `CodingSession` | Provider identity, lifecycle, transcript, approvals, persistence, cancellation, directory coordination |
-| `services/coding/` | Runners: Claude Agent SDK and Codex in `runner.ts` (`codex app-server`, or `codex exec --json`), Antigravity over ACP in `antigravity-acp-run.ts`, Mistral Agents through its Python bridge in `mistral-agents-run.ts` |
+| `services/coding/` | Runners: Claude Agent SDK and Codex in `runner.ts` (`codex app-server`, or `codex exec --json`), Antigravity over ACP in `antigravity-acp-run.ts`, Mistral Agents over ACP (`vibe-acp`) in `vibe-acp-run.ts` |
 | `KnowledgeMcpBridge` | Authenticated HTTP/SSE knowledge tools, scoped credentials, and shared usage instructions for external providers |
 | `coordinator-tools.ts` | Workspace tools attached only to coordinator chats |
 | `WorkspaceHub` | Shared React overview, status editor, launcher, and coordination chat |
@@ -258,71 +258,63 @@ against the installed `agy` in a scratch directory. The normal suite never needs
 
 ### Mistral Agents
 
-A Mistral Agents chat runs Mistral's `mistralai-agents` SDK, which is Python only,
-through a small bridge of ours (`packages/server/python/mistral_agents_bridge.py`,
-a line-delimited JSON protocol documented at the top of that file). Put `uv` on the
-server's `PATH`: the first run has it fetch Python 3.12 and the SDK (about 90
-packages) into its cache, so that run needs the network and starts slowly. Add a
-**Mistral Agents (Studio)** connection with an API key (the server's
-`MISTRAL_API_KEY` is the fallback) and a model; the default is `mistral-large-4`.
-A chat started with no connection picked (the launcher's executor list) takes the
-key of the first active Mistral Agents connection that holds one, else `MISTRAL_API_KEY`.
+A Mistral Agents chat drives Mistral Vibe's ACP server (`vibe-acp`, the console
+script of the `mistral-vibe` package) over the Agent Client Protocol, one process
+per run (`services/coding/vibe-acp-run.ts`). `vibe-acp` comes from `PATH` or
+`SYNDATIS_VIBE_BIN`. Add a **Mistral Agents** connection; it takes no API key and
+no address. Sign in with a browser from the connections list (or the sign-in
+command in the CLI and VS Code); a stored legacy `apiKey` field is ignored, and
+the spawned environment withholds `MISTRAL_API_KEY`, `MISTRAL_CLIENT_API_KEY` and
+`VIBE_AUTH_MECHANISM` so the browser sign-in is the only auth path. With no model
+chosen on the connection, `vibe-acp` uses its own configured model; the picker
+lists the aliases and thinking levels its `configOptions` report.
 
-**Which allowance a run uses is not known.** The SDK signs in with an API key.
-Mistral's billing page says usage through third-party coding tools and harnesses
-counts toward the API allowance, and no page says what the Agents SDK draws. The
-status panel shows which key a run uses and claims nothing more. After a first run,
-check the usage page in the Mistral console.
+**Usage.** Runs draw the signed-in Mistral Vibe account's allowance, not the
+API-key allowance. `vibe-acp` reports no structured plan usage to us, so the
+status panel hides Usage and says it does not report plan usage here.
 
-- **Tools.** The SDK gives an agent no file or shell tools without a sandbox, and its
-  cloud sandbox keeps files away from the project. The bridge declares core's
-  `fs_read`, `fs_search`, `fs_glob`, `fs_write`, `fs_edit` and `shell_exec` as SDK
-  client tools instead. The server runs each call in the project directory behind the
-  session's permission gate: they pass the native permission packs and decision review
-  (`docs/native-permissions.md`), so with the default settings they run without asking,
-  and only a call a rule denies or the review flags reaches the user as an approval
-  (the cards, or the chat's own Allow once / Deny). Mutating calls run one at a time. A read-only run gets the three reading tools. The bridge uses no
-  Mistral sandbox and never sets `ALLOW_DANGEROUS_LOCAL_HOST`.
-- **Knowledge tools.** The knowledge bridge is attached as a remote MCP server named
-  `syndatis_knowledge`; its header value reaches the SDK through an environment
-  variable, never an argument.
-- **Resume.** SDK sessions live in memory only, so the runner keeps its own
-  conversation id and saves the SDK's completed entries to
-  `~/.synagent/mistral-agents/conversations/<id>.jsonl` (`SYNDATIS_MISTRAL_AGENTS_DIR`
-  moves it). A later run replays them, up to 600,000 characters, starting at a user
-  message. The file is capped: past 8 MB the runner rewrites it down to what a resume would replay, and
-  deleting the chat deletes its file, since it holds tool output.
-- **Between turns.** An interactive run keeps its bridge open for five minutes
-  (`SYNDATIS_MISTRAL_AGENTS_IDLE_MS`), about 200 MB while idle, because each new
-  start spends around five seconds importing the SDK. An unattended run ends three
-  seconds after its turn (`SYNDATIS_MISTRAL_AGENTS_GRACE_MS`). Stop sends the SDK an
-  interrupt and ends running commands. A turn is capped at 500 model calls.
-- **Environment.** `SYNDATIS_MISTRAL_AGENTS_CMD` replaces the whole bridge command
-  (a virtualenv you manage, with shell-style quoting) and `SYNDATIS_UV_BIN` names
-  another `uv`. The bridge gets the server's environment without the server's own
-  secrets and without any variable whose name marks a credential (`*_API_KEY`,
-  `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_CREDENTIALS`), plus the run's own Mistral
-  key and knowledge header. The SDK's usage telemetry and tracing stay off
-  unless you set them.
-- **Network.** At session start the SDK makes an unauthenticated
-  `GET https://api.mistral.ai/v1/models` for its model catalogue.
-- **Not offered.** Goals, plan-usage numbers, sign-in from the app, and the
-  coordinator's launch tool (`run_coding_agent` and `coding_agent_start` do offer it:
-  a delegate takes the key of the first active Mistral Agents connection that holds
-  one, else `MISTRAL_API_KEY`). Reasoning is saved with the conversation and not
-  shown. The SDK reports no token usage.
+- **Tools.** The agent's own tool calls go through the permission bridge:
+  approvals pick `allow_once`, denials `reject_once` (never `allow_always`).
+  Every session sets the `ask` approval mode through `session/set_config_option`;
+  a read-only run cannot start when `ask` is unavailable, and it re-applies ask
+  when Vibe reports a `config_option_update` off it. In a read-only run, a
+  `read`/`search` call whose effect is `file_read`/`file_search` and whose paths
+  are all inside the working directory (a path starting with `~` never passes
+  without asking) passes without asking; `edit`/`delete`/
+  `move`/`execute` are turned down; anything else (a read outside, an unknown
+  effect, a call with no path, a sub-agent `think`) goes to the session gate.
+  In a workspace-write run, every other call goes to the permission packs and
+  decision review as the native call it matches (`vibeGateCall`: `bash` as
+  `shell_exec`, `write_file` as `fs_write`, other edits as `fs_edit`, a sub-agent
+  as `run_subagent`), so it runs unasked unless a rule denies it or the packs or
+  review hold it, which shows it on the approval cards and as the chat's Allow
+  once / Deny; the lease-listed bridge tools above still pass without a question.
+- **Knowledge tools.** The knowledge bridge is attached as an HTTP MCP server
+  named `syndatis_knowledge` carrying the run's bearer token. Its tools, matched
+  by the lease's `tools/list`, run without an approval prompt; any other MCP tool
+  still asks. Guidance, rules and the knowledge protocol reach the agent as a
+  preface to its first prompt, because `vibe-acp` has no instructions channel
+  (it reads project `AGENTS.md` and `$VIBE_HOME/AGENTS.md` only for trusted
+  folders).
+- **Resume.** The agent's own session is stored as the provider session id; a
+  later run reopens it with `session/resume` (else `session/load`, else a new
+  session). No conversation history files are kept under the project; old
+  files in `~/.synagent/mistral-agents/` are left untouched.
+- **Between turns.** A run ends when its turn ends and nothing is waiting; the
+  chat's next message starts a fresh `vibe-acp` process. Stop sends
+  `session/cancel`, then `session/close` and reaps the child.
+- **Environment.** Vibe keeps its state under `VIBE_HOME` (default `~/.vibe`):
+  auth mechanism, OIDC tokens (OS keyring, or `$VIBE_HOME/oidc_tokens.json` with
+  `VIBE_TOKEN_STORE=file`), session logs and config. The probe reads nothing from
+  there and never starts a sign-in; it asks `vibe-acp` with `initialize` and
+  `session/new`.
+- **Not offered.** Goals, and plan-usage numbers (see above).
 
-`SYNDATIS_MISTRAL_BRIDGE_PYTHON=<python with mistralai-agents==1.1.0>` or
-`SYNDATIS_MISTRAL_BRIDGE_UV=1` turns on `mistralAgentsBridge.test.ts`, which runs the
-real bridge and SDK against a scripted model with no Mistral request.
-`SYNDATIS_LIVE_MISTRAL=1 MISTRAL_API_KEY=<key>` turns on `mistralAgentsLive.test.ts`,
-which runs five short real turns on `mistral-large-4` (a read-only read, a write the
-gate allows, a write it refuses, a knowledge-bridge tool call, and a resume that has to
-answer from the replayed conversation); it spends a few model calls on that key's
-account, and `SYNDATIS_LIVE_MISTRAL_DEBUG=<file>` appends each event with its time. It
-passed on 2 December 2026. The first start after a cold `uv` cache takes a minute or
-more while `uv` builds the environment; later starts take about five to twelve seconds.
-The normal suite needs neither Python, `uv` nor a key.
+`SYNDATIS_LIVE_VIBE=1` (with a signed-in `VIBE_HOME`, `SYNDATIS_LIVE_VIBE_HOME`
+or `SYNDATIS_LIVE_VIBE_MODEL` as needed) turns on `vibeAcpLive.test.ts`; its
+evidence goes to `.synagent/artifacts/mistral-vibe-acp/live/`. The normal suite
+never needs `vibe-acp`: tests point `VIBE_HOME` at a temporary directory with
+`VIBE_TOKEN_STORE=file` and `VIBE_TEST_DISABLE_KEYRING=1`.
 
 ## Executor, model, and effort
 
@@ -341,11 +333,11 @@ provides the picker catalog. Codex uses the installed CLI's `app-server model/li
 including pagination and model-specific effort levels. Claude uses the Agent SDK's
 `supportedModels()` without sending a user message or saving a session.
 Antigravity reads the model and thinking-level options `agy` offers over ACP
-(else `agy models`). Mistral Agents lists the models its key can reach, or a
-short fixed list when there is no key or the request fails.
+(else `agy models`). Mistral Agents lists the model aliases and thinking levels
+`vibe-acp` returns in its `configOptions`.
 Syndatis fetches model IDs through its selected connection. Catalogs are cached for
-one minute; a failed discovery is shown, and default/custom model selection still
-works. Native providers without an effort adapter show a disabled effort field.
+one minute (a finished Mistral Agents sign-in clears its catalog at once); a failed
+discovery is shown, and default/custom model selection still works. Native providers without an effort adapter show a disabled effort field.
 For native model endpoints, provider-level effort options still require support by
 the selected model; the endpoint reports incompatible combinations.
 
@@ -448,8 +440,8 @@ The provider receives the same knowledge protocol as native sessions: query firs
 record durable verified findings before reporting, choose the correct scope, and
 report an unavailable engine accurately. Claude receives it in its appended
 system prompt, Codex at the head of its input, Antigravity through
-`_meta.antigravity.systemPrompt.append`, and Mistral Agents in the agent's
-instructions. The MCP server declares no
+`_meta.antigravity.systemPrompt.append`, and Mistral Agents as a preface to its
+first prompt. The MCP server declares no
 `instructions`, so the protocol is not sent twice.
 
 Each turn receives a random bearer credential restricted to that session's project

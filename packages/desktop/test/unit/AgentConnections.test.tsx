@@ -119,7 +119,7 @@ describe('ConnectionList with CLI connections', () => {
     expect(ag.querySelector('button[title*="run the Antigravity CLI"]')).toBeTruthy();
     expect(ma.textContent).toContain('Mistral Agents');
     expect(ma.textContent).toContain('mistral-large-4');
-    expect(ma.querySelector('button[title*="run the Mistral Agents SDK"]')).toBeTruthy();
+    expect(ma.querySelector('button[title*="run the Mistral Vibe ACP CLI"]')).toBeTruthy();
     expect(ma.textContent).not.toContain('No URL configured');
     await waitFor(() => expect(api.getAgentStatus).toHaveBeenCalledTimes(2));
   });
@@ -254,24 +254,24 @@ describe('AgentConnectionStatus', () => {
     expect(screen.getAllByRole('progressbar').map((b) => b.getAttribute('aria-valuenow'))).toEqual(['66', '0']);
   });
 
-  it('words Mistral Agents by its key and its helper, not by a CLI or a sign-in', async () => {
+  it('words Mistral Agents as a CLI with a sign-in, offers Sign in, and hides Usage', async () => {
     api.getAgentStatus.mockResolvedValue({ auth: { ...signedIn, provider: 'mistral-agents', account: undefined } });
     const view = render(<AgentConnectionStatus connectionId="ma" provider="mistral-agents" />);
-    await screen.findByText('API key available');
-    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+    await screen.findByText('Signed in');
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Usage' })).toBeNull();
     view.unmount();
 
-    api.getAgentStatus.mockResolvedValue({ auth: { ...signedOut, provider: 'mistral-agents', error: 'Set MISTRAL_API_KEY or add a key to the connection.' } });
-    const keyless = render(<AgentConnectionStatus connectionId="ma" provider="mistral-agents" />);
-    await screen.findByText('No API key');
-    expect(screen.getByText('Set MISTRAL_API_KEY or add a key to the connection.')).toBeTruthy();
-    keyless.unmount();
+    api.getAgentStatus.mockResolvedValue({ auth: { ...signedOut, provider: 'mistral-agents', error: 'Mistral Vibe is not signed in. Sign in from the Mistral Agents connection, then try again.' } });
+    const signedOutView = render(<AgentConnectionStatus connectionId="ma" provider="mistral-agents" />);
+    await screen.findByText('Not signed in');
+    expect(screen.getByText('Mistral Vibe is not signed in. Sign in from the Mistral Agents connection, then try again.')).toBeTruthy();
+    signedOutView.unmount();
 
-    api.getAgentStatus.mockResolvedValue({ auth: { ...signedOut, provider: 'mistral-agents', binary: { found: false, error: 'uv is not on PATH.' }, error: undefined } });
+    api.getAgentStatus.mockResolvedValue({ auth: { ...signedOut, provider: 'mistral-agents', binary: { found: false, error: 'vibe-acp is not on PATH.' }, error: undefined } });
     render(<AgentConnectionStatus connectionId="ma" provider="mistral-agents" />);
-    await screen.findByText('Mistral Agents helper not available');
-    expect(screen.getByText('uv is not on PATH.')).toBeTruthy();
+    await screen.findByText('Mistral Agents CLI not found');
+    expect(screen.getByText('vibe-acp is not on PATH.')).toBeTruthy();
   });
 });
 
@@ -383,13 +383,13 @@ describe('ConnectionForm: defaults and the provider kind on an edit', () => {
       return labels;
     };
     const cli = render(<ConnectionForm connection={{ id: 'cc', name: 'Claude', provider: 'claude-code', metadata: {} }} onSave={vi.fn()} onCancel={vi.fn()} />);
-    expect(await providerOptions()).toEqual(['Claude Code (subscription)', 'Codex (subscription)', 'Antigravity (subscription)', 'Mistral Agents (Studio)']);
+    expect(await providerOptions()).toEqual(['Claude Code (subscription)', 'Codex (subscription)', 'Antigravity (subscription)', 'Mistral Agents']);
     expect(screen.getByText(/A CLI connection stays a CLI connection/)).toBeTruthy();
     cli.unmount();
     render(<ConnectionForm connection={{ id: 't', name: 'Text', provider: 'openai', apiKey: 'k', model: 'm', metadata: {} }} onSave={vi.fn()} onCancel={vi.fn()} />);
     const text = await providerOptions();
     expect(text).toContain('OpenAI Compatible (LM Studio, Ollama, OpenRouter, Chutes, …)');
-    for (const label of ['Claude Code (subscription)', 'Codex (subscription)', 'Antigravity (subscription)', 'Mistral Agents (Studio)']) expect(text).not.toContain(label);
+    for (const label of ['Claude Code (subscription)', 'Codex (subscription)', 'Antigravity (subscription)', 'Mistral Agents']) expect(text).not.toContain(label);
     expect(screen.getByText(/A text connection cannot become a CLI connection/)).toBeTruthy();
   });
 });
@@ -419,7 +419,7 @@ describe('ConnectionForm for Antigravity and Mistral Agents', () => {
     expect(onSave.mock.calls[0][0]).toEqual({ id: '', name: 'Gravity', provider: 'antigravity', metadata: { access: 'workspace-write' } });
   });
 
-  it('Mistral Agents: an optional API key and a model, saved with the connection, and a note on Mistral\'s terms', async () => {
+  it('Mistral Agents: browser sign-in, no API key, a model, and a note on Mistral\'s terms', async () => {
     api.getExecutorModels.mockResolvedValue(agentCatalog);
     api.fetchModels.mockResolvedValue([]);
     const onSave = vi.fn(async (_config: unknown) => {});
@@ -428,22 +428,22 @@ describe('ConnectionForm for Antigravity and Mistral Agents', () => {
     // A key typed for another provider must not follow the user here.
     await choose('provider', 'OpenAI Compatible (LM Studio, Ollama, OpenRouter, Chutes, …)');
     fireEvent.change(screen.getByLabelText('API Key (optional)'), { target: { value: 'sk-other' } });
-    await choose('provider', 'Mistral Agents (Studio)');
+    await choose('provider', 'Mistral Agents');
     await waitFor(() => expect(api.getExecutorModels).toHaveBeenCalledWith('mistral-agents'));
+    expect(screen.getByText(/vibe-acp.*browser/)).toBeTruthy();
     expect(screen.getByText("Mistral Agents runs under Mistral's own terms for its API.")).toBeTruthy();
+    expect(document.getElementById('apiKey')).toBeNull();
     expect(document.getElementById('baseUrl')).toBeNull();
-    expect((screen.getByLabelText('API Key (optional)') as HTMLInputElement).value).toBe('');
-    await waitFor(() => expect(document.getElementById('agentModel')!.textContent).toContain('Agent default · Mistral Large 4'));
-    fireEvent.change(screen.getByLabelText('API Key (optional)'), { target: { value: 'sk-mistral' } });
+    await waitFor(() => expect(document.getElementById('agentModel')!.textContent).toContain('CLI default · Mistral Large 4'));
     await choose('agentModel', 'Mistral Large 4');
     fireEvent.click(screen.getByRole('button', { name: 'Save Connection' }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).toEqual({
-      id: '', name: 'Agents', provider: 'mistral-agents', model: 'mistral-large-4', apiKey: 'sk-mistral', metadata: { access: 'workspace-write' },
+      id: '', name: 'Agents', provider: 'mistral-agents', model: 'mistral-large-4', metadata: { access: 'workspace-write' },
     });
   });
 
-  it('Mistral Agents on an edit: a stored key stays unless a new one is typed, and a test sends its placeholder', async () => {
+  it('Mistral Agents on an edit: a stored legacy key is ignored, no key box is shown, and a test asks for the sign-in state', async () => {
     api.getExecutorModels.mockResolvedValue(agentCatalog);
     const onSave = vi.fn(async (_config: unknown) => {});
     const onTest = vi.fn(async (_config: unknown) => ({ success: true }));
@@ -455,10 +455,11 @@ describe('ConnectionForm for Antigravity and Mistral Agents', () => {
         onCancel={vi.fn()}
       />,
     );
-    await screen.findByText('A key is stored with this connection. Leave the box empty to keep it.');
-    fireEvent.click(screen.getByRole('button', { name: 'Check key' }));
+    await waitFor(() => expect(api.getExecutorModels).toHaveBeenCalledWith('mistral-agents'));
+    expect(document.getElementById('apiKey')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Check sign-in' }));
     await waitFor(() => expect(onTest).toHaveBeenCalled());
-    expect(onTest.mock.calls[0][0]).toHaveProperty('apiKey', '********stored-key:ma');
+    expect(onTest.mock.calls[0][0]).not.toHaveProperty('apiKey');
     fireEvent.click(screen.getByRole('button', { name: 'Save Connection' }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).not.toHaveProperty('apiKey');
