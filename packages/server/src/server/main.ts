@@ -3,10 +3,9 @@ import { promises as fsPromises } from "fs";
 import * as fs from "fs";
 import * as path from "path";
 
-import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { configureCommandScope } from "@syndatis-agent/core/lib/command-scope";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, FileService, getWorkspaceRegistry, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, ConnectionService, FileService, getWorkspaceRegistry, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import { recoverHardwareScopes } from "@syndatis-agent/core/services/hardware-workload";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
@@ -119,8 +118,6 @@ let _diskWatch: DiskWatch | undefined;
 let _updateWatch: UpdateWatch | undefined;
 let _todoService: TodoService | undefined;
 let _chatHistoryStore: ChatHistoryStore | undefined;
-/** The language processor's MCP clients (from llm_config.json's `mcpServers`), closed with the server. */
-let _processorMcp: MCPClientWrapper | undefined;
 const restartSweep = new AbortController();
 const restartController = new ServerRestart(async () => {
   shuttingDown = true;
@@ -147,38 +144,23 @@ export const initializeServer = async (
     );
   }
 
-  let linguisticProcessor: LinguisticProcessor;
-   let connectionConfig: any;
-   try {
-     const configPath = path.join(
-       FileService.getSynagentDir(),
-       "llm_config.json"
-     );
-     const configData = await fsPromises.readFile(configPath, "utf-8");
-     connectionConfig = JSON.parse(configData);
-     const mcpWrapper = new MCPClientWrapper(connectionConfig.mcpServers ?? []);
-     _processorMcp = mcpWrapper;
-     await mcpWrapper.initializeClients();
-     const lpLLMExecutor = await PersonaExecutorFactory.createExecutor(
-       connectionConfig,
-       mcpWrapper
-     );
-     linguisticProcessor = new LinguisticProcessor(lpLLMExecutor);
-   } catch (error) {
-      console.warn(
-        "Failed to load llm_config.json for Linguistic Processor, falling back. Error:",
-        error
-      );
-      // Fallback: talk to a local LMStudio via its OpenAI-compatible endpoint.
-      const lpLLMExecutor = new OpenAILLMExecutor('http://127.0.0.1:1234/v1', 'lm-studio');
-      linguisticProcessor = new LinguisticProcessor(lpLLMExecutor);
-      // Use a fallback connection config for the workflow manager
-      connectionConfig = {
-        provider: "openai",
-        apiKey: "",
-        model: "gpt-4o",
-      };
-    }
+  // The Linguistic Processor runs on the server's default native text
+  // connection (DEFAULT_NATIVE_CONNECTION_ID in ~/.synagent/.env, then the
+  // starred default when it is a text connection, then the first active text
+  // connection). With none, it stays unset — the agent-handler routes accept
+  // a missing processor and simply skip language identification and
+  // translation.
+  let linguisticProcessor: LinguisticProcessor | undefined;
+  try {
+    const lpLLMExecutor = await ConnectionService.createDefaultExecutor();
+    linguisticProcessor = new LinguisticProcessor(lpLLMExecutor);
+  } catch (error) {
+    console.warn(
+      "[server] No default text connection is available for the Linguistic Processor — language identification and translation are off. " +
+        "Add an active text connection (or set DEFAULT_NATIVE_CONNECTION_ID in ~/.synagent/.env) to enable them.",
+      error,
+    );
+  }
 
     // Register the harness provider with core so workflows can invoke
     // harness service nodes (build, lint, find_files, …) via
@@ -197,11 +179,12 @@ export const initializeServer = async (
       console.warn("[main] Native plugin loader init failed:", err);
     }
 
-    // Initialize Workflow Manager with the connection configuration.
-    // A caller-supplied connectionOverride (used by the integration-test
-    // harness to inject TEST_CONNECTION_ID's connection) wins over the
-    // llm_config.json-derived default.
-    workflowManager = new WorkflowManager(connectionOverride ?? connectionConfig);
+    // The workflow manager resolves its default connection per run through
+    // ConnectionService (DEFAULT_NATIVE_CONNECTION_ID, then the starred
+    // default, then the first active text connection). A caller-supplied
+    // connectionOverride (the integration-test harness) becomes the
+    // manager's explicit default instead.
+    workflowManager = new WorkflowManager(connectionOverride);
 
   // Use the configuration directory for the database if dbPath is not provided
   const dbPathToUse = dbPath || path.join(configDir, "api_keys.sqlite");
@@ -523,8 +506,6 @@ export const closeServer = async () => {
   } catch (err) {
     console.error("Error closing the knowledge base:", err);
   }
-  await _processorMcp?.close().catch((err) => console.error("Error closing the language processor's MCP servers:", err));
-  _processorMcp = undefined;
   if (server) {
     // Gracefully shut down all handlers
     if (_handlerLoader) {

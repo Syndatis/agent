@@ -28,6 +28,7 @@ import type { ExecutionSettings } from '@syndatis-agent/session-view';
 import { WorkflowHumanInputHandler } from '../handlers/WorkflowHumanInputHandler.js';
 import type { BufferedEvent, SessionWireEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
+import { conflict } from '../server/http-error.js';
 import { EventJournal } from '../sessions/event-journal.js';
 
 import type { ChatHistoryStore } from './ChatHistoryStore.js';
@@ -104,7 +105,8 @@ export interface WorkflowExecution {
 
 /**
  * Connection configuration for creating LLM executors.
- * Matches the structure in llm_config.json or Connection config.
+ * Matches the shape of a stored connection record (~/.synagent/connections/<id>.json)
+ * or a legacy inline connection config.
  */
 export interface ConnectionConfig {
   provider: string;
@@ -156,7 +158,10 @@ function emitOn(sse: SSEStreamInstrumentation, event: RunEvent): void {
 
 /**
  * Manages workflow executions, including state persistence, human input handling, and SSE streaming.
- * Creates its own LLMExecutor from a connection configuration, following the CLI pattern.
+ * Its runs execute on a connection resolved per run: an explicit override, else the
+ * manager's constructor-supplied default (embedded callers and tests), else the server's
+ * default native text connection via `ConnectionService` (DEFAULT_NATIVE_CONNECTION_ID,
+ * the starred default when it is a text connection, or the first active text connection).
  */
 export class WorkflowManager {
   private executions: Map<string, WorkflowExecution> = new Map();
@@ -164,12 +169,35 @@ export class WorkflowManager {
   private eventStore?: ChatHistoryStore;
   private readonly journals = new Map<string, EventJournal>();
   private humanInputHandler: WorkflowHumanInputHandler;
-  private connectionConfig: ConnectionConfig;
+  /** Explicit default connection supplied at construction; unset means resolve the server default per run. */
+  private connectionConfig: ConnectionConfig | undefined;
   private sessionStore: SessionStore | undefined;
 
-  constructor(connectionConfig: ConnectionConfig) {
+  constructor(connectionConfig?: ConnectionConfig) {
     this.connectionConfig = connectionConfig;
     this.humanInputHandler = new WorkflowHumanInputHandler(this);
+  }
+
+  /**
+   * The connection a run uses when it names none: the manager's explicit default when
+   * one was supplied, else the server's default active text connection. Throws a clear
+   * error rather than inventing an endpoint when no usable text connection exists.
+   */
+  private async defaultConnection(): Promise<ConnectionConfig> {
+    if (this.connectionConfig) return this.connectionConfig;
+    const id = await ConnectionService.getDefaultExecutorConnectionId();
+    if (!id) {
+      throw conflict(
+        'No active text connection is configured. Add one in the Connection Editor (or set DEFAULT_NATIVE_CONNECTION_ID in ~/.synagent/.env) before starting a workflow.',
+      );
+    }
+    const connection = await ConnectionService.getConnection(id);
+    if (!connection) {
+      throw conflict(
+        `The default text connection '${id}' does not exist in ~/.synagent/connections/. Choose another connection in the Connection Editor.`,
+      );
+    }
+    return connection as unknown as ConnectionConfig;
   }
 
   public setSessionStore(store: SessionStore): void {
@@ -235,8 +263,8 @@ export class WorkflowManager {
    * @param workflowPath Path to the workflow JSON file (absolute or relative to WORKFLOWS_DIR)
    * @param params Initial parameters for the workflow
    * @param options.connectionOverride Optional connection config used in place of the
-   *   manager's default for this single execution. The manager's own
-   *   `this.connectionConfig` is left untouched.
+   *   manager's default for this single execution. The manager's default is left
+   *   untouched.
    * @returns executionId
    */
   public async startWorkflow(
@@ -276,7 +304,8 @@ export class WorkflowManager {
       console.log(`[WorkflowManager] Starting workflow: ${workflowPath}. Current executions map size: ${this.executions.size}`);
 
       const selected = executionSettings(options.executionSettings ?? {});
-      const effectiveConnection = { ...(options.connectionOverride ?? this.connectionConfig), ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
+      const baseConnection = options.connectionOverride ?? (await this.defaultConnection());
+      const effectiveConnection = { ...baseConnection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
       // A workflow launched from a chat runs inside that chat's turn, so the
       // ambient scope is already the right one; an API-started run is told.
       const workspaceScope = options.workspaceScope ?? getWorkspaceScope();
@@ -562,13 +591,14 @@ export class WorkflowManager {
    * Create an LLM executor from the connection configuration.
    * If `connection` is supplied, it overrides the manager's default for
    * this call only — used by the test-run path so the editor can run a
-   * draft against any saved connection.
+   * draft against any saved connection. With neither, the server's default
+   * native text connection is resolved.
    */
   private async createExecutor(
     mcpWrapper?: MCPClientWrapper,
     connection?: ConnectionConfig,
   ): Promise<LLMExecutor> {
-    const cfg = connection ?? this.connectionConfig;
+    const cfg = connection ?? (await this.defaultConnection());
     // The connection record stored under ~/.synagent/connections/<id>.json
     // already conforms to ConnectionConfig (id, provider, apiKey, baseUrl,
     // model, retryPolicy, etc.). When such a record arrives, wrap it in a
@@ -1200,10 +1230,11 @@ export class WorkflowManager {
 
   /**
    * The connection a stored run was built from: the one named on its row
-   * (else the manager's default), with the model and effort it ran with.
+   * (else the manager's default and, failing that, the server's default
+   * native text connection), with the model and effort it ran with.
    */
   private async storedConnection(connectionId: string | null | undefined, settings: string | null | undefined): Promise<ConnectionConfig> {
-    let connection: ConnectionConfig = this.connectionConfig;
+    let connection: ConnectionConfig | undefined;
     if (connectionId) {
       try {
         const stored = await ConnectionService.getConnection(connectionId);
@@ -1212,6 +1243,7 @@ export class WorkflowManager {
         console.warn(`[WorkflowManager] Could not load persisted connection ${connectionId}:`, err);
       }
     }
+    if (!connection) connection = await this.defaultConnection();
     if (!settings) return connection;
     const selected = executionSettings(JSON.parse(settings));
     return { ...connection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
@@ -1309,7 +1341,7 @@ export class WorkflowManager {
   private async rebuildRuntime(exec: WorkflowExecution): Promise<boolean> {
     try {
       const snapshot = typeof exec.agent?.toJSON === 'function' ? exec.agent.toJSON() : exec.agentSnapshot;
-      const runtime = await this.buildRuntime(exec.executionId, exec.workflowConfig, exec.params, exec.connection ?? this.connectionConfig, {
+      const runtime = await this.buildRuntime(exec.executionId, exec.workflowConfig, exec.params, exec.connection ?? (await this.defaultConnection()), {
         workflowPath: exec.workflowPath,
         sseInstrumentation: exec.sseInstrumentation,
         logToFile: exec.logToFile === true,

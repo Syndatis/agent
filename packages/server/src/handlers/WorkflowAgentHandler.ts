@@ -27,8 +27,9 @@ import { AgentHandlerBase } from './AgentHandlerBase.js';
  * }
  * ```
  *
- * If `connectionConfig` is omitted here, the shared config loaded by
- * main.ts (from llm_config.json) is used instead via setManager().
+ * If `connectionConfig` is omitted here, the shared manager injected by
+ * main.ts via setManager() is used; its runs resolve the server's default
+ * native text connection (`ConnectionService.getDefaultExecutorConnectionId`).
  */
 export class WorkflowAgentHandler extends AgentHandlerBase {
   public agentId = 'workflowAgent';

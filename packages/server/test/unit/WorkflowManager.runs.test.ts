@@ -68,8 +68,8 @@ let store: SessionStore;
 let registry: WorkspaceRegistry;
 let transcripts: string[];
 
-function manager(config: unknown = usesAbilities): WorkflowManager {
-  const m = new WorkflowManager({ provider: 'openai', id: 'conn-1' });
+function manager(config: unknown = usesAbilities, withConnection = true): WorkflowManager {
+  const m = new WorkflowManager(withConnection ? { provider: 'openai', id: 'conn-1' } : undefined);
   m.setSessionStore(store);
   const internals = m as unknown as {
     loadWorkflowConfig: (path: string) => Promise<unknown>;
@@ -208,6 +208,30 @@ describe('WorkflowManager: what a run is built with', () => {
     const completed = revived!.sseInstrumentation.getRecentEvents()
       .find((event) => (event as { type: string }).type === 'workflow_completed') as { data: { result: unknown } } | undefined;
     expect(completed?.data.result).toEqual({ __output: { summary: 'done' } });
+  });
+});
+
+describe('WorkflowManager: default connection resolution', () => {
+  test('a run with no connection of its own resolves the server default text connection', async () => {
+    vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue('default-conn');
+    vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({
+      id: 'default-conn', name: 'Default', provider: 'openai', model: 'gpt-x',
+    } as never);
+    const m = manager(usesAbilities, false);
+    const id = await m.startWorkflow('wf', {});
+    expect(await settled(m, id)).toBe('completed');
+    expect(m.getExecutionStatus(id)?.connection?.id).toBe('default-conn');
+    expect((await store.getWorkflow(id))?.connectionId).toBe('default-conn');
+    expect(agents.created[0].options.defaultConnection).toMatchObject({ id: 'default-conn', model: 'gpt-x' });
+    expect(ConnectionService.getConnection).toHaveBeenCalledWith('default-conn');
+  });
+
+  test('with no active text connection a run fails clearly at start and leaves no execution or row', async () => {
+    vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue(undefined);
+    const m = manager(usesAbilities, false);
+    await expect(m.startWorkflow('wf', {})).rejects.toThrow(/No active text connection is configured/);
+    expect((m as unknown as { executions: Map<string, unknown> }).executions.size).toBe(0);
+    expect(agents.created).toHaveLength(0);
   });
 });
 
