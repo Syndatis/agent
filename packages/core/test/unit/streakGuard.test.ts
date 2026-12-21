@@ -63,7 +63,7 @@ describe('same-tool streak guard', () => {
   it('leaves tools that read alone, however short their answers', async () => {
     // Forty file slices or twenty search patterns in a row is work. The
     // exact-repeat guard's own test pins the same expectation for fs_read.
-    for (const name of ['fs_read', 'fs_search', 'fs_glob', 'list_symbols', 'notes_read']) {
+    for (const name of ['fs_read', 'fs_search', 'fs_grep', 'fs_glob', 'git_status', 'git_diff', 'git_log', 'list_symbols', 'notes_read']) {
       const executor = executorWith(tool(name, 'lines 900-909'));
       let nudged = false;
       for (let i = 1; i <= 25; i++) {

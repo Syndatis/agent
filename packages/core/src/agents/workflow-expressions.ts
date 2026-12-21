@@ -143,6 +143,8 @@ export async function substituteExpressions(
 }
 
 /**
+ * A mapping written as one plain placeholder (${name}) resolves straight
+ * from params. Otherwise:
  * Evaluate a parameter mapping. In scope: `params`, `result` (the last auto
  * decision's value) and `value` (the latest model reply). Tried as an
  * expression first (`result.runId`, `params.get('n') + 1`), then as a
@@ -156,6 +158,19 @@ export async function evaluateParameterMapping(
   value: unknown,
   options: ExpressionOptions,
 ): Promise<unknown> {
+  // A mapping written as one plain placeholder (${name} or
+  // ${name || 'fallback'}) resolves the same way a prompt placeholder does.
+  // Without this it would go to the sandbox as an expression, where no parameter
+  // is bound as a bare variable, fail, and be passed on as the literal text.
+  const whole = expression.trim();
+  if (whole.startsWith('${') && whole.endsWith('}')) {
+    const body = whole.slice(2, -1);
+    if (!body.includes('}') && isPlainPlaceholder(body)) {
+      const resolved = resolvePlainPlaceholder(body, params);
+      if (resolved !== undefined) return resolved;
+    }
+  }
+
   const scope = { ...options, result, extra: { value } };
   const bare = await evaluate(expression, params, scope);
   if (bare.ok) return bare.value;

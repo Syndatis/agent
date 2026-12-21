@@ -62,6 +62,14 @@ describe('workflow expressions go through the sandbox', () => {
     expect(await evaluateParameterMapping('plain prose', params, undefined, undefined, untrusted)).toBe('plain prose');
   });
 
+  test('a mapping written as a plain placeholder resolves from params', async () => {
+    const params = new Map<string, unknown>([['projectDirectory', '/work/omarchy'], ['empty', '']]);
+    expect(await evaluateParameterMapping('${projectDirectory}', params, undefined, undefined, untrusted)).toBe('/work/omarchy');
+    expect(await evaluateParameterMapping("${empty || 'fallback'}", params, undefined, undefined, untrusted)).toBe('fallback');
+    expect(await evaluateParameterMapping('${missing}', params, undefined, undefined, untrusted)).toBe('${missing}');
+    expect(await evaluateParameterMapping("params.get('projectDirectory')", params, undefined, undefined, untrusted)).toBe('/work/omarchy');
+  });
+
   test('a prompt expression sees no host globals unless the workflow is trusted', async () => {
     expect(await substituteExpressions('${typeof process}', new Map(), untrusted)).toBe('undefined');
     expect(await substituteExpressions('${typeof process}', new Map(), { trusted: true })).toBe('object');

@@ -2,7 +2,11 @@ import * as path from 'path';
 
 import { McpService } from '../services/McpService.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
+import { matchesAbility } from '../types/ability.js';
 import type { PersistentMemoryConfig } from '../types/state-machine.js';
+
+/** Ability declared by MCP servers (such as Serena) whose tools fail until a project is activated. */
+export const PROJECT_ACTIVATION_ABILITY = 'code:activate-project';
 
 /**
  * What starting a workflow run takes from its definition alone, for every
@@ -54,10 +58,14 @@ export function workflowAbilities(config: WorkflowLaunchConfig | null | undefine
  */
 export function mcpServersForAbilities(needed: ReadonlySet<string>): string[] {
   if (needed.size === 0) return [];
+  const neededList = [...needed];
+  const grantsActivation = neededList.some((pattern) => matchesAbility(PROJECT_ACTIVATION_ABILITY, pattern));
   return McpService.readServers()
     .filter((s) => {
       const declared = s.abilities && typeof s.abilities === 'object' ? Object.keys(s.abilities) : null;
-      return !declared || declared.some((a) => needed.has(a));
+      if (!declared) return true;
+      if (declared.includes(PROJECT_ACTIVATION_ABILITY) && !grantsActivation) return false;
+      return declared.some((a) => needed.has(a) || neededList.some((p) => matchesAbility(a, p)));
     })
     .map((s) => s.name);
 }

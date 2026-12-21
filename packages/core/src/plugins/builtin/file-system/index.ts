@@ -30,6 +30,16 @@ const MAX_CHAR_SCAN_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_SEARCH_MATCHES = 50;
 /** Default surrounding-context lines per fs_search hit. */
 const DEFAULT_SEARCH_CONTEXT_LINES = 3;
+/** Default cap on matches returned by fs_grep across files. */
+const DEFAULT_MAX_GREP_MATCHES = 100;
+/** Default cap on files inspected by fs_grep. */
+const DEFAULT_MAX_GREP_FILES = 2_000;
+/** Skip files larger than 2 MiB during recursive fs_grep sweeps. */
+const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
+/** Directories skipped by default during recursive fs_grep walks. */
+const DEFAULT_GREP_SKIP_DIRS = new Set([
+  '.git', 'node_modules', 'dist', 'target', '.turbo', 'coverage', '__pycache__', '.venv',
+]);
 /**
  * fs_write refuses to replace an existing file of at least this size with
  * content under SHRINK_GUARD_RATIO of it, unless `allow_shrink` is set: a
@@ -662,7 +672,7 @@ function createSearchTool(): Tool {
     readOnly: true,
     description:
       `Search for a regex INSIDE ONE file's contents and return each match with surrounding context lines (like grep on a single file). ` +
-      `\`path\` MUST be a specific file — this does NOT list directories or find files by name (use fs_glob for that). ` +
+      `\`path\` MUST be a specific file — to search across a directory use fs_grep, and to find files by name use fs_glob. ` +
       `Pattern can be a bare regex body (e.g. "rows_per_cuda_block\\\\s*=") or a /.../flags literal. ` +
       `Default ${DEFAULT_SEARCH_CONTEXT_LINES} lines of context on each side, capped at ${DEFAULT_MAX_SEARCH_MATCHES} matches. ` +
       `Use this to find a definition / call site / config value within a known file instead of reading the whole file. ` +
@@ -779,6 +789,224 @@ function createSearchTool(): Tool {
           pattern: patternArg,
           match_count: matches.length,
           truncated,
+          matches,
+        });
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
+/** Compile a project-relative glob (`*`, `**`, `?`, `[abc]`) into a POSIX-path regex. */
+function compileSimpleGlob(pattern: string): RegExp {
+  const normalized = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
+  const hasSlash = normalized.includes('/');
+  let out = '^';
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (ch === '*') {
+      if (normalized[i + 1] === '*') {
+        if (normalized[i + 2] === '/') { out += '(?:.*/)?'; i += 2; }
+        else { out += '.*'; i += 1; }
+      } else {
+        out += '[^/]*';
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else if (ch === '[') {
+      const end = normalized.indexOf(']', i + 1);
+      if (end > i + 1) {
+        out += normalized.slice(i, end + 1);
+        i = end;
+      } else {
+        out += '\\[';
+      }
+    } else if ('\\^$.|+(){}'.includes(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += '$';
+  return new RegExp(hasSlash ? out : `(?:^|/)${out.slice(1)}`);
+}
+
+function looksBinary(buf: Buffer): boolean {
+  const sample = buf.subarray(0, Math.min(buf.length, 8192));
+  return sample.includes(0);
+}
+
+function createGrepTool(): Tool {
+  return {
+    name: 'fs_grep',
+    readOnly: true,
+    description:
+      `Search for a regex recursively across files in a directory (or a single file) inside the working directory, ` +
+      `returning matches with relative file path, line, column and context lines. ` +
+      `Skips .git, node_modules, dist, target, .turbo, coverage, __pycache__, .venv, binary files and files over 2 MiB by default. ` +
+      `Use this instead of calling fs_search one file at a time across a repository.`,
+    parameters: [
+      { name: 'pattern', type: 'string', description: 'Regex body, or /pattern/flags literal', required: true },
+      { name: 'path', type: 'string', description: 'Working-directory-relative or absolute directory or file to search (default ".")', required: false },
+      { name: 'glob', type: 'string', description: 'Optional glob filter matched against relative paths or basenames, e.g. "*.ts" or "packages/server/**/*.ts"', required: false },
+      { name: 'context_lines', type: 'number', description: 'Lines of context on each side of every match (default 1, max 20).', required: false },
+      { name: 'max_matches', type: 'number', description: `Cap on total matches across all files (default ${DEFAULT_MAX_GREP_MATCHES}, hard cap 500).`, required: false },
+      { name: 'max_files', type: 'number', description: `Cap on files scanned (default ${DEFAULT_MAX_GREP_FILES}, hard cap 10000).`, required: false },
+    ],
+    executor: async (args: Record<string, unknown>) => {
+      const patternArg = String(args.pattern ?? '').trim();
+      if (!patternArg) return fail('"pattern" is required');
+      const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '.';
+      const globArg = typeof args.glob === 'string' && args.glob.trim() ? args.glob.trim() : undefined;
+      if (globArg && (path.isAbsolute(globArg) || globArg.split(/[\\/]+/).includes('..'))) {
+        return fail('Glob filters must stay inside the project working directory.');
+      }
+      const contextLines =
+        typeof args.context_lines === 'number' && args.context_lines >= 0
+          ? Math.min(Math.floor(args.context_lines), 20)
+          : 1;
+      const maxMatches =
+        typeof args.max_matches === 'number' && args.max_matches > 0
+          ? Math.min(Math.floor(args.max_matches), 500)
+          : DEFAULT_MAX_GREP_MATCHES;
+      const maxFiles =
+        typeof args.max_files === 'number' && args.max_files > 0
+          ? Math.min(Math.floor(args.max_files), 10_000)
+          : DEFAULT_MAX_GREP_FILES;
+
+      let re: RegExp;
+      try {
+        re = compileSearchPattern(patternArg);
+      } catch (err) {
+        return fail(`Invalid regex: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      const globRe = globArg ? compileSimpleGlob(globArg) : null;
+      const signal = getToolAbortSignal();
+
+      try {
+        const baseDir = resolveInWorkingDirectory('.');
+        const target = resolveInWorkingDirectory(rawPath);
+        const targetStat = await fs.stat(target);
+
+        type GrepMatch = {
+          path: string;
+          line: number;
+          column: number;
+          match: string;
+          before: string[];
+          after: string[];
+        };
+        const matches: GrepMatch[] = [];
+        let filesSearched = 0;
+        let filesTruncated = false;
+        let matchesTruncated = false;
+        let skippedBinary = 0;
+        let skippedLarge = 0;
+        let skippedLongLine = 0;
+
+        const searchFile = async (absPath: string) => {
+          if (signal?.aborted) throw new Error('Search interrupted.');
+          const rel = path.relative(baseDir, absPath).replace(/\\/g, '/');
+          if (globRe && !globRe.test(rel)) return;
+          if (filesSearched >= maxFiles) { filesTruncated = true; return; }
+          const stat = await fs.stat(absPath).catch(() => null);
+          if (!stat || !stat.isFile()) return;
+          if (stat.size > MAX_GREP_FILE_BYTES) { skippedLarge++; return; }
+          const buf = await fs.readFile(absPath).catch(() => null);
+          if (!buf) return;
+          if (looksBinary(buf)) { skippedBinary++; return; }
+          filesSearched++;
+
+          const lines = buf.toString('utf8').split('\n');
+          const totalLines = lines.length;
+          let longestChars = 0;
+          for (let i = 0; i < totalLines; i++) {
+            if (lines[i].length > longestChars) longestChars = lines[i].length;
+          }
+          if (longestChars >= LONG_SEARCH_LINE) {
+            if (quadraticConstruct(re.source)) { skippedLongLine++; return; }
+            const remaining = maxMatches - matches.length + 1;
+            const hits = await searchInWorker(lines, re, remaining, signal);
+            for (const hit of hits) {
+              if (matches.length >= maxMatches) { matchesTruncated = true; return; }
+              matches.push({
+                path: rel,
+                ...hit,
+                before: lines.slice(Math.max(0, hit.line - 1 - contextLines), hit.line - 1),
+                after: lines.slice(hit.line, hit.line + contextLines),
+              });
+            }
+            return;
+          }
+
+          for (let i = 0; i < totalLines; i++) {
+            re.lastIndex = 0;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(lines[i])) !== null) {
+              if (matches.length >= maxMatches) { matchesTruncated = true; return; }
+              matches.push({
+                path: rel,
+                line: i + 1,
+                column: m.index + 1,
+                match: m[0],
+                before: lines.slice(Math.max(0, i - contextLines), i),
+                after: lines.slice(i + 1, Math.min(totalLines, i + 1 + contextLines)),
+              });
+              if (m.index === re.lastIndex) {
+                const code = lines[i].codePointAt(re.lastIndex);
+                re.lastIndex += re.unicode && code !== undefined && code > 0xffff ? 2 : 1;
+              }
+            }
+          }
+        };
+
+        const walk = async (dir: string) => {
+          if (matchesTruncated || filesTruncated) return;
+          if (signal?.aborted) throw new Error('Search interrupted.');
+          const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+          entries.sort((a, b) => a.name.localeCompare(b.name));
+          for (const entry of entries) {
+            if (matchesTruncated || filesTruncated) return;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              if (DEFAULT_GREP_SKIP_DIRS.has(entry.name)) continue;
+              await walk(full);
+            } else if (entry.isFile()) {
+              await searchFile(full);
+            } else if (entry.isSymbolicLink()) {
+              let safePath: string;
+              try {
+                safePath = resolveInWorkingDirectory(full);
+              } catch {
+                continue;
+              }
+              const st = await fs.stat(safePath).catch(() => null);
+              if (st?.isFile()) await searchFile(safePath);
+            }
+          }
+        };
+
+        if (targetStat.isFile()) {
+          await searchFile(target);
+        } else if (targetStat.isDirectory()) {
+          await walk(target);
+        } else {
+          return fail(`Not a file or directory: ${target}`);
+        }
+
+        return succeed({
+          root: target,
+          pattern: patternArg,
+          ...(globArg ? { glob: globArg } : {}),
+          files_searched: filesSearched,
+          match_count: matches.length,
+          truncated: matchesTruncated || filesTruncated,
+          ...(matchesTruncated ? { matches_truncated: true } : {}),
+          ...(filesTruncated ? { files_truncated: true } : {}),
+          ...(skippedBinary ? { skipped_binary: skippedBinary } : {}),
+          ...(skippedLarge ? { skipped_large: skippedLarge } : {}),
+          ...(skippedLongLine ? { skipped_long_line: skippedLongLine } : {}),
           matches,
         });
       } catch (err) {
@@ -913,6 +1141,7 @@ export function createFileSystemPlugin(): NativePlugin {
   const tools = [
     createReadTool(),
     createSearchTool(),
+    createGrepTool(),
     createWriteTool(),
     createEditTool(),
     createGlobTool(),
@@ -920,13 +1149,13 @@ export function createFileSystemPlugin(): NativePlugin {
   ];
   return {
     name: 'file-system',
-    version: '0.4.0',
+    version: '0.5.0',
     description:
-      'Lightweight, in-process file system tools (read / search / write / edit / glob / change directory). ' +
+      'Lightweight, in-process file system tools (read / search / grep / write / edit / glob / change directory). ' +
       'Provides file:read, file:search, file:write, file:edit, file:list and file:cwd abilities without an MCP server.',
     abilities: {
-      'file:read': ['fs_read', 'fs_search', 'fs_glob'],
-      'file:search': ['fs_search', 'fs_glob'],
+      'file:read': ['fs_read', 'fs_search', 'fs_grep', 'fs_glob'],
+      'file:search': ['fs_search', 'fs_grep', 'fs_glob'],
       'file:write': ['fs_write'],
       'file:edit': ['fs_edit'],
       'file:list': ['fs_glob'],

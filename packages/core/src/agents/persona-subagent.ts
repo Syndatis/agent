@@ -66,7 +66,7 @@ import { createAdhocWorkflowTool } from './adhoc-workflow-tool.js';
 import { wrapToolForDescriptive } from './descriptive-tool.js';
 import { makeExecutorAnswerer } from './human-answerer.js';
 import type { AnswerAsHuman } from './workflow-spawn.js';
-import { createWorkflowTools, type WorkflowToolSpec } from './workflow-tools.js';
+import { createWorkflowTools, resolvePinnedConnectionParams, type WorkflowToolSpec } from './workflow-tools.js';
 import { workflowCanWrite } from './write-capability.js';
 
 const MAX_TRANSIENT_RECOVERIES = 2;
@@ -724,6 +724,10 @@ export async function runPersonaSubagent(
     if (workflows.length > 0) {
       try {
         const specs: WorkflowToolSpec[] = [];
+        const secondaryConnectionId =
+          typeof ConnectionService.resolveDefaultSecondaryConnectionId === 'function'
+            ? await ConnectionService.resolveDefaultSecondaryConnectionId().catch(() => undefined)
+            : undefined;
         for (const wf of workflows) {
           if (!wf?.workflowId) continue;
           const wfConfig = await WorkflowService.getWorkflow(wf.workflowId);
@@ -734,16 +738,12 @@ export async function runPersonaSubagent(
             continue;
           }
           if (options.readOnly && await workflowCanWrite(wfConfig as unknown as { states: Array<Record<string, unknown>> })) continue;
-          const pinnedParams = { ...(wf.pinnedParams ?? {}) };
-          for (const param of wfConfig.inputParameters ?? []) {
-            if (
-              param.type === 'connection' &&
-              typeof pinnedParams[param.name] === 'string' &&
-              !(pinnedParams[param.name] as string).trim()
-            ) {
-              pinnedParams[param.name] = connectionId;
-            }
-          }
+          const pinnedParams = resolvePinnedConnectionParams(
+            wfConfig,
+            wf.pinnedParams,
+            connectionId,
+            secondaryConnectionId,
+          );
           specs.push({ workflowId: wf.workflowId, config: wfConfig, pinnedParams });
         }
         // Stand in for the human at any HITL the workflow raises: a one-shot

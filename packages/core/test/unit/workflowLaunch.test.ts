@@ -78,4 +78,30 @@ describe('the MCP servers a run brings up', () => {
     expect(mcpServersForWorkflow(config, ['pinned'])).toEqual(['pinned']);
     expect(mcpServersForWorkflow({ states: [{ name: 'plain' }] }, ['pinned'])).toEqual([]);
   });
+
+  test('skips MCP servers that require code:activate-project unless the workflow requests it', async () => {
+    vi.spyOn(McpService, 'readServers').mockReturnValue([
+      { name: 'Serena', abilities: { 'code:activate-project': ['activate_project'], 'file:search': ['search_for_pattern'] } },
+      { name: 'plain-search', abilities: { 'file:search': ['grep'] } },
+    ] as never);
+
+    expect(mcpServersForWorkflow({ states: [{ name: 'review', abilities: ['file:search'] }] })).toEqual(['plain-search']);
+    expect(mcpServersForWorkflow({ states: [{ name: 'review', abilities: ['file:search', 'code:activate-project'] }] }))
+      .toEqual(['Serena', 'plain-search']);
+
+    const { AbilityRegistry } = await import('../../src/abilities/AbilityRegistry.js');
+    const registry = new AbilityRegistry();
+    registry.registerServerAbilities('Serena', [
+      { ability: 'code:activate-project', tools: ['activate_project'] },
+      { ability: 'file:search', tools: ['search_for_pattern'] },
+    ]);
+    const noop = async () => 'ok';
+    registry.registerTool({ name: 'activate_project', description: '', parameters: [], executor: noop }, 'Serena', ['code:activate-project']);
+    registry.registerTool({ name: 'search_for_pattern', description: '', parameters: [], executor: noop }, 'Serena', ['file:search']);
+    registry.registerTool({ name: 'fs_grep', description: '', parameters: [], executor: noop }, 'file-system', ['file:search']);
+
+    expect(registry.getToolsForAbilities(['file:search']).map((t) => t.tool.name)).toEqual(['fs_grep']);
+    expect(registry.getToolsForAbilities(['file:search', 'code:activate-project']).map((t) => t.tool.name).sort())
+      .toEqual(['activate_project', 'fs_grep', 'search_for_pattern']);
+  });
 });

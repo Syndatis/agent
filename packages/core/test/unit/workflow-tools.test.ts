@@ -5,7 +5,7 @@ import * as path from 'path';
 import { describe, expect, test, vi } from 'vitest';
 
 import { spawnWorkflowOnExecutor } from '../../src/agents/workflow-spawn.js';
-import { createWorkflowTools } from '../../src/agents/workflow-tools.js';
+import { createWorkflowTools, resolvePinnedConnectionParams } from '../../src/agents/workflow-tools.js';
 import type { StateGraphConfig } from '../../src/types/state-machine.js';
 
 // Mock the spawn helper (hoisted above imports) so the executor's
@@ -83,6 +83,51 @@ describe('createWorkflowTools', () => {
       mainConnection: 'c1', // pinned
       projectFolder: '/proj', // auto-filled from working directory
       query: 'refactor the parser', // from the LLM
+    });
+  });
+
+  test('resolvePinnedConnectionParams uses secondaryConnection default for blank secondaryConnection and keeps explicit pins', () => {
+    const config = wf([
+      { name: 'mainConnection', type: 'connection', required: true },
+      { name: 'secondaryConnection', type: 'connection', required: true },
+      { name: 'tertiaryConnection', type: 'connection', required: false },
+    ]);
+
+    expect(
+      resolvePinnedConnectionParams(
+        config,
+        { mainConnection: '', secondaryConnection: '', tertiaryConnection: '' },
+        'primary',
+        'skeptic',
+      ),
+    ).toEqual({
+      mainConnection: 'primary',
+      secondaryConnection: 'skeptic',
+      tertiaryConnection: 'primary',
+    });
+
+    expect(
+      resolvePinnedConnectionParams(
+        config,
+        { mainConnection: '', secondaryConnection: 'pinned-skeptic' },
+        'primary',
+        'default-skeptic',
+      ),
+    ).toEqual({
+      mainConnection: 'primary',
+      secondaryConnection: 'pinned-skeptic',
+    });
+
+    expect(
+      resolvePinnedConnectionParams(
+        config,
+        { mainConnection: '', secondaryConnection: '' },
+        'primary',
+        undefined,
+      ),
+    ).toEqual({
+      mainConnection: 'primary',
+      secondaryConnection: 'primary',
     });
   });
 });

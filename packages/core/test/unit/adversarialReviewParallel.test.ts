@@ -54,7 +54,12 @@ interface Seen {
  * read off the tools it is offered. Each answer takes a little while, so
  * requests from concurrent angles overlap.
  */
-function installFakeModel(seen: Seen[], inFlight: { now: number; max: number; angles: Set<string>; maxAngles: number }) {
+function installFakeModel(
+  seen: Seen[],
+  inFlight: { now: number; max: number; angles: Set<string>; maxAngles: number },
+  options?: { skepticRaisesOnAngle?: string; proverPrompts?: string[] },
+) {
+  const raisedOnce = new Set<string>();
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     const body = JSON.parse(String(init?.body)) as {
@@ -70,18 +75,31 @@ function installFakeModel(seen: Seen[], inFlight: { now: number; max: number; an
     const d = { wfDescription: 'test step' };
     if (offered.has('angles_ready')) {
       calls.push({ name: 'memory_set', args: { ...d, key: 'angles', value: JSON.stringify(ANGLES) } });
-      calls.push({ name: 'angles_ready', args: { ...d, changeSummary: 'a change' } });
+      calls.push({ name: 'memory_set', args: { ...d, key: 'changeSummary', value: 'a change' } });
+      calls.push({ name: 'angles_ready', args: d });
     } else if (offered.has('submit_candidates')) {
       calls.push({ name: 'submit_candidates', args: { ...d, candidates: `candidate for ${angle}` } });
     } else if (offered.has('submit_proof')) {
+      if (angle === options?.skepticRaisesOnAngle) options?.proverPrompts?.push(text);
       calls.push({ name: 'submit_proof', args: { ...d, proverCase: `proof for ${angle}` } });
     } else if (offered.has('submit_rebuttal')) {
-      calls.push({ name: 'submit_rebuttal', args: { ...d, skepticCase: `rebuttal for ${angle}`, agreed: true } });
+      if (angle && angle === options?.skepticRaisesOnAngle && !raisedOnce.has(angle)) {
+        raisedOnce.add(angle);
+        // Even if the skeptic passes agreed: true alongside newCandidates, the decision must loop.
+        calls.push({
+          name: 'submit_rebuttal',
+          args: { ...d, skepticCase: `rebuttal for ${angle}`, agreed: true, newCandidates: `skeptic-found bug in ${angle}` },
+        });
+      } else {
+        calls.push({ name: 'submit_rebuttal', args: { ...d, skepticCase: `rebuttal for ${angle}`, agreed: true } });
+      }
     } else if (offered.has('next') && indexMatch) {
       calls.push({ name: 'memory_set', args: { ...d, key: `finding_${indexMatch[1]}`, value: `settled ${angle}` } });
       calls.push({ name: 'next', args: d });
+    } else if (offered.has('submit_crosscheck')) {
+      calls.push({ name: 'submit_crosscheck', args: { ...d, crossCheckFindings: `crosschecked: ${text.match(/settled \w+/g)?.join(', ')}` } });
     } else if (offered.has('submit_review')) {
-      calls.push({ name: 'submit_review', args: { ...d, review: `merged: ${text.match(/settled \w+/g)?.join(', ')}` } });
+      calls.push({ name: 'submit_review', args: { ...d, review: `merged: ${text.match(/settled \w+/g)?.join(', ')} | ${text.includes('crosschecked:') ? 'has-crosscheck' : 'no-crosscheck'}` } });
     }
     const tool = calls[calls.length - 1]?.name ?? '(text)';
     seen.push({ host: new URL(url).host, tool, angle });
@@ -170,12 +188,51 @@ describe('adversarial-review with parallel angles', () => {
     expect(inFlight.maxAngles).toBeGreaterThanOrEqual(2);
     expect(inFlight.max).toBeLessThanOrEqual(3);
 
-    // The skeptic ran on the secondary connection; everything else on main.
+    // The skeptic and cross-check ran on the secondary connection; everything else on main.
     expect(seen.filter((s) => s.tool === 'submit_rebuttal').every((s) => s.host === 'secondary.local')).toBe(true);
+    expect(seen.filter((s) => s.tool === 'submit_crosscheck')).toHaveLength(1);
+    expect(seen.filter((s) => s.tool === 'submit_crosscheck').every((s) => s.host === 'secondary.local')).toBe(true);
     expect(seen.filter((s) => s.tool === 'submit_proof').every((s) => s.host === 'main.local')).toBe(true);
 
-    // The merge saw every angle's finding.
+    // The merge saw every angle's finding and the cross-check result.
     const review = String(agent.getStateParameters().get('review') ?? '');
     for (const a of ANGLES) expect(review).toContain(`settled ${a.name}`);
+    expect(review).toContain('has-crosscheck');
+  }, 60_000);
+
+  it('loops back to prove with appended candidates when the skeptic raises newCandidates', async () => {
+    const seen: Seen[] = [];
+    const inFlight = { now: 0, max: 0, angles: new Set<string>(), maxAngles: 0 };
+    const proverPrompts: string[] = [];
+    installFakeModel(seen, inFlight, { skepticRaisesOnAngle: 'api', proverPrompts });
+
+    const { StateBasedAgentFactory } = await import('../../src/agents/StateBasedAgentFactory.js');
+    const config = loadWorkflow();
+    const inputs = {
+      projectFolder: process.cwd(),
+      query: 'Review the change.',
+      mainConnection: 'main',
+      secondaryConnection: 'secondary',
+      maxDebateRounds: 3,
+    };
+    const base = new OpenAILLMExecutor(CONNECTIONS.main.baseUrl!, 'k');
+    base.setAutoPerformTool(true);
+    const agent = new StateBasedAgentFactory().createAgent(config, {
+      executor: base,
+      tools: [],
+      initialParams: inputs,
+      defaultConnection: CONNECTIONS.main,
+      descriptiveMode: true,
+    });
+
+    await agent.execute(inputs);
+
+    // `api` ran two prove/skeptic rounds; the second prove prompt saw the skeptic's new candidate.
+    expect(seen.filter((s) => s.angle === 'api' && s.tool === 'submit_proof')).toHaveLength(2);
+    expect(seen.filter((s) => s.angle === 'api' && s.tool === 'submit_rebuttal')).toHaveLength(2);
+    expect(proverPrompts).toHaveLength(2);
+    expect(proverPrompts[1]).toContain('skeptic-found bug in api');
+    // Other angles still settled in one round.
+    expect(seen.filter((s) => s.angle === 'bounds' && s.tool === 'submit_proof')).toHaveLength(1);
   }, 60_000);
 });

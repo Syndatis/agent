@@ -13,6 +13,7 @@
   "nativePlugins": [
     "web-access",
     "file-system",
+    "git-read",
     "shell-exec",
     "code-structure",
     "project-notes",

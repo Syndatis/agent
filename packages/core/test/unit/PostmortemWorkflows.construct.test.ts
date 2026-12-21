@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { describe, it, expect } from 'vitest';
 
 import { StateBasedAgentFactory } from '../../src/agents/StateBasedAgentFactory';
+import { workflowCanWrite } from '../../src/agents/write-capability';
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor';
 import { Response } from '../../src/classes/LLMExecutor';
 import type { StateGraphConfig } from '../../src/types/state-machine';
@@ -80,7 +81,7 @@ describe('implementation-planner.json', () => {
 });
 
 describe('adversarial-review.json', () => {
-  it('builds into a valid StateMachineAgent', () => {
+  it('builds into a valid StateMachineAgent', async () => {
     const config = load('adversarial-review');
     expect(config.initialState).toBe('planAngles');
 
@@ -88,24 +89,30 @@ describe('adversarial-review.json', () => {
     const agent = factory.createAgent(config, { executor: new NoopExecutor() as any });
     expect(agent.getCurrentState()).toBe('planAngles');
 
-    // The whole review is read-only — no state may write files or run edits.
-    // shell:exec IS allowed (git diff, running the build to observe), but no
-    // file:write / file:edit anywhere.
+    // The whole review is read-only — no state may write files, edit code, or
+    // run a shell (read-only git inspection uses `git:read`), so read-only
+    // subagents can invoke it.
+    expect(await workflowCanWrite(config as unknown as { states: Array<Record<string, unknown>> })).toBe(false);
     for (const s of config.states) {
       const abilities = ((s as any).abilities ?? []) as string[];
       expect(abilities).not.toContain('file:write');
       expect(abilities).not.toContain('file:edit');
       expect(abilities).not.toContain('file:structured_write');
+      expect(abilities).not.toContain('shell:exec');
     }
 
-    // Angles are chosen dynamically, then looped over.
+    // Angles are chosen dynamically, looped over, and followed by a cross-angle check before merge.
     const loop = config.states.find((s) => s.name === 'reviewAngles');
     expect(loop?.type).toBe('Foreach');
     if (loop && loop.type === 'Foreach') {
       expect(loop.repeatTransition).toBe('angleReview');
-      expect(loop.finishTransition).toBe('merge');
+      expect(loop.finishTransition).toBe('crossCheck');
       expect(loop.iteratorParam).toBe('angle');
     }
+    const crossCheck = config.states.find((s) => s.name === 'crossCheck');
+    expect(crossCheck?.type).toBe('Operation');
+    expect((crossCheck as any).connectionId).toBe('${secondaryConnection}');
+    expect((crossCheck as any).targetState).toBe('merge');
 
     // The prover/skeptic debate is a real loop: the decision can send control
     // back to `prove` for another round, and prover vs skeptic run on
@@ -120,9 +127,13 @@ describe('adversarial-review.json', () => {
     const skeptic = config.states.find((s) => s.name === 'skeptic');
     expect((prover as any).connectionId).toBe('${mainConnection}');
     expect((skeptic as any).connectionId).toBe('${secondaryConnection}');
+    expect((skeptic as any).requiredParams.map((p: any) => p.name)).toContain('newCandidates');
 
-    // Both roles can reach the internet to verify library behaviour.
-    expect((skeptic as any).abilities).toContain('internet:fetch');
+    // Inner review/debate/cross-check states have internet, KB read, and read-only git access.
+    for (const stateName of ['planAngles', 'angleReview', 'prove', 'skeptic', 'crossCheck']) {
+      const st = config.states.find((s) => s.name === stateName) as any;
+      expect(st.abilities, stateName).toEqual(expect.arrayContaining(['internet:fetch', 'knowledge:read', 'git:read']));
+    }
 
     expect(config.outputParameters?.map((p) => p.name)).toEqual(['review']);
   });

@@ -1,7 +1,8 @@
 /** Our tool names that duplicate what Claude Code and Codex provide themselves; neither CLI is handed them. */
 export const CLI_DUPLICATED_SYNDATIS_TOOLS = new Set([
-  // file-system plugin: the CLIs read, write, edit, grep and glob files themselves.
-  'fs_read', 'fs_write', 'fs_edit', 'fs_search', 'fs_glob',
+  // file-system and git-read plugins: the CLIs read, write, edit, grep, glob and inspect git themselves.
+  'fs_read', 'fs_write', 'fs_edit', 'fs_search', 'fs_grep', 'fs_glob',
+  'git_status', 'git_diff', 'git_log',
   // shell-exec plugin: Bash / exec_command already run commands.
   'shell_exec',
   // Harness file search and command/HTTP runners are covered by glob, grep and shell.

@@ -1,7 +1,7 @@
 {
   "name": "adversarial-review",
-  "description": "A read-only adversarial code review. A lead reads the code and the modifications and picks several distinct angles of attack; each angle gets its own review, then a prover/skeptic debate — the prover argues each candidate issue is real (with a concrete failure scenario, verified against the code and, where relevant, the actual library behaviour online), the skeptic tries to refute it, and they iterate until they agree or hit a round cap. The surviving issues from every angle are merged into one review. Nothing is modified. Has internet access to check patterns and library contracts against real docs.",
-  "version": "1.0.0",
+  "description": "A read-only adversarial code review. A lead inspects the real diff, code and prior reports, picks distinct angles of attack, runs parallel per-angle prover/skeptic debates (where the skeptic can also raise newly discovered candidates), runs a cross-angle contradiction and boundary check on the skeptic connection, and merges all surviving issues into one review. Nothing is modified.",
+  "version": "2.0.0",
   "initialState": "planAngles",
   "descriptiveModeDefault": true,
   "defaultHistoryMode": "clear",
@@ -34,7 +34,7 @@
       "name": "secondaryConnection",
       "type": "connection",
       "label": "Skeptic connection",
-      "description": "Connection id for the skeptic model that tries to refute the prover. A different model here makes the debate genuinely adversarial; leave equal to the main connection to run both roles on one model.",
+      "description": "Connection id for the skeptic and cross-check model that tries to refute the prover and catches cross-angle contradictions. A different model here makes the debate genuinely adversarial; leave equal to the main connection to run both roles on one model.",
       "required": true
     },
     {
@@ -50,26 +50,27 @@
     {
       "name": "review",
       "type": "string",
-      "description": "The merged adversarial review: the issues that survived the debate across every angle, plus what was examined and cleared."
+      "description": "The merged adversarial review: the issues that survived the debate and cross-check across every angle, plus what was examined and cleared."
     }
   ],
   "states": [
     {
       "type": "SimpleTask",
       "name": "planAngles",
-      "description": "The lead reads the code and the modifications and chooses the angles of attack.",
+      "description": "The lead reads the actual diff, code and prior reports, then chooses the angles of attack.",
       "connectionId": "${mainConnection}",
       "abilities": [
         "file:read",
         "file:search",
         "file:list",
         "file:structured_read",
+        "git:read",
         "internet:search",
         "internet:fetch",
         "memory:write",
         "knowledge:read"
       ],
-      "prompt": "You are the lead of an adversarial code review. Project directory: ${projectFolder}\n\nWhat to review:\n${query}\n\nRead the code and the modifications supplied in the request using the read-only file tools. Then decide the ANGLES OF ATTACK — the distinct, non-overlapping perspectives from which this code is most likely to fail and is therefore worth reviewing. Pick as many as the code warrants, between 2 and 6. Choose angles that actually fit THIS code rather than a generic list; examples of the kind of thing an angle is: concurrency & data races, error/failure handling, input validation & untrusted data, resource lifecycle & leaks, API/contract misuse, security, correctness of the core algorithm, backwards compatibility.\n\nWhen you have chosen:\n1. Call `memory_set(\"angles\", ...)` with a JSON array of angle objects, each `{ \"name\": \"<short angle name>\", \"focus\": \"<one sentence on what to scrutinise from this angle in THIS code>\" }`.\n2. Call `memory_set(\"changeSummary\", ...)` with a short plain-text summary of what the modifications actually change, so each angle's reviewer does not have to re-derive it.\n\nThen take the `angles_ready` transition. This review is READ-ONLY — do not modify anything.\n\nKnowledge base: before relying on how a library, tool or API behaves, ask the shared knowledge base: one or two `kb_query` questions, then `kb_get` for the hits you need.",
+      "prompt": "You are the lead of an adversarial code review. Project directory: ${projectFolder}\n\nWhat to review:\n${query}\n\nInspect the actual changes first using `git_status`, `git_diff` (start with `stat_only: true` on large diffs), `git_log`, `fs_grep`, and `fs_read` — do not rely only on an implementation plan or summary. Also check relevant prior research reports in `.synagent/reports/` (if any) and the shared knowledge base (`kb_query`, then `kb_get` for the hits you need) to see whether operational caveats or upstream contracts were dropped between research and implementation.\n\nDecide the ANGLES OF ATTACK — the distinct perspectives from which this code is most likely to fail. Pick between 2 and 6 angles that fit THIS code rather than a generic list. Whenever relevant to the change, make sure your angles cover:\n- **Caller & deployment topology:** every caller of modified boundaries (interactive chats, unattended delegated runs, background jobs, remote web/mobile clients, headless vs desktop hosts, inherited environment variables).\n- **External protocol & fixture parity:** verify exact wire names, prefixes, error codes, and defaults against real upstream source/docs — never treat a fake test fixture as proof of upstream behaviour.\n- **Security / permission boundaries end to end:** trace every fallback or gate all the way to its callers.\n- **Concurrency, lifecycle, dead code & doc drift:** races in setup/updates/teardown, orphaned helpers or stale wording across the whole repository (use `fs_grep`).\n\nWhen you have chosen:\n1. Call `memory_set(\"angles\", ...)` with a JSON array of angle objects, each `{ \"name\": \"<short angle name>\", \"focus\": \"<one sentence on what to scrutinise from this angle in THIS code>\" }`.\n2. Call `memory_set(\"changeSummary\", ...)` with a concise plain-text summary of the actual diff (key modified/added/deleted files, invariants to check, and any upstream/research caveats), so each angle reviewer starts grounded in the real diff.\n\nThen take the `angles_ready` transition. This review is READ-ONLY — do not modify anything.",
       "transitions": [
         {
           "name": "angles_ready",
@@ -81,7 +82,7 @@
     {
       "type": "Foreach",
       "name": "reviewAngles",
-      "description": "Review the code once per chosen angle, each with its own prover/skeptic debate. Angles are independent, so they run concurrently — up to the connection's maxParallel at a time — each from a snapshot of the workflow's params (so one angle's debate round and verdict never leak into the next) and each with its own prover and skeptic connections. Each angle writes its settled findings to memory under finding_<index>.",
+      "description": "Review the code once per chosen angle, each with its own prover/skeptic debate. Angles run concurrently up to the connection's maxParallel, each from a snapshot of workflow params and writing its settled findings to memory under finding_<index>.",
       "collectionProvider": {
         "type": "expression",
         "expression": "JSON.parse(memory['angles'] || '[]')",
@@ -90,7 +91,7 @@
       "iteratorParam": "angle",
       "indexParam": "angleIndex",
       "repeatTransition": "angleReview",
-      "finishTransition": "merge",
+      "finishTransition": "crossCheck",
       "parallel": true
     },
     {
@@ -103,10 +104,12 @@
         "file:search",
         "file:list",
         "file:structured_read",
+        "git:read",
         "internet:search",
-        "internet:fetch"
+        "internet:fetch",
+        "knowledge:read"
       ],
-      "prompt": "You are reviewing code from ONE angle. Project directory: ${projectFolder}\n\nAngle: ${angle}\n\nWhat changed:\n${changeSummary}\n\nOriginal review request (for scope):\n${query}\n\nRead the relevant files and modifications and, FROM THIS ANGLE ONLY, find candidate issues — bugs, risks, or violations that this angle is meant to catch. Be concrete: for each, give the file and line, what is wrong, and under what conditions it goes wrong. Do not water them down; this is the phase where you cast a wide net — the debate that follows will keep only the ones that hold up. This is READ-ONLY: do not modify anything.\n\nCall `submit_candidates` with `candidates` = your list of candidate issues (empty is a legitimate answer if this angle genuinely finds nothing).",
+      "prompt": "You are reviewing code from ONE angle. Project directory: ${projectFolder}\n\nAngle: ${angle}\n\nWhat changed:\n${changeSummary}\n\nOriginal review request (for scope):\n${query}\n\nInspect the relevant files and diffs (`git_diff`, `fs_grep`, `fs_read`, `kb_query`/`kb_get`) and find candidate issues from this angle. Be concrete: give file:line, what is wrong, and the exact condition under which it fails. Cast a wide net — the debate that follows keeps only what holds up.\n\nImportant:\n- Use `fs_grep` for repo-wide sweeps (callers, dead symbols, stale wording) instead of guessing paths one by one.\n- Never treat a fake test fixture as evidence of how an external tool or protocol behaves; check real upstream docs/source or the knowledge base.\n- If you uncover a REAL production defect while working this angle (for example, a test-angle check revealing that production code misses a real wire prefix or error code), check the production code directly and report it as a concrete candidate bug at its real severity — never bury a live bug as a hypothetical test nit.\n\nThis is READ-ONLY: do not modify anything. Call `submit_candidates` with `candidates` = your list of candidate issues (empty is legitimate if this angle finds nothing).",
       "requiredTransition": "submit_candidates",
       "requiredParams": [
         {
@@ -128,10 +131,12 @@
         "file:search",
         "file:list",
         "file:structured_read",
+        "git:read",
         "internet:search",
-        "internet:fetch"
+        "internet:fetch",
+        "knowledge:read"
       ],
-      "prompt": "You are the PROVER in an adversarial review of ${projectFolder}, working the angle: ${angle}\n\nCandidate issues raised by the review:\n${candidates}\n\nThe skeptic's rebuttal from the previous round (empty on the first round — answer it if present):\n${skepticCase || '(none yet)'}\n\nFor each candidate you still believe is a REAL issue, PROVE it: cite the exact code, construct a concrete failure scenario (specific inputs or state → the wrong outcome), and where the issue depends on how a library, API, or language feature actually behaves, VERIFY that behaviour against real documentation on the internet rather than assuming it. Drop any candidate you can no longer defend, and say you dropped it. If the skeptic refuted something and you now agree, concede it explicitly.\n\nCall `submit_proof` with `proverCase` = the issues you still assert, each with its proof and failure scenario, plus a short note of anything you conceded.",
+      "prompt": "You are the PROVER in an adversarial review of ${projectFolder}, working the angle: ${angle}\n\nWhat changed:\n${changeSummary}\n\nOriginal review request (for scope):\n${query}\n\nCandidate issues to evaluate (including any newly raised by the skeptic in a prior round):\n${candidates}\n\nThe skeptic's rebuttal from the previous round (empty on the first round — answer it if present):\n${skepticCase || '(none yet)'}\n\nFor each candidate you still believe is a REAL issue, PROVE it: cite the exact code, trace every caller across the boundary (interactive, unattended delegated, remote/headless) when a claim depends on a gate or fallback, construct a concrete failure scenario (specific inputs or state -> the wrong outcome), and verify external library/API behaviour against real docs/source or the knowledge base (`kb_query`/`kb_get`) rather than assuming it. Drop any candidate you can no longer defend, and concede explicitly anything the skeptic refuted.\n\nCall `submit_proof` with `proverCase` = the issues you still assert, each with its proof, failure scenario and any boundary assumptions, plus a short note of anything you conceded.",
       "requiredTransition": "submit_proof",
       "requiredParams": [
         {
@@ -146,17 +151,19 @@
     {
       "type": "Operation",
       "name": "skeptic",
-      "description": "The skeptic tries to refute the prover's issues.",
+      "description": "The skeptic tries to refute the prover's issues and can surface newly discovered bugs.",
       "connectionId": "${secondaryConnection}",
       "abilities": [
         "file:read",
         "file:search",
         "file:list",
         "file:structured_read",
+        "git:read",
         "internet:search",
-        "internet:fetch"
+        "internet:fetch",
+        "knowledge:read"
       ],
-      "prompt": "You are the SKEPTIC in an adversarial review of ${projectFolder}, working the angle: ${angle}\n\nThe prover asserts these issues are real:\n${proverCase}\n\nTry to REFUTE each one. An issue does not survive if: the dangerous input cannot actually reach the code, it is already guarded elsewhere, the prover misread the control flow or the types, the behaviour is intended and correct, or the prover's claim about a library/API is wrong. Read the actual code to check, and where the claim rests on how a library or API behaves, verify that behaviour against real documentation on the internet — do not refute or concede from memory. Concede the ones that genuinely hold.\n\nCall `submit_rebuttal` with:\n- `skepticCase` = your rebuttal of each asserted issue (refuted, or conceded and why).\n- `agreed` = true ONLY when you and the prover now agree on the exact set of real issues — including agreeing that there are none.",
+      "prompt": "You are the SKEPTIC in an adversarial review of ${projectFolder}, working the angle: ${angle}\n\nWhat changed:\n${changeSummary}\n\nOriginal review request (for scope):\n${query}\n\nThe prover asserts these issues are real:\n${proverCase}\n\nTry to REFUTE each one. An issue does not survive if: the dangerous input cannot reach the code, it is already guarded elsewhere, the prover misread control flow or types, the behaviour is intended and correct, or the prover's claim about a library/API is wrong. Read the actual code (`fs_read`, `fs_grep`, `git_diff`), and verify external library/API behaviour against real docs/source or the knowledge base (`kb_query`/`kb_get`) — do not refute or concede from memory. Concede the ones that genuinely hold.\n\nIf verifying the code or upstream docs reveals a DIFFERENT real bug that the prover missed (for example, a mismatched prefix, an unhandled error code, or an unattended caller that auto-approves a gate), do NOT silently drop it: report it in `newCandidates` with file:line and its concrete failure scenario so the debate evaluates it.\n\nCall `submit_rebuttal` with:\n- `skepticCase` = your rebuttal of each asserted issue (refuted, or conceded and why).\n- `agreed` = true ONLY when you and the prover agree on the exact set of real issues AND `newCandidates` is empty.\n- `newCandidates` = optional newly discovered concrete candidate bugs for another round (omit or leave empty if none).",
       "requiredTransition": "submit_rebuttal",
       "requiredParams": [
         {
@@ -168,8 +175,14 @@
         {
           "name": "agreed",
           "type": "boolean",
-          "description": "True only if prover and skeptic now agree on the exact set of real issues (an empty set counts).",
+          "description": "True only if prover and skeptic agree on the exact set of real issues and no newCandidates were raised.",
           "required": true
+        },
+        {
+          "name": "newCandidates",
+          "type": "string",
+          "description": "Optional newly discovered concrete candidate bugs (file:line + failure scenario) spotted while verifying the prover's claims. Leave empty if none.",
+          "required": false
         }
       ],
       "targetState": "debateDecision"
@@ -177,21 +190,23 @@
     {
       "type": "Decision",
       "name": "debateDecision",
-      "description": "Settle the angle when prover and skeptic agree or the round cap is reached; otherwise run another prover/skeptic round.",
+      "description": "Settle the angle when prover and skeptic agree (with no new skeptic candidates) or the round cap is reached; otherwise run another prover/skeptic round.",
       "mode": "auto",
       "transitions": [
         {
           "name": "settle",
           "target": "recordAngle",
-          "description": "The two sides agree, or the round cap was hit — settle this angle.",
-          "condition": "params.get('agreed') === true || (params.get('debateRound') || 1) >= (params.get('maxDebateRounds') || 3)"
+          "description": "The two sides agree with no new candidates, or the round cap was hit — settle this angle.",
+          "condition": "(params.get('agreed') === true && !(params.get('newCandidates') && String(params.get('newCandidates')).trim())) || (params.get('debateRound') || 1) >= (params.get('maxDebateRounds') || 3)"
         },
         {
           "name": "another_round",
           "target": "prove",
-          "description": "Not yet agreed — run another prover/skeptic round.",
+          "description": "Not yet agreed, or the skeptic raised new candidates — run another prover/skeptic round.",
           "parameterMappings": {
-            "debateRound": "(params.get('debateRound') || 1) + 1"
+            "debateRound": "(params.get('debateRound') || 1) + 1",
+            "candidates": "(params.get('newCandidates') && String(params.get('newCandidates')).trim()) ? String(params.get('candidates') || '') + '\\n\\nAdditional candidates raised by the skeptic:\\n' + String(params.get('newCandidates')).trim() : String(params.get('candidates') || '')",
+            "newCandidates": "''"
           }
         }
       ]
@@ -199,12 +214,12 @@
     {
       "type": "SimpleTask",
       "name": "recordAngle",
-      "description": "Record this angle's settled findings to memory, keyed by the angle index.",
+      "description": "Record this angle's settled findings, boundary assumptions and any unresolved items to memory, keyed by the angle index.",
       "connectionId": "${mainConnection}",
       "abilities": [
         "memory:write"
       ],
-      "prompt": "Record the settled outcome of the adversarial debate for one angle.\n\nAngle (index ${angleIndex}): ${angle}\n\nAgreement reached: ${agreed}\nProver's final case:\n${proverCase}\n\nSkeptic's final rebuttal:\n${skepticCase}\n\nWrite the SETTLED findings for this angle: the issues BOTH sides accept as real — each with file:line, the concrete failure scenario, and a severity (critical / high / medium / low) — and, briefly, the candidates that were refuted, so a later phase does not resurrect them. If the debate ended by hitting the round cap without agreement, say so and mark the still-contested issues as unresolved rather than confirmed.\n\nCall `memory_set(\"finding_${angleIndex}\", ...)` with that written up as the value (include the angle name so the merge can attribute it). Then take the `next` transition.",
+      "prompt": "Record the settled outcome of the adversarial debate for one angle.\n\nAngle (index ${angleIndex}): ${angle}\n\nAgreement reached: ${agreed}\nProver's final case:\n${proverCase}\n\nSkeptic's final rebuttal:\n${skepticCase}\n\nLate candidates raised by the skeptic on the final round (if any):\n${newCandidates || '(none)'}\n\nWrite the SETTLED findings for this angle:\n1. Issues BOTH sides accept as real — each with file:line, concrete failure scenario, and severity (critical / high / medium / low).\n2. Key boundary assumptions this angle relied on (for example, \"read-only safety relies on the session gate rejecting out-of-directory calls\" or \"MCP tool names use prefix X\"), so the cross-angle check can verify them against every other angle.\n3. Briefly, candidates that were refuted, so a later phase does not resurrect them.\n4. If the round cap was hit without agreement or with late `newCandidates`, mark those contested/unverified issues as UNRESOLVED rather than confirmed.\n\nCall `memory_set(\"finding_${angleIndex}\", ...)` with that written up as the value (include the angle name so cross-check and merge can attribute it). Then take the `next` transition.",
       "transitions": [
         {
           "name": "next",
@@ -215,24 +230,53 @@
     },
     {
       "type": "Operation",
+      "name": "crossCheck",
+      "description": "The secondary model checks all per-angle findings for cross-angle contradictions, broken cross-boundary invariants, and buried production bugs.",
+      "connectionId": "${secondaryConnection}",
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "git:read",
+        "internet:search",
+        "internet:fetch",
+        "knowledge:read"
+      ],
+      "prompt": "You are running the CROSS-ANGLE CHECK for the adversarial review of ${projectFolder}.\n\nOriginal review request:\n${query}\n\nWhat changed:\n${changeSummary}\n\nEvery angle has recorded its settled findings and boundary assumptions to memory. All memory:\n$memory()\n\nYour job is to catch what isolated angles miss. Actively check ALL THREE classes of cross-angle failure, verifying against the real code (`fs_read`, `fs_grep`, `git_diff`), upstream docs, or the knowledge base (`kb_query`/`kb_get`):\n1. **Contradictions between angles:** Compare facts stated across `finding_0`, `finding_1`, … (including \"Checked and found sound\" and low-severity notes). Whenever two angles disagree on a protocol detail, prefix, error code, or invariant, check the actual source/docs and establish ground truth.\n2. **Cross-boundary invariant breaks:** Whenever one angle assumed a gate, fallback, or caller behaves safely (for example, \"sends unsafe calls to the session gate\"), check what another angle found — and check the code directly — for EVERY caller of that boundary (interactive chat, unattended delegated run, background task, remote web/mobile client, desktop vs headless host).\n3. **Buried production bugs:** Inspect every \"hypothetical\" note in test/fixture findings or low-severity observations (e.g. \"if production code misses X, the test would not catch it\") and check the production code directly. If the production code actually misses X, promote it to a concrete bug with its real severity.\n\nDo NOT re-litigate settled findings unless a cross-angle contradiction or caller check changes them. Modify nothing.\n\nCall `submit_crosscheck` with `crossCheckFindings` = every newly discovered or promoted issue and every resolved contradiction (with file:line, concrete failure scenario, and severity), or state explicitly that no cross-angle issues were found.",
+      "requiredTransition": "submit_crosscheck",
+      "requiredParams": [
+        {
+          "name": "crossCheckFindings",
+          "type": "string",
+          "description": "Cross-angle contradictions resolved, cross-boundary bugs found, and buried production bugs promoted — or an explicit statement that none were found.",
+          "required": true
+        }
+      ],
+      "targetState": "merge"
+    },
+    {
+      "type": "Operation",
       "name": "merge",
-      "description": "The lead merges every angle's settled findings into one review.",
+      "description": "The lead merges every angle's settled findings and cross-check findings into one coherent review.",
       "connectionId": "${mainConnection}",
       "abilities": [
         "file:read",
+        "file:search",
         "file:structured_read",
+        "git:read",
         "internet:search",
         "internet:fetch",
         "knowledge:read",
         "knowledge:write"
       ],
-      "prompt": "You are the lead, closing out the adversarial review of ${projectFolder}.\n\nOriginal review request:\n${query}\n\nEvery angle recorded its settled findings to memory. All memory:\n$memory()\n\nMerge the per-angle findings (the `finding_0`, `finding_1`, … keys) into ONE coherent review:\n- De-duplicate issues that more than one angle found; keep the clearest statement of each.\n- Order by severity, worst first.\n- For each surviving issue: the file:line, the concrete failure scenario the debate established, the severity, and the direction of the fix (not a full patch — this review is read-only).\n- Separate any issues that ended UNRESOLVED (round cap hit without agreement) into their own section, marked as needing a human call.\n- Close with what was examined: the angles covered, and which of them found nothing — a clean angle is a result worth stating.\n\nWrite that review as your answer, AND call `submit_review` with `review` set to the same text so it can be returned to the caller. Modify nothing.\n\nKnowledge base: record what you established here as the Knowledge base section of your instructions says: one claim per entry with `kb_add`, or `kb_update` a close match with the reason. Measurements and run results are records, not claims; run state stays in memory (`memory_set`).",
+      "prompt": "You are the lead, closing out the adversarial review of ${projectFolder}.\n\nOriginal review request:\n${query}\n\nConnections used: prover/lead = `${mainConnection}`, skeptic/cross-check = `${secondaryConnection}`.\n\nEvery angle recorded its settled findings to memory. All memory:\n$memory()\n\nCross-angle check findings:\n${crossCheckFindings}\n\nMerge the per-angle findings (`finding_0`, `finding_1`, …) AND the cross-angle check findings into ONE coherent review:\n- Start with a concise `**Models:**` line naming the prover/lead connection (`${mainConnection}`) and the skeptic/cross-check connection (`${secondaryConnection}`). If both are identical (or empty), add an explicit warning right below it: `> Warning: prover and skeptic ran on the same connection (`${mainConnection}`); set DEFAULT_SECONDARY_CONNECTION_ID or pin secondaryConnection on the Reviewer persona for an independent skeptic.`\n- De-duplicate issues that more than one angle found; keep the clearest statement of each. Never leave contradictory statements from two angles unresolved in the report.\n- Order by severity, worst first.\n- For each surviving issue: the file:line, the concrete failure scenario established, the severity, and the direction of the fix (not a full patch — this review is read-only). For security or permission-boundary findings, never suggest a doc-only resolution without verifying whether any caller (such as unattended read-only delegation) still relies on code enforcement.\n- Separate any issues that ended UNRESOLVED (round cap hit without agreement or unverified late skeptic candidates) into their own section, marked as needing a human call.\n- Close with what was examined: the angles covered, what the cross-angle check verified, and which angles found nothing — a clean angle is a result worth stating.\n\nWrite that review as your answer, AND call `submit_review` with `review` set to the same text so it can be returned to the caller. Modify nothing.\n\nKnowledge base: record durable facts you established here as the Knowledge base section of your instructions says: one claim per entry with `kb_add`, or `kb_update` a close match with the reason. Measurements and run results are records, not claims; run state stays in memory (`memory_set`).",
       "requiredTransition": "submit_review",
       "requiredParams": [
         {
           "name": "review",
           "type": "string",
-          "description": "The merged adversarial review across all angles.",
+          "description": "The merged adversarial review across all angles and cross-check.",
           "required": true
         }
       ],
@@ -245,7 +289,7 @@
       "outputParams": [
         "review"
       ],
-      "successMessage": "Adversarial review complete — findings merged across all angles (no files changed)."
+      "successMessage": "Adversarial review complete — findings merged across all angles and cross-check (no files changed)."
     }
   ]
 }

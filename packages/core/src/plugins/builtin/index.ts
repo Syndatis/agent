@@ -6,6 +6,7 @@ import { createCodeStructurePlugin } from './code-structure/index.js';
 import { createDeliverablesPlugin } from './deliverables/index.js';
 import { createDiskCleanupPlugin } from './disk-cleanup/index.js';
 import { createFileSystemPlugin } from './file-system/index.js';
+import { createGitReadPlugin } from './git-read/index.js';
 import { createHardwareQueuePlugin } from './hardware-queue/index.js';
 import { createKnowledgeBasePlugin } from './knowledge-base/index.js';
 import { createProjectNotesPlugin } from './project-notes/index.js';
@@ -20,6 +21,7 @@ import { createWebAccessPlugin } from './web-access/index.js';
 export const BUILTIN_PLUGIN_FACTORIES: NativePluginFactory[] = [
   createWebAccessPlugin,
   createFileSystemPlugin,
+  createGitReadPlugin,
   createShellExecPlugin,
   createCodeStructurePlugin,
   createProjectNotesPlugin,

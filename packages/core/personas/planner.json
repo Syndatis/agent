@@ -10,6 +10,7 @@
   "promptFile": "planner.txt",
   "nativePlugins": [
     "file-system",
+    "git-read",
     "code-structure",
     "project-notes",
     "knowledge-base"
@@ -17,7 +18,11 @@
   "allowedNativeTools": [
     "fs_read",
     "fs_search",
+    "fs_grep",
     "fs_glob",
+    "git_status",
+    "git_diff",
+    "git_log",
     "show_structure",
     "list_symbols",
     "find_symbol",

@@ -1827,7 +1827,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     private static isStreakExempt(toolName: string): boolean {
         return (
             BaseLLMExecutor.isRepeatExempt(toolName) ||
-            /(?:^|_)(?:read|search|glob|list|find|get|show|fetch|query|lookup|symbols?|structure|contents?)(?:$|_)/i.test(toolName)
+            /(?:^|_)(?:read|search|grep|glob|list|find|get|show|fetch|query|lookup|symbols?|structure|contents?|diff|log|status)(?:$|_)/i.test(toolName)
         );
     }
 

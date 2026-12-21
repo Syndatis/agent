@@ -31,11 +31,12 @@ const args = (tool: string, scripted: Record<string, unknown>) => ({ ...scripted
 function respond(tools: string[], prompt: string): Call[] {
   const has = (name: string) => tools.includes(name);
   if (has('submit_runs')) {
-    return [{ name: 'submit_runs', args: args('submit_runs', { runsOk: true, runReport: 'RUN-REPORT', artifactDir: '/art', scratchDir: '/scratch', campaignBranch: 'BRANCH', worktreeDir: '/worktree', protectedTrees: 'PROTECTED-TREES', baselineDeterministic: true }) }];
+    return [{ name: 'submit_runs', args: args('submit_runs', { runsOk: true, runReport: 'RUN-REPORT', artifactDir: '/art', scratchDir: '/scratch', campaignBranch: 'BRANCH', worktreeDir: '/worktree', protectedTrees: 'PROTECTED-TREES', baselineDeterministic: true, runEnv: 'RUN-ENV' }) }];
   }
   if (has('submit_tools')) return [{ name: 'submit_tools', args: { toolsOk: true, toolsReport: 'TOOLS-REPORT', missingTools: '', profilingOverhead: 'OVERHEAD-NOTE' } }];
-  if (has('submit_profile')) return [{ name: 'submit_profile', args: { profileSummary: 'PROFILE-SUMMARY', layerTypes: ['moe'], e2eBaseline: 'E2E-BASELINE' } }];
-  if (has('submit_reference')) return [{ name: 'submit_reference', args: { referenceOk: true, comparisonSummary: 'COMPARISON-SUMMARY' } }];
+  if (has('submit_profile')) return [{ name: 'submit_profile', args: { profileSummary: 'PROFILE-SUMMARY', layerTypes: ['moe'], e2eBaseline: 'E2E-BASELINE', gateAudit: 'GATE-AUDIT' } }];
+  if (has('submit_reference')) return [{ name: 'submit_reference', args: { referenceOk: true, comparisonSummary: 'COMPARISON-SUMMARY', referenceRegimeGaps: 'REGIME-GAPS' } }];
+  if (has('submit_recipes')) return [{ name: 'submit_recipes', args: { recipesSummary: 'RECIPES-SUMMARY' } }];
   if (has('submit_roofline')) return [{ name: 'submit_roofline', args: { rooflineSummary: 'ROOFLINE-SUMMARY' } }];
   if (has('submit_checks')) return [{ name: 'submit_checks', args: { checksReport: 'CHECKS-REPORT', unreliableCells: '' } }];
   if (has('submit_gaps')) {
@@ -61,6 +62,12 @@ function respond(tools: string[], prompt: string): Call[] {
     return [
       { name: 'memory_set', args: { key: 'stages', value: JSON.stringify(stageQueue) } },
       { name: 'memory_set', args: { key: 'findings_summary', value: 'FINDINGS-SUMMARY' } },
+      ...(policyLockPct === undefined
+        ? []
+        : [
+            { name: 'memory_set', args: { key: 'policy_lock_pct', value: policyLockPct } },
+            { name: 'memory_set', args: { key: 'policy_lock_summary', value: 'POLICY-LOCK-SUMMARY' } },
+          ]),
       { name: 'next' },
     ];
   }
@@ -114,6 +121,8 @@ const inputs = {
 
 const oneStage = [{ id: 'moe-decode', layerType: 'moe', stages: ['decode-deep'], ourMs: 2, targetMs: 1, fixIdeas: [] }];
 let stageQueue: unknown[] = oneStage;
+/** What the scripted consolidation reports as the share of the gap the policy locks away (unset: not reported). */
+let policyLockPct: string | undefined;
 
 async function runWorkflow(extra: Record<string, unknown>, humanInputHandler?: HumanInputHandler) {
   const seen = stubModel();
@@ -144,6 +153,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   overrides = {};
   stageQueue = oneStage;
+  policyLockPct = undefined;
 });
 
 describe('model_optimizer context', () => {
@@ -171,6 +181,16 @@ describe('model_optimizer context', () => {
     expect(prompt('submit_verification')).toContain('OPTION-A');
     expect(prompt('submit_measurement')).toContain('CHANGE-A');
     expect(prompt('submit_report')).toContain('CHECKS-REPORT');
+
+    // The reference recipes, its regime differences and the gate audit reach the gap list; the runtime environment reaches every run.
+    expect(visited).toContain('reference_recipes');
+    expect(prompt('submit_recipes')).toContain('COMPARISON-SUMMARY');
+    for (const value of ['RECIPES-SUMMARY', 'REGIME-GAPS', 'GATE-AUDIT']) expect(prompt('submit_gaps')).toContain(value);
+    for (const tool of ['submit_profile', 'submit_lab', 'submit_verification', 'submit_measurement', 'submit_final']) {
+      expect(prompt(tool)).toContain('RUN-ENV');
+    }
+    // The option choice sees the reference-port list next to the other two.
+    expect(prompt('submit_choice')).toContain('--- reference port ---');
 
     // The campaign's own worktree and the trees it must leave alone reach every step that changes or measures code.
     for (const tool of ['submit_lab', 'submit_change', 'submit_verification', 'submit_measurement', 'submit_final']) {
@@ -225,6 +245,72 @@ describe('model_optimizer context', () => {
     expect(labs).toHaveLength(2);
     expect(labs[0]).toContain('nothing yet');
     expect(labs[1]).toContain('LAB-LESSON');
+  });
+
+  it('skips the recipes when there is no reference', async () => {
+    const { visited } = await runWorkflow({ correctnessPolicy: 'bit-exact', referenceImpl: '' });
+    expect(visited).not.toContain('reference_recipes');
+    expect(visited).toContain('find_gaps');
+  });
+
+  it('closes a deprioritized stage without building options', async () => {
+    overrides = { submit_lab: { labOk: false, labReport: 'DEPRIORITIZED: gap now 0.5 ms' } };
+    const { seen, visited } = await runWorkflow({ correctnessPolicy: 'bit-exact' });
+    expect(visited).not.toContain('stage_ideas');
+    expect(seen.find((s) => s.prompt.includes('Close stage'))!.prompt).toContain('Stop reason: deprioritized');
+  });
+
+  it('holds a stage to its own iteration budget', async () => {
+    overrides = { submit_lab: { stageIterCap: 1 }, submit_measurement: { kept: true, newBestMs: 8, deltaPct: 20 } };
+    const { seen } = await runWorkflow({ correctnessPolicy: 'bit-exact' });
+    expect(seen.filter((s) => s.tools.includes('submit_choice'))).toHaveLength(1);
+    expect(seen.find((s) => s.prompt.includes('Close stage'))!.prompt).toContain('Stop reason: iteration-cap');
+  });
+
+  it('asks before the loop when bit-exact locks away most of the gap, and keeps bit-exact if told to', async () => {
+    policyLockPct = '62';
+    const asked: string[] = [];
+    const handler: HumanInputHandler = {
+      requestInput: async (question) => {
+        asked.push(question);
+        return { option: 'keep_bit_exact', params: {} };
+      },
+    } as HumanInputHandler;
+
+    const { visited, params } = await runWorkflow({ correctnessPolicy: 'bit-exact' }, handler);
+
+    expect(visited).toContain('ask_policy_lock');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('POLICY-LOCK-SUMMARY');
+    expect(asked[0]).toContain('62%');
+    expect(params.get('correctnessPolicy')).toBe('bit-exact');
+    expect(params.get('report')).toBe('CAMPAIGN-REPORT');
+  });
+
+  it('rebuilds the queue under a budget when the user allows one for a locked gap', async () => {
+    policyLockPct = '62';
+    const asked: string[] = [];
+    const handler: HumanInputHandler = {
+      requestInput: async (question) => {
+        asked.push(question);
+        return { option: 'budget', params: { pplMaxRelPct: 0.1, kldMax: 0.001 } };
+      },
+    } as HumanInputHandler;
+
+    const { seen, params } = await runWorkflow({ correctnessPolicy: 'bit-exact' }, handler);
+
+    expect(asked).toHaveLength(1);
+    const consolidations = seen.filter((s) => s.prompt.includes('All diagnoses are in'));
+    expect(consolidations).toHaveLength(2);
+    expect(consolidations[1].prompt).toContain('rebuild the queue under the new policy');
+    expect(params.get('correctnessPolicy')).toBe('budget');
+    expect(seen.find((s) => s.tools.includes('submit_lab'))!.prompt).toContain('QUALITY BUDGET');
+  });
+
+  it('does not ask about a locked gap below the threshold', async () => {
+    policyLockPct = '12';
+    const { visited } = await runWorkflow({ correctnessPolicy: 'bit-exact' });
+    expect(visited).not.toContain('ask_policy_lock');
   });
 
   it('asks the correctness question only when no policy was given', async () => {

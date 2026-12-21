@@ -887,6 +887,25 @@ export class ConnectionService {
     return (await this.resolveDefaultNative()).effectiveId ?? undefined;
   }
 
+  /**
+   * Optional default secondary connection (`DEFAULT_SECONDARY_CONNECTION_ID` in
+   * `~/.synagent/.env` or `process.env`), used to fill blank `secondaryConnection`
+   * params on adversarial-review / council workflows so the skeptic can run on a
+   * distinct model without silently picking an unchosen paid connection.
+   */
+  static getDefaultSecondaryConnectionId(): string | undefined {
+    return EnvService.get('DEFAULT_SECONDARY_CONNECTION_ID');
+  }
+
+  /** Active text connection for `DEFAULT_SECONDARY_CONNECTION_ID`, or undefined when unset/unusable. */
+  static async resolveDefaultSecondaryConnectionId(): Promise<string | undefined> {
+    const id = this.getDefaultSecondaryConnectionId();
+    if (!id) return undefined;
+    const connection = await this.getConnection(id);
+    if (!connection || !isConnectionActive(connection) || !isTextConnection(connection)) return undefined;
+    return connection.id;
+  }
+
   static async createDefaultExecutor(): Promise<LLMExecutor> {
     const id = await this.getDefaultExecutorConnectionId();
     if (!id) {

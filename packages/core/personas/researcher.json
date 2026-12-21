@@ -11,6 +11,7 @@
   "nativePlugins": [
     "web-access",
     "file-system",
+    "git-read",
     "project-notes",
     "knowledge-base"
   ],
@@ -19,7 +20,11 @@
     "fetch_content",
     "fs_read",
     "fs_search",
+    "fs_grep",
     "fs_glob",
+    "git_status",
+    "git_diff",
+    "git_log",
     "notes_read",
     "kb_query",
     "kb_get",

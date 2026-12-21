@@ -106,6 +106,38 @@ function toolParamType(t: WorkflowParameter['type']): string {
 }
 
 /**
+ * Fill blank pinned `connection`-typed workflow inputs.
+ *
+ * `secondaryConnection` takes `secondaryConnectionId` (when configured via
+ * `DEFAULT_SECONDARY_CONNECTION_ID`) so a shipped persona whose `pinnedParams`
+ * leave `secondaryConnection: ""` does not silently collapse the skeptic onto
+ * the primary model; otherwise blank connection pins fall back to
+ * `primaryConnectionId`. Explicit non-empty pins are kept as-is.
+ */
+export function resolvePinnedConnectionParams(
+  config: Pick<StateGraphConfig, 'inputParameters'>,
+  rawPinned: Record<string, unknown> | undefined,
+  primaryConnectionId?: string,
+  secondaryConnectionId?: string,
+): Record<string, unknown> {
+  const pinnedParams = { ...(rawPinned ?? {}) };
+  for (const param of config.inputParameters ?? []) {
+    if (
+      param.type === 'connection' &&
+      typeof pinnedParams[param.name] === 'string' &&
+      !(pinnedParams[param.name] as string).trim()
+    ) {
+      const resolved =
+        param.name === 'secondaryConnection' && secondaryConnectionId
+          ? secondaryConnectionId
+          : primaryConnectionId;
+      if (resolved) pinnedParams[param.name] = resolved;
+    }
+  }
+  return pinnedParams;
+}
+
+/**
  * Build one Tool per spec. A param is exposed to the LLM only when it is
  * neither pinned nor a `projectDirectory` (which the chat auto-fills).
  */

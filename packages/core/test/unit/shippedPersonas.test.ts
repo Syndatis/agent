@@ -221,7 +221,7 @@ describe('shipped personas', () => {
     // one of its workflows' `run_*` tools, or a subagent built-in.
     // The TODO tools are attached to every persona, whatever its allow-list.
     const builtin = new Set(['finalize', 'give_up', 'list_subagents', 'run_subagent', 'todo_list', 'todo_add', 'todo_update']);
-    const prefixes = /`((?:fs_|kb_|notes_|task_|todo_|web_|fetch_|shell_|run_|show_|list_|find_|referencing_|symbol_|browse)[a-z_]+)`/g;
+    const prefixes = /`((?:fs_|git_|kb_|notes_|task_|todo_|web_|fetch_|shell_|run_|show_|list_|find_|referencing_|symbol_|browse)[a-z_]+)`/g;
     for (const persona of personas as Array<typeof personas[number] & {
       allowedNativeTools?: string[];
       workflows?: Array<{ workflowId: string }>;

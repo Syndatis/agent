@@ -11,9 +11,8 @@
     {
       "name": "projectDirectory",
       "type": "projectDirectory",
-      "description": "Path to the project directory to audit. Defaults to the current working directory.",
-      "required": false,
-      "defaultValue": ".",
+      "description": "Path to the project directory to audit.",
+      "required": true,
       "label": "Project Directory",
       "placeholder": "/path/to/project"
     },
@@ -73,7 +72,7 @@
       "name": "discover",
       "type": "SimpleTask",
       "description": "Phase 1 — generalized architectural scan. Maps the project, its dependencies and public identity, and reads SECURITY.md. Everything is recorded to workflow-memory for the later phases.",
-      "prompt": "You are a security auditor beginning a comprehensive, internet-aware assessment of the project at ${projectDirectory}.\n\nSCOPE — the project is ONLY the directory ${projectDirectory}. Resolve it to one absolute path first (shell_exec: cd \"${projectDirectory}\" && pwd -P) and save it with memory_set(\"project_directory\", \"<absolute path>\"). Every file you read, list, glob or search must lie inside that directory: call fs_glob with cwd set to it (pattern relative to it) and pass paths under it to fs_read / show_structure / symbol_contents. Never read, enumerate or record anything outside it — sibling checkouts, other projects and the workspace above ${projectDirectory} are out of scope, even when the session's working directory is higher up.\n\nThis run is MEMORY-DRIVEN: each phase writes structured results to the workflow-memory store and later phases read them back. Be precise — every downstream phase depends on what you record now.\n\nStep 1 — Security policy. Find and read SECURITY.md (at the root of ${projectDirectory}, or anywhere inside it). Capture the reporting policy, declared scope, and any known-issue notes.\n\nStep 2 — Architecture. Map the project: language(s), framework(s), build system, top-level modules/packages, entry points (servers, CLIs, message consumers, request handlers), and — importantly — the LOCAL ATTACK SURFACE: where untrusted/external input enters (network, files, CLI/env, IPC, DB) and where the most sensitive operations live (command/shell exec, queries, deserialization, template rendering, memory/buffer ops, path/file handling). Also note the directory layout and the key config files. Prefer the structural toolkit (show_structure / list_symbols) over raw reads when you only need a file's shape; reserve raw reads for the manifest / config files where the values matter.\n\nStep 3 — Dependencies & identity. From the manifests (package.json, pom.xml, build.gradle, Cargo.toml, requirements.txt, pyproject.toml, go.mod, Gemfile, composer.json, ...) extract the dependency list (name + version + ecosystem) — these drive the internet CVE checks in the next phase. Also capture the project's public IDENTITY where discoverable: repository URL / org, published package name(s), homepage. That lets the next phase look up advisories for THIS specific project.\n\nStep 4 — Save to memory with memory_set:\n- \"security_md\": the full SECURITY.md content, or \"NOT_FOUND\".\n- \"architecture\": a detailed architectural summary (language, framework, build system, modules, entry points, the local attack surface — untrusted-input entry points and sensitive sinks — directory layout, key config).\n- \"language\": the primary language.\n- \"framework\": the primary framework(s), or \"NONE\".\n- \"build_system\": the build system.\n- \"dependencies\": JSON.stringify of [{\"name\":..., \"version\":..., \"ecosystem\":\"npm|pypi|maven|cargo|go|rubygems|composer|...\"}].\n- \"project_identity\": JSON.stringify of {\"repo\":\"<url or NONE>\", \"org\":\"...\", \"packages\":[\"...\"], \"homepage\":\"...\"}.\n\nNote uncertainty rather than guessing confidently — the accuracy of the whole audit rests on this map. When ready, call the next transition.\n\nKnowledge base: before relying on how a library, tool or API behaves, ask the shared knowledge base: one or two `kb_query` questions, then `kb_get` for the hits you need.",
+      "prompt": "You are a security auditor beginning a comprehensive, internet-aware assessment of the project at ${projectDirectory}.\n\nSCOPE — the project is ONLY the directory ${projectDirectory}.\n\nSTEP 0 — RESOLVE AND VALIDATE THE SCOPE BEFORE READING ANYTHING. Use shell_exec: test -n \"${projectDirectory}\" && cd \"${projectDirectory}\" && pwd -P && test -d \"$(pwd -P)\". The scope is valid only when the value is an absolute path that exists and does not look like an unresolved template placeholder (no dollar-sign-followed-by-brace sequence; a raw placeholder appears in this prompt when the input was not supplied). If the value is empty, relative, missing, the command fails, or it still looks like a placeholder: do NOT read, list, glob or search any file. Call memory_set(\"scope_valid\", \"no\"), memory_set(\"scope_error\", \"<what was wrong and the value you saw>\"), memory_set(\"audit_report_path\", \"\"), memory_set(\"audit_summary\", \"Scope not resolved: <reason>. No files were scanned.\"), then call the next transition — the scope gate ends the run without scanning.\n\nWhen the path is valid, call memory_set(\"project_directory\", \"<absolute path>\") and memory_set(\"scope_valid\", \"yes\"), then continue. Every file you read, list, glob or search must lie inside that directory: call fs_glob with cwd set to it (pattern relative to it) and pass paths under it to fs_read / show_structure / symbol_contents. Never read, enumerate or record anything outside it — sibling checkouts, other projects and the workspace above ${projectDirectory} are out of scope, even when the session's working directory is higher up.\n\nThis run is MEMORY-DRIVEN: each phase writes structured results to the workflow-memory store and later phases read them back. Be precise — every downstream phase depends on what you record now.\n\nStep 1 — Security policy. Find and read SECURITY.md (at the root of ${projectDirectory}, or anywhere inside it). Capture the reporting policy, declared scope, and any known-issue notes.\n\nStep 2 — Architecture. Map the project: language(s), framework(s), build system, top-level modules/packages, entry points (servers, CLIs, message consumers, request handlers), and — importantly — the LOCAL ATTACK SURFACE: where untrusted/external input enters (network, files, CLI/env, IPC, DB) and where the most sensitive operations live (command/shell exec, queries, deserialization, template rendering, memory/buffer ops, path/file handling). Also note the directory layout and the key config files. Prefer the structural toolkit (show_structure / list_symbols) over raw reads when you only need a file's shape; reserve raw reads for the manifest / config files where the values matter.\n\nStep 3 — Dependencies & identity. From the manifests (package.json, pom.xml, build.gradle, Cargo.toml, requirements.txt, pyproject.toml, go.mod, Gemfile, composer.json, ...) extract the dependency list (name + version + ecosystem) — these drive the internet CVE checks in the next phase. Also capture the project's public IDENTITY where discoverable: repository URL / org, published package name(s), homepage. That lets the next phase look up advisories for THIS specific project.\n\nStep 4 — Save to memory with memory_set:\n- \"security_md\": the full SECURITY.md content, or \"NOT_FOUND\".\n- \"architecture\": a detailed architectural summary (language, framework, build system, modules, entry points, the local attack surface — untrusted-input entry points and sensitive sinks — directory layout, key config).\n- \"language\": the primary language.\n- \"framework\": the primary framework(s), or \"NONE\".\n- \"build_system\": the build system.\n- \"dependencies\": JSON.stringify of [{\"name\":..., \"version\":..., \"ecosystem\":\"npm|pypi|maven|cargo|go|rubygems|composer|...\"}].\n- \"project_identity\": JSON.stringify of {\"repo\":\"<url or NONE>\", \"org\":\"...\", \"packages\":[\"...\"], \"homepage\":\"...\"}.\n\nNote uncertainty rather than guessing confidently — the accuracy of the whole audit rests on this map. When ready, call the next transition.\n\nKnowledge base: before relying on how a library, tool or API behaves, ask the shared knowledge base: one or two `kb_query` questions, then `kb_get` for the hits you need.",
       "abilities": [
         "file:read",
         "file:structured_read",
@@ -85,8 +84,32 @@
       "transitions": [
         {
           "name": "next",
+          "target": "scope_gate",
+          "description": "Done — advance to scope_gate."
+        }
+      ]
+    },
+    {
+      "name": "scope_gate",
+      "type": "Decision",
+      "mode": "auto",
+      "description": "Stop before scanning when discover could not resolve the audit scope to an existing absolute directory.",
+      "decisionProvider": {
+        "type": "expression",
+        "trusted": true,
+        "expression": "memory['scope_valid'] === 'yes' ? 'proceed' : 'stop'"
+      },
+      "transitions": [
+        {
+          "name": "proceed",
           "target": "internet_recon",
-          "description": "Done — advance to internet_recon."
+          "description": "Scope resolved to an absolute directory — audit it.",
+          "condition": "result === 'proceed'"
+        },
+        {
+          "name": "stop",
+          "target": "extract_outputs",
+          "description": "Scope unresolved — emit the error summary without scanning."
         }
       ]
     },

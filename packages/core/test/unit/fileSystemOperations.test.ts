@@ -402,4 +402,34 @@ describe('fs_read character windows', () => {
       expect((await execute('fs_read', { path: 'f.txt', start_char: 0, encoding: 'base64' })).error).toMatch(/UTF-8 text only/);
     });
   });
+
+  test('fs_grep searches recursively, skips noise dirs and binary files, honours globs and containment', async () => {
+    await fs.mkdir(path.join(root, 'src', 'sub'), { recursive: true });
+    await fs.mkdir(path.join(root, 'node_modules', 'pkg'), { recursive: true });
+    await fs.writeFile(path.join(root, 'src', 'a.ts'), 'const alpha = 1;\nconst target = "hit";\n');
+    await fs.writeFile(path.join(root, 'src', 'sub', 'b.md'), 'target in markdown\n');
+    await fs.writeFile(path.join(root, 'node_modules', 'pkg', 'c.ts'), 'const target = "ignored";\n');
+    await fs.writeFile(path.join(root, 'src', 'bin.dat'), Buffer.from([0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0x00, 0x01]));
+
+    await runWithWorkingDirectory(root, async () => {
+      const all = await execute('fs_grep', { pattern: 'target' });
+      expect(all.ok).toBe(true);
+      expect(all.match_count).toBe(2);
+      expect(all.skipped_binary).toBe(1);
+      expect((all.matches as Array<{ path: string }>).map((m) => m.path)).toEqual(['src/a.ts', 'src/sub/b.md']);
+
+      const tsOnly = await execute('fs_grep', { pattern: 'target', glob: '*.ts' });
+      expect(tsOnly.ok).toBe(true);
+      expect(tsOnly.match_count).toBe(1);
+      expect((tsOnly.matches as Array<{ path: string; line: number }>)[0]).toMatchObject({ path: 'src/a.ts', line: 2 });
+
+      const capped = await execute('fs_grep', { pattern: 'target', max_matches: 1 });
+      expect(capped).toMatchObject({ ok: true, match_count: 1, truncated: true, matches_truncated: true });
+
+      const escapedPath = await execute('fs_grep', { pattern: 'target', path: '..' });
+      expect(escapedPath.ok).toBe(false);
+      const escapedGlob = await execute('fs_grep', { pattern: 'target', glob: '../*.ts' });
+      expect(escapedGlob.ok).toBe(false);
+    });
+  });
 });

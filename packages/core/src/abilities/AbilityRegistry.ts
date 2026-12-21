@@ -146,8 +146,21 @@ export class AbilityRegistry {
     return matchingTools;
   }
 
+  /** Servers that declare `code:activate-project` (their tools fail until a project is activated). */
+  private requiresProjectActivation(serverName: string): boolean {
+    const entries = this.abilityEntries.get('code:activate-project');
+    if (entries?.some((e) => e.serverName === serverName)) return true;
+    const tools = this.toolsByServer.get(serverName);
+    return !!tools?.some((t) => t.abilities.includes('code:activate-project'));
+  }
+
   /**
    * Get all tools that provide any of the specified abilities.
+   *
+   * Servers that require `code:activate-project` are omitted unless the caller
+   * also requested an ability matching `code:activate-project`, so states that
+   * only ask for `file:search` do not receive tools that always fail with
+   * "No active project".
    *
    * @param abilityPatterns - Array of ability patterns to match
    * @returns Array of tool entries that provide at least one of the abilities
@@ -155,10 +168,12 @@ export class AbilityRegistry {
   getToolsForAbilities(abilityPatterns: AbilityPattern[]): ToolEntry[] {
     const matchingTools: ToolEntry[] = [];
     const seenTools = new Set<string>();
+    const grantsActivation = abilityPatterns.some((pattern) => matchesAbility('code:activate-project', pattern));
 
     for (const pattern of abilityPatterns) {
       const tools = this.getToolsForAbility(pattern);
       for (const tool of tools) {
+        if (!grantsActivation && this.requiresProjectActivation(tool.serverName)) continue;
         if (!seenTools.has(tool.tool.name)) {
           seenTools.add(tool.tool.name);
           matchingTools.push(tool);
