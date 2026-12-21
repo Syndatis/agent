@@ -37,6 +37,23 @@ export const ACTIVITY_BUCKET_MS = 5 * 60_000;
 /** Set once the activity of events stored before `session_activity` existed has been filled in. */
 const ACTIVITY_BACKFILL_KEY = 'activity_backfill';
 
+/** Set once `chat_summaries` holds a summary for every chat stored before the table existed. */
+const SUMMARY_BACKFILL_KEY = 'summary_backfill';
+
+/** How much of a chat's last assistant message the workspace overview shows. */
+const SUMMARY_CHARS = 1200;
+
+/** A chat's last non-empty assistant message, cut to `SUMMARY_CHARS`: what `chat_summaries` holds. */
+export function chatSummary(messages: ReadonlyArray<Record<string, unknown> | null | undefined>): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role !== 'assistant' || message.content == null) continue;
+    const text = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
+    if (text) return text.slice(0, SUMMARY_CHARS);
+  }
+  return '';
+}
+
 /** The newest stored row of a session, without its transcript. */
 export interface SessionHead {
   id: string;
@@ -153,6 +170,16 @@ export class ChatHistoryStore {
   async initialize(): Promise<void> {
     if (this.db) return;
     this.db = await open({ filename: this.dbPath, driver: sqlite3.Database });
+    // Another process reading the store (a probe, a copy) must not fail our
+    // writes: under WAL readers and the writer go on together, and the
+    // timeout waits out what still conflicts (another writer). The driver's
+    // default of 1 s, under a rollback journal, failed every save a long read overlapped.
+    await this.db.exec('PRAGMA busy_timeout = 10000');
+    try {
+      await this.db.get('PRAGMA journal_mode = WAL');
+    } catch (err) {
+      console.warn('[ChatHistoryStore] Could not switch to WAL; staying on the rollback journal:', err);
+    }
     await this.db.exec(`
       CREATE TABLE IF NOT EXISTS chat_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -233,7 +260,39 @@ export class ChatHistoryStore {
         finished_at TEXT,
         error INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS chat_summaries (
+        session_id TEXT PRIMARY KEY,
+        summary TEXT NOT NULL
+      );
     `);
+    await this.backfillSummaries();
+  }
+
+  /**
+   * Give every chat stored before `chat_summaries` existed its summary, once.
+   * Read from the transcripts, as the overview used to on every request
+   * (parsing 500 MB of JSON took seconds); a failure is retried next start.
+   */
+  private async backfillSummaries(): Promise<void> {
+    if (await this.getState(SUMMARY_BACKFILL_KEY)) return;
+    const db = this.assertReady();
+    try {
+      await db.run(
+        `WITH latest AS (
+           SELECT id, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS rank
+           FROM chat_history
+         ) INSERT OR IGNORE INTO chat_summaries (session_id, summary)
+         SELECT c.session_id, COALESCE((SELECT substr(json_extract(value, '$.content'), 1, ${SUMMARY_CHARS})
+             FROM json_each(c.message_history)
+             WHERE json_extract(value, '$.role') = 'assistant' AND json_extract(value, '$.content') != ''
+             ORDER BY CAST(key AS INTEGER) DESC LIMIT 1), '')
+         FROM latest l JOIN chat_history c ON c.id = l.id
+         WHERE l.rank = 1 AND json_valid(c.message_history)`,
+      );
+      await this.setState(SUMMARY_BACKFILL_KEY, new Date().toISOString());
+    } catch (err) {
+      console.warn('[ChatHistoryStore] Could not fill in chat summaries:', err);
+    }
   }
 
   /** Sessions whose legacy `event_log` column has been moved into `session_events` this process. */
@@ -636,9 +695,9 @@ export class ChatHistoryStore {
 
   private async writeRecord(record: ChatHistoryRecord): Promise<void> {
     const db = this.assertReady();
-    const messages = JSON.stringify(
-      (record.messages ?? []).filter((m: any) => m?.role !== 'step'),
-    );
+    const shown = (record.messages ?? []).filter((m: any) => m?.role !== 'step');
+    const messages = JSON.stringify(shown);
+    const summary = chatSummary(shown);
     // `undefined` means "this writer has no opinion" — leave the stored value
     // alone. `null` means "explicitly clear it".
     const executorHistory =
@@ -685,9 +744,10 @@ export class ChatHistoryStore {
           externalState,
         ],
       );
+      await this.saveSummary(record.sessionId, summary);
       return;
     }
-    await db.run(
+    const res = await db.run(
       `UPDATE chat_history
          SET message_history = ?,
              executor_history = COALESCE(?, executor_history),
@@ -696,6 +756,15 @@ export class ChatHistoryStore {
              updated_at = ${NOW}
        WHERE id = ${LATEST_ROW}`,
       [messages, executorHistory ?? null, activityStatus, externalState, record.sessionId],
+    );
+    if (((res as { changes?: number } | undefined)?.changes ?? 0) > 0) await this.saveSummary(record.sessionId, summary);
+  }
+
+  private async saveSummary(sessionId: string, summary: string): Promise<void> {
+    await this.assertReady().run(
+      `INSERT INTO chat_summaries (session_id, summary) VALUES (?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET summary = excluded.summary`,
+      [sessionId, summary],
     );
   }
 
@@ -882,7 +951,7 @@ export class ChatHistoryStore {
   async deleteChat(sessionId: string): Promise<number> {
     const db = this.assertReady();
     const res = await db.run(`DELETE FROM chat_history WHERE session_id = ?`, [sessionId]);
-    for (const table of ['session_events', 'session_activity', 'task_pauses', 'session_completions']) {
+    for (const table of ['session_events', 'session_activity', 'task_pauses', 'session_completions', 'chat_summaries']) {
       await db.run(`DELETE FROM ${table} WHERE session_id = ?`, [sessionId]);
     }
     return (res as { changes?: number } | undefined)?.changes ?? 0;
@@ -1041,19 +1110,23 @@ export class ChatHistoryStore {
     });
   }
 
-  async listActivity(limit = 2000): Promise<WorkspaceActivity[]> {
+  /**
+   * The newest `limit` chats as workspace activity, optionally only those
+   * stored under `projectId`. Rows are ranked on narrow columns and joined
+   * back: a window over `SELECT *` copied every transcript into its sorter
+   * (650 MB here, six seconds a request).
+   */
+  async listActivity(limit = 2000, projectId?: string): Promise<WorkspaceActivity[]> {
     const rows = await this.assertReady().all<Array<WorkspaceActivity>>(
       `WITH ranked AS (
-         SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS rank,
+         SELECT id, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS rank,
            MIN(created_at) OVER (PARTITION BY session_id) AS first_created
-         FROM chat_history
-       ) SELECT ${HEAD_COLUMNS}, first_created AS createdAt,
-           COALESCE((SELECT substr(json_extract(value, '$.content'), 1, 1200)
-             FROM json_each(message_history)
-             WHERE json_extract(value, '$.role') = 'assistant' AND json_extract(value, '$.content') != ''
-             ORDER BY CAST(key AS INTEGER) DESC LIMIT 1), '') AS summary
-         FROM ranked WHERE rank = 1 ORDER BY updated_at DESC, id DESC LIMIT ?`,
-      Math.min(Math.max(1, limit), 2000),
+         FROM chat_history ${!projectId ? '' : projectId === 'general' ? `WHERE project_id IS NULL OR project_id = ?` : `WHERE project_id = ?`}
+       ) SELECT ${HEAD_COLUMNS}, r.first_created AS createdAt,
+           COALESCE((SELECT summary FROM chat_summaries s WHERE s.session_id = c.session_id), '') AS summary
+         FROM ranked r JOIN chat_history c ON c.id = r.id
+         WHERE r.rank = 1 ORDER BY c.updated_at DESC, c.id DESC LIMIT ?`,
+      ...(projectId ? [projectId] : []), Math.min(Math.max(1, limit), 2000),
     );
     return rows.map((row) => ({ ...row, updatedAt: storedTimeIso(row.updatedAt), createdAt: storedTimeIso(row.createdAt) }));
   }

@@ -484,3 +484,90 @@ describe('ChatHistoryStore — what it hands back', () => {
   });
 });
 
+
+describe('ChatHistoryStore — the workspace overview\'s summaries', () => {
+  test('a chat\'s summary is its last non-empty assistant message, kept current by each write', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('summary-write'));
+    await store.initialize();
+    await store.write({ sessionId: 's', agentConfig: {}, messages: [{ role: 'user', content: 'go' }, { role: 'assistant', content: 'First.' }] });
+    expect((await store.listActivity()).find((a) => a.id === 's')?.summary).toBe('First.');
+    await store.write({ sessionId: 's', messages: [
+      { role: 'assistant', content: 'First.' }, { role: 'assistant', content: 'x'.repeat(1500) }, { role: 'assistant', content: '' }, { role: 'user', content: 'and?' },
+    ] });
+    expect((await store.listActivity()).find((a) => a.id === 's')?.summary).toBe('x'.repeat(1200));
+    await store.deleteChat('s');
+    const db = await open({ filename: (store as unknown as { dbPath: string }).dbPath, driver: sqlite3.Database });
+    expect(await db.get(`SELECT * FROM chat_summaries WHERE session_id = 's'`)).toBeUndefined();
+    await db.close();
+    await store.close();
+  });
+
+  test('listActivity can take one project\'s chats only, unfiled chats counting as General', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('summary-scope'));
+    await store.initialize();
+    await store.write({ sessionId: 'a', agentConfig: {}, projectId: 'alpha', messages: [] });
+    await store.write({ sessionId: 'b', agentConfig: {}, projectId: 'beta', messages: [] });
+    await store.write({ sessionId: 'c', agentConfig: {}, messages: [] });
+    expect((await store.listActivity(2000, 'alpha')).map((a) => a.id)).toEqual(['a']);
+    expect((await store.listActivity(2000, 'general')).map((a) => a.id)).toEqual(['c']);
+    expect((await store.listActivity()).map((a) => a.id).sort()).toEqual(['a', 'b', 'c']);
+    await store.close();
+  });
+
+  test('chats stored before the summaries table get theirs on the next start, a broken transcript included', async () => {
+    const dbPath = tmpDbPath('summary-backfill');
+    const store = new ChatHistoryStore(dbPath);
+    await store.initialize();
+    await store.write({ sessionId: 'old', agentConfig: {}, messages: [{ role: 'assistant', content: 'Done before.' }, { role: 'user', content: 'ok' }] });
+    await store.write({ sessionId: 'broken', agentConfig: {}, messages: [] });
+    await store.close();
+    // As a database from before the table: no summaries, no marker, and one transcript that does not parse.
+    const db = await open({ filename: dbPath, driver: sqlite3.Database });
+    await db.exec(`DROP TABLE chat_summaries; DELETE FROM app_state WHERE key = 'summary_backfill';
+      UPDATE chat_history SET message_history = '[{"role":' WHERE session_id = 'broken'`);
+    await db.close();
+
+    const reopened = new ChatHistoryStore(dbPath);
+    await reopened.initialize();
+    const activity = await reopened.listActivity();
+    expect(activity.find((a) => a.id === 'old')?.summary).toBe('Done before.');
+    expect(activity.find((a) => a.id === 'broken')?.summary).toBe('');
+    expect(await reopened.getState('summary_backfill')).toBeTruthy();
+    await reopened.close();
+  });
+});
+
+describe('ChatHistoryStore — other connections to the same file', () => {
+  test('a long read in another connection does not stop a write', async () => {
+    const dbPath = tmpDbPath('wal-reader');
+    const store = new ChatHistoryStore(dbPath);
+    await store.initialize();
+    await store.write({ sessionId: 's', agentConfig: {}, messages: [] });
+    const reader = await open({ filename: dbPath, driver: sqlite3.Database });
+    expect(await reader.get('PRAGMA journal_mode')).toEqual({ journal_mode: 'wal' });
+    await reader.exec('BEGIN');
+    await reader.get('SELECT COUNT(*) FROM chat_history');
+    const started = Date.now();
+    await store.write({ sessionId: 's', messages: [{ role: 'assistant', content: 'Saved while read.' }] });
+    expect(Date.now() - started).toBeLessThan(1000);
+    await reader.exec('COMMIT');
+    await reader.close();
+    expect((await store.listActivity()).find((a) => a.id === 's')?.summary).toBe('Saved while read.');
+    await store.close();
+  });
+
+  test('a write waits out another writer for longer than the driver\'s default second', async () => {
+    const dbPath = tmpDbPath('busy-writer');
+    const store = new ChatHistoryStore(dbPath);
+    await store.initialize();
+    await store.write({ sessionId: 's', agentConfig: {}, messages: [] });
+    const other = await open({ filename: dbPath, driver: sqlite3.Database });
+    await other.exec('BEGIN IMMEDIATE');
+    const released = new Promise<void>((resolve) => setTimeout(() => { void other.exec('COMMIT').then(resolve); }, 1500));
+    await store.write({ sessionId: 's', messages: [{ role: 'assistant', content: 'After the other writer.' }] });
+    await released;
+    await other.close();
+    expect((await store.listActivity()).find((a) => a.id === 's')?.summary).toBe('After the other writer.');
+    await store.close();
+  });
+});

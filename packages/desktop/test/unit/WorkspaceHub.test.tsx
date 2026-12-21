@@ -7,7 +7,7 @@ import WorkspaceHub from '../../src/components/WorkspaceHub';
 import * as api from '../../src/lib/api';
 
 vi.mock('../../src/lib/api', () => ({
-  getWorkspaceOverview: vi.fn(), getConnections: vi.fn().mockResolvedValue([]),
+  getWorkspaceOverview: vi.fn(), getProjectOverview: vi.fn(), getConnections: vi.fn().mockResolvedValue([]),
   getDefaultConnectionId: vi.fn().mockResolvedValue(null),
   getExecutorModels: vi.fn().mockResolvedValue({ models: [{ id: 'test-model', name: 'Test model', efforts: ['low', 'high'] }], efforts: ['low', 'high'] }),
   createAgentSession: vi.fn().mockResolvedValue('created'), sendSessionMessage: vi.fn().mockResolvedValue(undefined),
@@ -21,10 +21,41 @@ const overview = { generatedAt: now, projects: [project], historyLimits: { chats
   sessions: [{ id: 'session-1', kind: 'codex' as const, title: 'Fix the parser', status: 'completed', updatedAt: now, projectId: 'demo', taskId: 'demo:default', summary: 'Added UTF-8 handling and verified tests.' }] };
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(api.getWorkspaceOverview).mockResolvedValue(structuredClone(overview));
+  vi.mocked(api.getProjectOverview).mockResolvedValue(structuredClone(overview));
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
 });
 afterEach(cleanup);
+
+test('All projects asks for the whole workspace; a project asks for itself alone', async () => {
+  vi.mocked(api.getWorkspaceOverview).mockResolvedValue(structuredClone(overview));
+  render(<WorkspaceHub onOpenSession={() => {}} />);
+  expect(await screen.findByRole('button', { name: /Fix the parser/ })).toBeTruthy();
+  expect(api.getWorkspaceOverview).toHaveBeenCalled();
+  expect(api.getProjectOverview).not.toHaveBeenCalled();
+  cleanup();
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  expect(await screen.findByRole('button', { name: /Fix the parser/ })).toBeTruthy();
+  expect(api.getProjectOverview).toHaveBeenCalledWith('demo');
+});
+
+test('moving to another project shows it loading, and an answer for the old one is not shown as the new one', async () => {
+  const other = { ...project, id: 'other', name: 'Other project', tasks: [{ ...project.tasks[0], id: 'other:default', projectId: 'other' }] };
+  const both = [project, other];
+  let answerDemo: (value: typeof overview) => void = () => {};
+  vi.mocked(api.getProjectOverview).mockImplementation((id: string) => id === 'demo'
+    ? new Promise((resolve) => { answerDemo = resolve as typeof answerDemo; })
+    : Promise.resolve({ ...overview, projects: both, sessions: [{ ...overview.sessions[0], id: 'session-2', title: 'Tune the cache', projectId: 'other', taskId: 'other:default' }] }));
+  const { rerender } = render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  expect(screen.getByRole('status').textContent).toContain('Loading');
+  expect(screen.getByRole('main').getAttribute('aria-busy')).toBe('true');
+  rerender(<WorkspaceHub onOpenSession={() => {}} projectId="other" />);
+  answerDemo({ ...overview, projects: both });
+  expect(await screen.findByRole('button', { name: /Tune the cache/ })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Fix the parser/ })).toBeNull();
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByRole('main').getAttribute('aria-busy')).toBe('false');
+  expect(api.getProjectOverview).toHaveBeenLastCalledWith('other');
+});
 
 test('shows session outcomes and independent task status; opens the original session', async () => {
   const open = vi.fn(); render(<WorkspaceHub onOpenSession={open} projectId="demo" />);
@@ -35,7 +66,7 @@ test('shows session outcomes and independent task status; opens the original ses
 });
 
 test('opens the requested project dashboard, including archived projects', async () => {
-  vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, archived: true }] });
+  vi.mocked(api.getProjectOverview).mockResolvedValue({ ...overview, projects: [{ ...project, archived: true }] });
   render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
   expect(await screen.findByRole('heading', { name: 'Demo project archived' })).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Project status' })).toBeTruthy();
@@ -49,10 +80,10 @@ test('a project is archived and restored from its status panel; the sidebar is t
   fireEvent.click(await screen.findByRole('button', { name: 'Archive project' }));
   await waitFor(() => expect(api.setProjectArchived).toHaveBeenCalledWith('demo', true));
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-  expect(api.getWorkspaceOverview).toHaveBeenCalledTimes(2);
+  expect(api.getProjectOverview).toHaveBeenCalledTimes(2);
 
   cleanup();
-  vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, archived: true }] });
+  vi.mocked(api.getProjectOverview).mockResolvedValue({ ...overview, projects: [{ ...project, archived: true }] });
   render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
   fireEvent.click(await screen.findByRole('button', { name: 'Unarchive project' }));
   await waitFor(() => expect(api.setProjectArchived).toHaveBeenCalledWith('demo', false));
@@ -61,7 +92,7 @@ test('a project is archived and restored from its status panel; the sidebar is t
 
 test('a task is archived from its card; the built-in Default task and General project offer no archive', async () => {
   const extra = { ...project.tasks[0], id: 'demo:parser', name: 'Parser', builtin: false, statusNote: 'Parsing' };
-  vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, tasks: [...project.tasks, extra] }] });
+  vi.mocked(api.getProjectOverview).mockResolvedValue({ ...overview, projects: [{ ...project, tasks: [...project.tasks, extra] }] });
   render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
   await screen.findByText('Parsing');
   // One task button: the Default task has none.
@@ -71,7 +102,7 @@ test('a task is archived from its card; the built-in Default task and General pr
   await waitFor(() => expect(api.setTaskArchived).toHaveBeenCalledWith('demo:parser', true));
 
   cleanup();
-  vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, id: 'general', name: 'General', builtin: true }] });
+  vi.mocked(api.getProjectOverview).mockResolvedValue({ ...overview, projects: [{ ...project, id: 'general', name: 'General', builtin: true }] });
   render(<WorkspaceHub onOpenSession={() => {}} projectId="general" />);
   await screen.findByRole('heading', { name: 'Project status' });
   expect(screen.queryByRole('button', { name: 'Archive project' })).toBeNull();

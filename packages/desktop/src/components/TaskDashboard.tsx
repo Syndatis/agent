@@ -9,6 +9,7 @@ import { useDashboardChat } from '../lib/useDashboardChat';
 
 import AgentSessionView from './AgentSessionView';
 import DashboardTimeline from './DashboardTimeline';
+import loadingStyles from './Loading.module.css';
 import RecentArtifacts from './RecentArtifacts';
 import RecentDeliverables from './RecentDeliverables';
 import styles from './TaskDashboard.module.css';
@@ -171,8 +172,9 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
         </div>
       </header>
       {error && <div role="alert" className={styles.error}>{error} <button type="button" onClick={() => void refresh()}>Retry</button></div>}
+      {!data && !error && <div className={loadingStyles.strip} role="status"><span className={loadingStyles.spinner} aria-hidden="true" />Loading the dashboard…</div>}
       <div className={styles.body}>
-        <main className={styles.main}>
+        <main className={`${styles.main} ${!data && !error ? loadingStyles.veiled : ''}`} aria-busy={!data && !error}>
           {data && (
             <DashboardTimeline timeline={data.timeline} hours={hours} onHoursChange={changeHours} onOpenSession={onOpenSession} />
           )}
@@ -181,7 +183,7 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
               <h2>Running</h2>
               {running.length > 1 && <button type="button" onClick={pauseAll}>Pause all</button>}
             </div>
-            {!data && !error ? <p className={styles.caption}>Loading…</p>
+            {!data ? null
               : running.length === 0 ? <p className={styles.empty}>Nothing is running. Start work from the chat, or from a project.</p>
                 : <div className={styles.list}>{running.map(renderTask)}</div>}
           </section>

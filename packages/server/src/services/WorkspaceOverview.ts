@@ -1,4 +1,4 @@
-import { getWorkspaceRegistry } from '@syndatis-agent/core/services';
+import { GENERAL_PROJECT_ID, getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import { isCodingProvider, type WorkspaceActivity } from '@syndatis-agent/session-view';
 
 import type { SessionManager } from '../sessions/SessionManager.js';
@@ -47,8 +47,11 @@ export class WorkspaceOverview {
     const projects = registry.listProjects({ includeArchived: true }).map((project) => ({
       ...project, tasks: registry.listTasks(project.id, { includeArchived: true }),
     }));
+    // One project's chats are picked in SQL. General also takes the sessions of
+    // deleted projects (`resolveScope`), so it is filtered after resolving.
+    const stored = projectId && projectId !== GENERAL_PROJECT_ID ? projectId : undefined;
     const [chats, workflows] = await Promise.all([
-      this.history?.listActivity() ?? [], this.workflows?.listRecentWorkflows(200) ?? [],
+      this.history?.listActivity(2000, stored) ?? [], this.workflows?.listRecentWorkflows(200) ?? [],
     ]);
     const activities = new Map<string, WorkspaceActivity>();
     for (const chat of chats) activities.set(chat.id, {

@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useDismissOnOutsidePointer } from '../hooks/useDismissOnOutsidePointer';
 import { agentName } from '../lib/agent-labels';
 import {
-  createAgentSession, createTask, getConnections, getDefaultConnectionId, getWorkspaceOverview,
+  createAgentSession, createTask, getConnections, getDefaultConnectionId, getProjectOverview, getWorkspaceOverview,
   sendSessionMessage, setProjectArchived, setProjectDirectory, setProjectRestricted, setTaskArchived, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
@@ -21,6 +21,7 @@ import { GENERAL_PROJECT_ID, defaultTaskId } from '../lib/workspace-scope';
 
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionSelector from './ExecutionSelector';
+import loadingStyles from './Loading.module.css';
 import RecentArtifacts from './RecentArtifacts';
 import RecentDeliverables from './RecentDeliverables';
 import styles from './WorkspaceHub.module.css';
@@ -47,7 +48,7 @@ const CODING_CAPTIONS: Record<CodingProvider, string> = {
   'claude-code': 'Claude uses Auto approval mode. Requests that still need your decision appear in the conversation. Read-only tasks expose Read, Glob, and Grep.',
   codex: 'Codex uses automatic approval review with the selected sandbox.',
   antigravity: "Requests to edit files or run commands appear in the conversation for you to allow or deny. Read-only tasks turn them down. Antigravity runs under Google's own Antigravity terms.",
-  'mistral-agents': "File and shell tools follow your native permission settings: they run on their own unless a rule denies them or the decision review flags them, and only those wait for you in the conversation. Read-only tasks get the reading tools only. It uses the Mistral API key the server holds and runs under Mistral's own terms.",
+  'mistral-agents': "Edits and commands follow your native permission settings: they run on their own unless a rule denies them or holds them for you to allow. Read-only tasks turn them down. Mistral Agents is driven by vibe-acp and runs under Mistral's own terms.",
 };
 const busy = (session: WorkspaceActivity) => session.status === 'running' || session.status === 'waiting-input';
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -58,6 +59,8 @@ function Badge({ status }: { status: string }) {
 
 export default function WorkspaceHub({ onOpenSession, projectId: selectedProjectId, onNewChat, onScopesChanged }: Props) {
   const [data, setData] = useState<WorkspaceOverviewData>();
+  /** The project `data` was loaded for ('' = every project); another project's data reads as still loading. */
+  const [dataProjectId, setDataProjectId] = useState<string>();
   const [error, setError] = useState('');
   const projectId = selectedProjectId ?? '';
   const [taskId, setTaskId] = useState('');
@@ -118,21 +121,30 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
   };
   const alive = useRef(true);
   const pending = useRef(false);
+  const shownProjectId = useRef(projectId);
+  shownProjectId.current = projectId;
   const refresh = useCallback(async () => {
     if (pending.current) return;
     pending.current = true;
+    const requested = shownProjectId.current;
     try {
-      const next = await getWorkspaceOverview();
-      if (alive.current) { setData(next); setError(''); }
-    } catch (err) { if (alive.current) setError(message(err)); }
-    finally { pending.current = false; }
+      // A project's page asks for that project alone: the whole workspace is megabytes.
+      const next = await (requested ? getProjectOverview(requested) : getWorkspaceOverview());
+      if (alive.current && requested === shownProjectId.current) { setData(next); setDataProjectId(requested); setError(''); }
+    } catch (err) { if (alive.current && requested === shownProjectId.current) setError(message(err)); }
+    finally {
+      pending.current = false;
+      // The user moved to another project while this one loaded: load the one on screen.
+      if (alive.current && requested !== shownProjectId.current) void refresh();
+    }
   }, []);
   useEffect(() => {
     alive.current = true;
-    void refresh();
     const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
     return () => { alive.current = false; clearInterval(timer); };
   }, [refresh]);
+  useEffect(() => { setError(''); void refresh(); }, [projectId, refresh]);
+  const loading = !error && (data === undefined || dataProjectId !== projectId);
   const projects = (data?.projects ?? []).filter((p) => archived || !p.archived);
   const project = data?.projects.find((p) => p.id === projectId);
   useEffect(() => { if (project?.archived) setArchived(true); }, [project?.id, project?.archived]);
@@ -237,12 +249,12 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
 
   return <section className={styles.hub} aria-label="Workspace">
     <header className={styles.header}>
-      <div><span className={styles.eyebrow}>SYNDATIS WORKSPACE</span><h1>{project?.name ?? 'All projects'}{project?.archived && <>{' '}<span className={styles.archivedTag}>archived</span></>}</h1></div>
+      <div><span className={styles.eyebrow}>SYNDATIS WORKSPACE</span><h1>{project?.name ?? (projectId ? '\u00a0' : 'All projects')}{project?.archived && <>{' '}<span className={styles.archivedTag}>archived</span></>}</h1></div>
       <label className={styles.archive}><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Include archived</label>
     </header>
     {error && <div role="alert" className={styles.error}>{error} <button onClick={() => void refresh()}>Retry</button></div>}
-    {!data && !error && <p className={styles.loading}>Loading your workspace…</p>}
-    <main className={styles.overview}>
+    {loading && <div className={loadingStyles.strip} role="status"><span className={loadingStyles.spinner} aria-hidden="true" />Loading {project?.name ?? (projectId ? 'the project' : 'your workspace')}…</div>}
+    <main className={`${styles.overview} ${loading ? loadingStyles.veiled : ''}`} aria-busy={loading}>
       <div className={styles.titleRow}>
         <div><p>{project?.description || 'Follow the work, understand what changed, and choose the next step.'}</p></div>
         <div className={styles.titleActions}>
