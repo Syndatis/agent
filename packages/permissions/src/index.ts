@@ -65,6 +65,8 @@ const SHELL_AND_DELEGATION_TOOLS = [
   // Writing to another session is delegation by another name: a pack that
   // blocks delegation blocks it too.
   'session_send_message',
+  // A command on another instance.
+  'mesh_run',
 ];
 /** Native tools that write or delete files: the working tree, project notes, deliverables, artifacts, the user's rules, disk cleanup, harness records. */
 const NATIVE_FILE_WRITE_TOOLS = ['fs_write', 'fs_edit', 'replace_symbol', 'notes_append', 'notes_set_section', 'deliverable_publish', 'artifact_create', 'artifact_write', 'global_rule_set', 'project_rule_set', 'disk_reclaim', 'record_entry', 'record_ids'];

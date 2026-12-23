@@ -73,7 +73,7 @@
 .select:focus,
 .textarea:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 15%, transparent);
 }
 
 .input::placeholder,
@@ -250,8 +250,8 @@
 
 .noServersText {
   @apply text-[var(--warning)];
-  background-color: rgba(34, 197, 94, 0.1);
-  border: 1px solid rgba(34, 197, 94, 0.3);
+  background-color: var(--success-bg);
+  border: 1px solid var(--success-border);
   border-radius: var(--radius-md);
   padding: 8px 10px;
   font-size: var(--fs-sm);
@@ -272,7 +272,7 @@
 }
 
 .multiSelect option:checked {
-  background-color: rgba(59, 130, 246, 0.3);
+  background-color: var(--info-light);
 }
 
 /* Custom scrollbar for the form container */
@@ -307,7 +307,7 @@
   align-items: center;
   gap: 6px;
   @apply bg-[var(--primary)];
-  @apply text-[var(--text-primary)];
+  @apply text-[var(--on-primary)];
   padding: 4px 10px;
   border-radius: var(--radius-md);
   font-size: var(--fs-sm);

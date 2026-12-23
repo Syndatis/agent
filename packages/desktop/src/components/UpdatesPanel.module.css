@@ -7,3 +7,9 @@
 .commits .meta { color: var(--text-muted); font-size: var(--fs-xs); white-space: nowrap; }
 .output { max-height: 220px; overflow: auto; margin: 4px 0 0; padding: 6px 8px; font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; background: var(--bg-secondary); border-radius: var(--radius-sm); }
 .text { padding: 6px 9px; background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); font: inherit; font-size: var(--fs-base); font-weight: 400; }
+
+@media (max-width: 640px) {
+  .commits { gap: 8px; }
+  .commits li { grid-template-columns: auto 1fr; gap: 0 8px; }
+  .commits .meta { grid-column: 2; }
+}

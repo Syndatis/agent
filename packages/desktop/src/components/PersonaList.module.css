@@ -98,7 +98,7 @@
 
 .emptyStateButton {
   @apply bg-[var(--primary)];
-  @apply text-[var(--text-primary)];
+  @apply text-[var(--on-primary)];
   padding: 6px 14px;
   border-radius: var(--radius-md);
   font-size: var(--fs-base);
@@ -315,3 +315,6 @@
 .personaList::-webkit-scrollbar-thumb:hover {
   @apply bg-[var(--bg-secondary)];
 }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .personaCard { padding: 5px 9px; }

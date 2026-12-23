@@ -54,7 +54,7 @@
 }
 
 .table tr {
-  border-bottom: 1px solid rgba(45, 55, 72, 0.3);
+  border-bottom: 1px solid var(--border-color);
 }
 
 .table td {
@@ -101,7 +101,7 @@
   padding: 1px 6px;
   border-radius: var(--radius-md);
   background: rgba(159, 122, 234, 0.18);
-  color: #b794f4;
+  color: var(--text-secondary);
   border: 1px solid rgba(159, 122, 234, 0.4);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   font-size: 10px;
@@ -136,7 +136,7 @@
 }
 
 .payloadIcon:hover {
-  background-color: rgba(253, 125, 36, 0.15);
+  background-color: color-mix(in srgb, var(--primary) 15%, transparent);
   color: var(--accent-color);
 }
 
@@ -145,7 +145,7 @@
 }
 
 .payloadIconError:hover {
-  background-color: rgba(252, 129, 129, 0.15);
+  background-color: var(--error-bg);
   color: var(--error-text);
 }
 
@@ -172,7 +172,7 @@
  * last three columns so the icon column stays present-but-empty,
  * which keeps tool rows visually aligned across the table. */
 .eventRow td {
-  border-bottom: 1px solid rgba(45, 55, 72, 0.3);
+  border-bottom: 1px solid var(--border-color);
 }
 
 .eventCell {

@@ -12,7 +12,7 @@
 .bar { height: 6px; border-radius: 3px; background: var(--bg-secondary); overflow: hidden; }
 .bar > span { display: block; height: 100%; background: var(--primary); }
 .low .bar > span { background: var(--error-text); }
-.badge { font-size: var(--fs-xs); color: white; background: var(--error-text); border-radius: 1em; padding: 0.1em 0.6em; }
+.badge { font-size: var(--fs-xs); color: var(--text-inverse); background: var(--alert-bg); border-radius: 1em; padding: 0.1em 0.6em; }
 .run { display: grid; grid-template-columns: auto 1fr auto auto; gap: 10px; align-items: center; font-size: var(--fs-sm); }
 .run button, .actions button { padding: 4px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-weight: 600; cursor: pointer; }
 .settings { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); }
@@ -24,3 +24,22 @@
 .kinds { display: flex; flex-direction: column; gap: 4px; }
 .actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 4px; flex-wrap: wrap; }
 .actions button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* A phone's screen of its own (PanelFrame): no frame, one column, controls a thumb can hit.
+   Doubled so it wins over the panels' own field and button rules, whichever stylesheet loads last. */
+.screen.screen { width: auto; max-height: none; overflow: visible; flex: none; padding: 14px 14px calc(20px + env(safe-area-inset-bottom, 0px)); border: 0; border-radius: 0; box-shadow: none; gap: 14px; }
+.screen.screen :is(button, summary) { min-height: 40px; }
+.screen.screen summary { display: flex; align-items: center; cursor: pointer; }
+/* Under 16px iOS zooms the page on focus. */
+.screen.screen :is(input:not([type='checkbox']), select, textarea) { width: 100%; min-height: 44px; box-sizing: border-box; font-size: 16px; }
+.screen.screen label:has(> input[type='checkbox']) { min-height: 40px; font-size: var(--fs-md); }
+.screen.screen input[type='checkbox'] { flex: none; width: 20px; height: 20px; margin: 0; }
+.screen.screen .hint { font-size: var(--fs-sm); }
+.screen .grid { grid-template-columns: 1fr; }
+.screen .disk { grid-template-columns: 1fr auto; }
+.screen .disk .bar { grid-column: 1 / -1; grid-row: 2; }
+.screen .disk .badge { grid-row: 1; grid-column: 2; }
+.screen .run { grid-template-columns: 1fr auto; gap: 2px 10px; padding: 6px 0; border-top: 1px solid var(--border-light); }
+.screen .run > * { grid-column: 1; }
+.screen .run > button { grid-column: 2; grid-row: 1 / span 3; }
+.screen.screen .actions button, .screen.screen > :last-child > button[type='submit'] { flex: 1 1 40%; min-height: 44px; font-size: var(--fs-md); }

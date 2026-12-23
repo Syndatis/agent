@@ -17,7 +17,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  color: #cfd9df;
+  color: var(--text-sidebar-soft);
 }
 
 .newChatBtn:focus-visible,
@@ -30,6 +30,18 @@
 .historyAction:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: -2px;
+}
+
+/* Only an instance with a title of its own names itself here. */
+.brand {
+  flex: 0 0 auto;
+  overflow: hidden;
+  padding: 10px 12px 0;
+  color: var(--text-sidebar-strong);
+  font-size: var(--fs-base);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---- New Chat + notifications ------------------------------------- */
@@ -82,7 +94,7 @@
 }
 
 .topActions .commandButton:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--text-sidebar-strong) 14%, transparent);
 }
 
 /* ---- Icon command buttons (notifications, the editors, restart) --- *
@@ -116,14 +128,14 @@
   background: transparent;
   border: none;
   border-radius: var(--radius-md);
-  color: #b8c6ce;
+  color: var(--text-sidebar-dim);
   cursor: pointer;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 
 .commandButton:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--text-sidebar-strong) 10%, transparent);
+  color: var(--text-sidebar-strong);
 }
 
 .commandButton:disabled {
@@ -168,20 +180,15 @@
   overflow-wrap: anywhere;
 }
 
-/* The editors' toolbar, pinned to the foot of the rail. */
+/* The settings toolbar, pinned to the foot of the rail. Ten 30px cells do
+   not fit a 220px rail, so they stand in two rows of five. */
 .toolbar {
   flex: 0 0 auto;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  justify-items: center;
   padding: 6px 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-/* Seven 30px cells do not fit a 220px rail: they share what there is, so the
-   row keeps the same inset on both sides instead of running off the right. */
-.toolbar > .commandButton,
-.toolbar > .commandSlot {
-  flex: 0 1 30px;
-  min-width: 0;
+  border-top: 1px solid color-mix(in srgb, var(--text-sidebar-strong) 8%, transparent);
 }
 
 /* ---- Work commands ------------------------------------------------ */
@@ -192,7 +199,7 @@
   flex-direction: column;
   gap: 1px;
   padding: 2px 8px 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-sidebar-strong) 8%, transparent);
 }
 
 .navRow {
@@ -229,8 +236,8 @@
 }
 
 .navRow:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--text-sidebar-strong) 8%, transparent);
+  color: var(--text-sidebar-strong);
 }
 
 .navRow:hover svg {
@@ -266,7 +273,7 @@
   align-items: center;
   height: 22px;
   padding: 0 4px 0 8px;
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
   font-weight: 700;
   font-size: var(--fs-xs);
   text-transform: uppercase;
@@ -288,7 +295,7 @@
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -301,20 +308,20 @@
 }
 
 .historyToggle:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--text-sidebar-strong) 10%, transparent);
+  color: var(--text-sidebar-strong);
 }
 
 .historyEmpty {
   padding: 2px 8px;
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
   font-style: italic;
   font-size: var(--fs-sm);
 }
 
 .historyError {
   padding: 2px 8px;
-  color: #f2b1a8;
+  color: var(--text-sidebar-error);
   font-style: italic;
   font-size: var(--fs-sm);
 }
@@ -341,13 +348,13 @@
 }
 
 .historyRow:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--text-sidebar-strong) 6%, transparent);
 }
 
 /* The chat open in the main pane. */
 .historyRowActive,
 .historyRowActive:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: color-mix(in srgb, var(--text-sidebar-strong) 10%, transparent);
   box-shadow: inset 2px 0 0 var(--primary);
 }
 
@@ -359,7 +366,7 @@
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
   cursor: pointer;
   padding: 0;
   display: inline-flex;
@@ -388,7 +395,7 @@
   padding: 0 4px;
   border-radius: var(--radius-sm);
   background: var(--bg-sidebar-raised);
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
   font-size: var(--fs-xs);
   text-align: center;
   line-height: 16px;
@@ -401,7 +408,7 @@
   border: none;
   border-radius: var(--radius-sm);
   padding: 0;
-  color: #e4ebef;
+  color: var(--text-sidebar);
   cursor: pointer;
   text-align: left;
   font-family: inherit;
@@ -409,7 +416,7 @@
 }
 
 .historyRowButton:hover .historyTitle {
-  color: #ffffff;
+  color: var(--text-sidebar-strong);
 }
 
 .historyTitle {
@@ -432,7 +439,7 @@
 .historySubtitle {
   flex: 0 0 auto;
   white-space: nowrap;
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
 }
 
 /* Which project/task the chat is filed under. Dimmer than the timestamp so
@@ -444,7 +451,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
 }
 
 .historySubtitle + .historyScope::before {
@@ -459,7 +466,7 @@
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
   cursor: pointer;
   padding: 0;
   display: inline-flex;
@@ -473,7 +480,7 @@
 
 .historyAction:hover {
   color: var(--primary);
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--text-sidebar-strong) 8%, transparent);
 }
 
 .historyAction:disabled {
@@ -549,7 +556,7 @@
 }
 
 .projectRow:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--text-sidebar-strong) 6%, transparent);
 }
 
 .projectButton {
@@ -564,7 +571,7 @@
   border: none;
   border-left: 2px solid transparent;
   border-radius: var(--radius-sm);
-  color: #e4ebef;
+  color: var(--text-sidebar);
   cursor: pointer;
   text-align: left;
   font-family: inherit;
@@ -572,13 +579,13 @@
 }
 
 .projectButton:hover .projectName {
-  color: #ffffff;
+  color: var(--text-sidebar-strong);
 }
 
 .projectActive {
   border-left-color: var(--primary);
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--text-sidebar-strong) 8%, transparent);
+  color: var(--text-sidebar-strong);
 }
 
 .projectName {
@@ -592,7 +599,7 @@
 .projectArchived {
   flex: 0 0 auto;
   font-size: var(--fs-xs);
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
   font-style: italic;
 }
 
@@ -601,7 +608,7 @@
   align-items: center;
   gap: 6px;
   margin: 4px 8px 0;
-  color: #8fa1ab;
+  color: var(--text-sidebar-faint);
   font-size: var(--fs-xs);
   cursor: pointer;
 }
@@ -610,3 +617,22 @@
   margin: 0;
   accent-color: var(--primary);
 }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .brand { padding: 6px 8px 0; }
+:global([data-density='compact']) .topActions { padding: 6px 6px 3px; }
+:global([data-density='compact']) .newChatBtn { height: 26px; }
+:global([data-icon-only]) .navList { flex-direction: row; gap: 2px; padding: 0 6px 4px; }
+:global([data-icon-only]) .navRow { flex: 1; width: auto; height: 26px; }
+:global([data-density='compact']) .toolbar { padding: 3px 6px; }
+:global([data-density='compact']) .commandButton { width: 26px; height: 26px; }
+:global([data-density='compact']) .scrollArea { padding: 4px 0 6px; }
+:global([data-density='compact']) .projectsSection { padding: 0 5px; }
+:global([data-density='compact']) .projectButton { height: 20px; }
+:global([data-density='compact']) .projectRow .historyAction { height: 18px; }
+:global([data-density='compact']) .projectsArchiveToggle { margin-top: 2px; }
+:global([data-density='compact']) .historyHeader { height: 20px; margin-bottom: 0; }
+:global([data-density='compact']) .historySection { margin-top: 6px; padding: 0 5px; }
+:global([data-density='compact']) .historyRow { padding-top: 1px; padding-bottom: 1px; }
+:global([data-density='compact']) .historyTitle { line-height: 1.25; }
+:global([data-density='compact']) .historyMeta { line-height: 1.15; }

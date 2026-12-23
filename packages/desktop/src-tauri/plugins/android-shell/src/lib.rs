@@ -5,7 +5,9 @@
 //! status bar, the navigation bar and the keyboard, and Android's webview
 //! exposes none of those as `env(safe-area-inset-*)`. The composer and the
 //! new-session button sat under the navigation bar. `ShellPlugin.kt` listens
-//! for the window insets and keeps the webview inside them.
+//! for the window insets and keeps the webview inside them. The strips left
+//! around the webview take the color profile of the server (`set_bar_color`,
+//! called by `src/lib/appearance.ts`).
 
 use tauri::{
     plugin::{Builder, TauriPlugin},

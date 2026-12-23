@@ -267,3 +267,23 @@
     border: 1px solid #000;
   }
 }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .messageContainer { padding: 4px 8px; margin-block: 3px; line-height: 1.4; }
+:global([data-density='compact']) .messageText p,
+:global([data-density='compact']) .messageText ul,
+:global([data-density='compact']) .messageText ol,
+:global([data-density='compact']) .messageText blockquote,
+:global([data-density='compact']) .messageText h1,
+:global([data-density='compact']) .messageText h2,
+:global([data-density='compact']) .messageText h3,
+:global([data-density='compact']) .messageText h4 { margin-block: 0.3em; }
+:global([data-density='compact']) .messageText > :first-child { margin-top: 0; }
+:global([data-density='compact']) .messageText > :last-child { margin-bottom: 0; }
+:global([data-density='compact']) .messageText pre { padding: 4px 7px; line-height: 1.35; }
+:global([data-density='compact']) .messageText table { margin: 4px 0; }
+:global([data-density='compact']) .messageText th,
+:global([data-density='compact']) .messageText td { padding: 2px 7px; }
+:global([data-density='compact']) .thinkingContainer { margin: 2px 0 4px; }
+:global([data-density='compact']) .thinkingHeader { padding: 1px 7px; }
+:global([data-density='compact']) .thinkingText { padding: 3px 8px; line-height: 1.35; }

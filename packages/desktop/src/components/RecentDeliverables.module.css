@@ -22,3 +22,10 @@
 .error { margin: 0; padding: 8px 12px; color: var(--error-text); background: var(--error-bg); font-size: 12px; border-radius: var(--radius-sm); }
 /* "The newest 8 of 40." with its Show all / Show fewer button. */
 .more { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .panel,
+:global([data-density='compact']) .list { gap: 4px; }
+:global([data-density='compact']) .list { gap: 0; }
+:global([data-density='compact']) .row { padding: 3px 8px; gap: 6px; }
+:global([data-density='compact']) .main { gap: 0; }

@@ -134,12 +134,12 @@
 
 .badgeChat {
   background-color: var(--info-light);
-  color: var(--secondary-light);
+  color: var(--text-quiet-link);
 }
 
 .badgeWorkflow {
   background-color: var(--info-light);
-  color: var(--secondary-light);
+  color: var(--text-quiet-link);
 }
 
 .badgeReflection {
@@ -596,7 +596,7 @@
   margin: 4px 0 2px;
   padding: 1px 8px;
   border-radius: var(--radius-lg);
-  background-color: rgba(253, 125, 36, 0.12);
+  background-color: color-mix(in srgb, var(--primary) 12%, transparent);
   color: var(--primary-dark);
   font-size: 11px;
   font-weight: 600;
@@ -1571,3 +1571,15 @@
 .collapsedRunToggle { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px dashed var(--border-color); border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); cursor: pointer; }
 .collapsedRunToggle:hover { border-color: var(--primary); color: var(--text-primary); }
 .collapsedRunToggle:disabled { opacity: 0.6; cursor: default; }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .topBar { min-height: 34px; padding: 3px 10px; gap: 3px 5px; }
+:global([data-density='compact']) .barActions { gap: 3px; }
+:global([data-density='compact']) .transcript { padding: 6px max(10px, calc((100% - 1200px) / 2)) 10px; }
+:global([data-density='compact']) .inputArea { padding: 4px max(10px, calc((100% - 1200px) / 2)) 6px; gap: 3px; }
+:global([data-density='compact']) .textarea { min-height: 40px; padding: 5px 8px; }
+:global([data-density='compact']) .toolPanel { margin: 2px 0; }
+:global([data-density='compact']) .toolPanelHeader { padding: 1px 7px; }
+:global([data-density='compact']) .toolPanelBody { padding: 3px 7px; }
+:global([data-density='compact']) .errorBanner,
+:global([data-density='compact']) .completionBanner { padding: 4px 10px; }

@@ -186,3 +186,17 @@ test('saved settings pick up the shipped predefined packs; packs the user made o
   expect(settings.packs.find((pack) => pack.id === 'no-native-writes')?.rules.at(-1)).toEqual({ tool: 'kb_add', effect: 'deny', reason: 'mine' });
   expect(settings.packs.find((pack) => pack.id === 'own')).toEqual(stale.packs.at(-1));
 });
+
+test('a caller can require the user\'s leave for a call no rule holds back; a deny rule still refuses it unasked', async () => {
+  const permissions = new NativePermissions(dir + '/permissions.json', vi.fn(async () => scores()));
+  const asking = { ...session, ask: 'Commands from elsewhere are asked about.' };
+  const verdict = permissions.authorize(call, asking);
+  const held = await pending(permissions);
+  expect(held.reason).toBe(asking.ask);
+  permissions.decide(held.id, true);
+  expect(await verdict).toMatchObject({ allowed: true });
+  const settings = defaultSettings(); settings.activePackId = 'no-shell';
+  await permissions.saveSettings(settings);
+  expect((await permissions.authorize(call, asking)).allowed).toBe(false);
+  expect(permissions.snapshot().pending).toEqual([]);
+});

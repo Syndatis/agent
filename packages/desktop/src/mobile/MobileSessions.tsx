@@ -21,6 +21,7 @@ import { GENERAL_PROJECT_ID, defaultTaskId, scopeLabel } from '../lib/workspace-
 import { PlusIcon, RefreshIcon } from './icons';
 import styles from './mobile.module.css';
 import now from './now.module.css';
+import { TabTitle } from './TabTitle';
 
 export interface SessionRow {
   id: string;
@@ -124,7 +125,7 @@ export const MobileSessions: React.FC<{
   return (
     <div className={now.app} data-testid="mobile-sessions">
       <header className={now.bar}>
-        <h1>Sessions</h1>
+        <TabTitle>Sessions</TabTitle>
         <button type="button" className={now.barButton} onClick={() => setTick((t) => t + 1)} aria-label="Refresh"><RefreshIcon /></button>
         <button type="button" className={now.barButton} onClick={onNew} aria-label="New session"><PlusIcon /></button>
       </header>

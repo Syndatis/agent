@@ -19,6 +19,9 @@ interface Approvals {
 const ApprovalContext = createContext<Approvals>({ pending: [], dismissed: new Set(), error: '', decide: async () => {}, openSession: () => () => {}, show: () => {} });
 export const usePermissionApprovals = () => useContext(ApprovalContext);
 
+/** A command another instance asks to run here is no session's: there is nothing to open for it. */
+export const hasSession = (row: Pick<PendingApproval, 'sessionId'>): boolean => !row.sessionId.startsWith('mesh:');
+
 export function useApprovalSession(id: string | undefined): void {
   const { openSession } = usePermissionApprovals();
   useEffect(() => id ? openSession(id) : undefined, [id, openSession]);
@@ -131,7 +134,7 @@ export function PendingPermissionNotices({ onOpen }: { onOpen: (sessionId: strin
   return <div>
     {pending.length > 0 && <strong>Tool approvals ({pending.length})</strong>}
     {pending.map(row => <div key={row.id} className={styles.notice}>
-      <button onClick={() => { onOpen(row.sessionId); show(row.id); }}>{row.sessionTitle}: {row.tool.name}</button>
+      <button onClick={() => { if (hasSession(row)) onOpen(row.sessionId); show(row.id); }}>{row.sessionTitle}: {row.tool.name}</button>
       <span>{row.reason}</span>
     </div>)}
     {error && <p role="status">{error}</p>}

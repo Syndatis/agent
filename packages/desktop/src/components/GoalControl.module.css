@@ -5,8 +5,8 @@
 }
 .pill:hover { border-color: var(--border-strong); color: var(--text-primary); }
 .pill:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.pill[data-state='on'] { color: var(--status-run-text); background: var(--status-run-bg); border-color: #b9d3ec; }
-.pill[data-state='held'], .pill[data-state='paused'] { color: var(--status-need-text); background: var(--status-need-bg); border-color: #f0d3a4; }
+.pill[data-state='on'] { color: var(--status-run-text); background: var(--status-run-bg); border-color: var(--status-run-border); }
+.pill[data-state='held'], .pill[data-state='paused'] { color: var(--status-need-text); background: var(--status-need-bg); border-color: var(--status-need-border); }
 .pill[data-state='realized'] { color: var(--success-text); background: var(--success-bg); border-color: var(--success-border); }
 .pill[data-state='aborted'] { color: var(--error-text); background: var(--error-bg); border-color: var(--error-border); }
 

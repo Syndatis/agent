@@ -10,8 +10,8 @@
   align-items: center;
   gap: 8px;
   padding: 6px 16px;
-  border-bottom: 1px solid var(--info, #3b82f6);
-  background-color: var(--info-light, rgba(59, 130, 246, 0.1));
+  border-bottom: 1px solid var(--info);
+  background-color: var(--info-light);
   color: var(--text-primary);
   font-size: var(--fs-sm, 13px);
   flex-shrink: 0;
@@ -20,7 +20,7 @@
 
 .bannerLink {
   font-weight: 600;
-  color: var(--info, #2563eb);
+  color: var(--info);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -34,8 +34,8 @@
   flex-shrink: 0;
   padding: 0 6px;
   border-radius: var(--radius-lg);
-  background-color: var(--info-light, rgba(59, 130, 246, 0.12));
-  color: var(--info, #2563eb);
+  background-color: var(--info-light);
+  color: var(--info);
   font-size: 11px;
   font-weight: 600;
   line-height: 1.6;

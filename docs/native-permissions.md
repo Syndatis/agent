@@ -59,6 +59,10 @@ An approval is tied to one call and cannot grant a session-wide exception. Its r
 
 The assistant is a native text chat with no shell, MCP or workflow sources attached. Its prompt describes the matching rules, asks for the complete final pack, and tells the user to review the full permission set for unwanted permissions and gaps. Its output is a proposal. Once an assistant is open, the button reads **New permission assistant** and opens a new chat rather than continuing the last one. **Import final pack for review** reads its latest completed JSON proposal into the editor; importing does not save or activate it. Editing the pack, mode, model configuration or thresholds clears the review checkbox. **Save reviewed settings** stays disabled until the user confirms the review.
 
+## Commands from connected instances
+
+A command another instance runs here over the [mesh](mesh.md) passes the same gate as a `shell_exec` call, so your deny, ask and allow rules and the decision review apply. While **Commands from others** is set to ask (the default), every one of them that no rule denies waits for you, whatever the pack allows. Such an approval is titled "Mesh: <instance>" and has no session to open.
+
 ## API
 
 All routes require the server's usual authentication:

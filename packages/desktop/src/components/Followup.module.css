@@ -8,8 +8,8 @@
 .bannerWrap {
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid var(--success, #16a34a);
-  background-color: var(--success-light, rgba(22, 163, 74, 0.1));
+  border-bottom: 1px solid var(--success);
+  background-color: var(--success-bg);
   color: var(--text-primary);
   font-size: var(--fs-sm, 13px);
   flex-shrink: 0;
@@ -27,7 +27,7 @@
 
 .bannerLink {
   font-weight: 600;
-  color: var(--success, #15803d);
+  color: var(--success);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -207,9 +207,9 @@
 }
 
 .primaryBtn {
-  border: 1px solid var(--accent-primary, #2563eb);
-  background: var(--accent-primary, #2563eb);
-  color: #fff;
+  border: 1px solid var(--btn-primary-bg);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
   font-weight: 500;
 }
 
@@ -222,7 +222,7 @@
 .error {
   margin: 0;
   font-size: 12px;
-  color: var(--error-text, #dc2626);
+  color: var(--error-text);
   line-height: 1.35;
 }
 

@@ -1,8 +1,8 @@
 /**
  * The Projects tab and a project's page.
  *
- * The tab lists the projects (General first, archived ones left out) with
- * their tasks and what runs in them now. A project's page lists its sessions
+ * The tab lists the projects (General first, archived ones on request) with
+ * their tasks and what runs in them now, and creates one. A project's page lists its sessions
  * by task, newest first, each with its status, and starts a new session filed
  * under the project or one of its tasks. The desktop overview it replaces on
  * the phone polled the whole workspace (3 MB) every five seconds; this asks
@@ -15,9 +15,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RecentArtifacts from '../components/RecentArtifacts';
 import RecentDeliverables from '../components/RecentDeliverables';
 import {
+  createProject,
   createTask,
   getProjectOverview,
   listProjects,
+  setProjectArchived,
   setProjectDirectory,
   type ProjectWithTasks,
   type Task,
@@ -33,6 +35,7 @@ import styles from './mobile.module.css';
 import { timeValue, when } from './MobileSessions';
 import now from './now.module.css';
 import p from './projects.module.css';
+import { TabTitle } from './TabTitle';
 
 type Live = Pick<DashboardData, 'running' | 'paused'>;
 
@@ -171,11 +174,13 @@ export const MobileProjects: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [query, setQuery] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     let alive = true;
     setError(null);
-    listProjects()
+    listProjects(true)
       .then((list) => { if (alive) setProjects(list); })
       .catch((err: unknown) => { if (alive) setError(errorText(err)); });
     return () => { alive = false; };
@@ -184,12 +189,13 @@ export const MobileProjects: React.FC<{
   const byProject = useMemo(() => liveCounts(live, 'projectId'), [live]);
   const byTask = useMemo(() => liveCounts(live, 'taskId'), [live]);
   const all = useMemo(() => visibleProjects(projects ?? []), [projects]);
-  const shown = useMemo(() => filterProjects(all, query), [all, query]);
+  const archived = useMemo(() => (projects ?? []).filter((x) => x.archived).sort((a, b) => a.name.localeCompare(b.name)), [projects]);
+  const shown = useMemo(() => filterProjects(showArchived ? [...all, ...archived] : all, query), [all, archived, showArchived, query]);
 
   return (
     <div className={now.app} data-testid="mobile-projects">
       <header className={now.bar}>
-        <h1>Projects</h1>
+        <TabTitle>Projects</TabTitle>
         <button type="button" className={now.barButton} onClick={() => setTick((t) => t + 1)} aria-label="Refresh"><RefreshIcon /></button>
         <button type="button" className={now.barButton} onClick={onNew} aria-label="New session"><PlusIcon /></button>
       </header>
@@ -224,6 +230,7 @@ export const MobileProjects: React.FC<{
                   <button type="button" className={p.projectMain} onClick={() => onOpenProject(project.id)}>
                     <span className={p.projectTop}>
                       <span className={p.projectName}>{project.name}</span>
+                      {project.archived && <span className={p.archived}>archived</span>}
                       <LiveBadges counts={byProject.get(project.id)} />
                     </span>
                     {project.description && <span className={p.projectDesc}>{project.description}</span>}
@@ -248,8 +255,56 @@ export const MobileProjects: React.FC<{
             })}
           </div>
         )}
+        {projects !== null && (creating ? (
+          <NewProject onCancel={() => setCreating(false)} onCreated={(id) => { setCreating(false); setTick((t) => t + 1); onOpenProject(id); }} />
+        ) : (
+          <div className={p.listFoot}>
+            <button type="button" className={styles.secondary} onClick={() => setCreating(true)}>New project</button>
+            {archived.length > 0 && (
+              <button type="button" className={styles.secondary} aria-pressed={showArchived} onClick={() => setShowArchived((v) => !v)}>
+                {showArchived ? 'Hide archived' : `Show archived (${archived.length})`}
+              </button>
+            )}
+          </div>
+        ))}
       </div>
     </div>
+  );
+};
+
+const NewProject: React.FC<{ onCancel: () => void; onCreated: (projectId: string) => void }> = ({ onCancel, onCreated }) => {
+  const [name, setName] = useState('');
+  const [directory, setDirectory] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!name.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      onCreated((await createProject(name.trim(), undefined, directory.trim() || undefined)).id);
+    } catch (err) {
+      setError(errorText(err));
+      setSaving(false);
+    }
+  };
+  return (
+    <form className={`${p.info} ${p.inlineForm}`} aria-label="New project" onSubmit={(event) => void create(event)}>
+      <label className={styles.field}>
+        Name of the new project
+        <input className={styles.input} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+      </label>
+      <label className={styles.field}>
+        New sessions start in (optional)
+        <input className={styles.input} value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder="/home/me/project" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+      </label>
+      {error && <p className={p.formError} role="alert">{error}</p>}
+      <div className={p.inlineActions}>
+        <button type="button" className={styles.secondary} disabled={saving} onClick={onCancel}>Cancel</button>
+        <button type="submit" className={styles.primary} disabled={saving || !name.trim()}>{saving ? 'Creating…' : 'Create'}</button>
+      </div>
+    </form>
   );
 };
 
@@ -316,6 +371,19 @@ export const MobileProject: React.FC<{
     }
   };
 
+  const archive = async (value: boolean) => {
+    setSaving(true);
+    setFormError(null);
+    try {
+      await setProjectArchived(projectId, value);
+      setTick((t) => t + 1);
+    } catch (err) {
+      setFormError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const addTask = async () => {
     const name = newTask?.trim();
     if (!name) return;
@@ -362,6 +430,13 @@ export const MobileProject: React.FC<{
           {projects && !project && !error && <div className={now.empty}>There is no project “{projectId}”.</div>}
           {project && (
             <section className={p.info} aria-label="About the project">
+              {project.archived && (
+                <div className={p.infoRow}>
+                  <span className={p.archived}>archived</span>
+                  <span>Left out of the lists and pickers.</span>
+                  <button type="button" className={`${now.linkBtn} ${p.rowLink}`} disabled={saving} onClick={() => void archive(false)}>Restore</button>
+                </div>
+              )}
               {project.description && <p className={p.infoDesc}>{project.description}</p>}
               {project.status && (
                 <p>
@@ -478,6 +553,10 @@ export const MobileProject: React.FC<{
           {project && onOverview && (
             <button type="button" className={now.linkBtn} onClick={onOverview}>Status updates and the full overview</button>
           )}
+          {project && !project.builtin && !project.archived && (
+            <button type="button" className={now.linkBtn} disabled={saving} onClick={() => void archive(true)} title="Hides it from lists and pickers. Its sessions, knowledge and files stay.">Archive project</button>
+          )}
+          {formError && dirDraft === null && newTask === null && <p className={p.formError} role="alert">{formError}</p>}
         </div>
       </div>
     </div>

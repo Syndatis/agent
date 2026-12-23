@@ -21,6 +21,11 @@
  * A colour has one literal; a second name for it is a var() reference. The
  * type, spacing, radius and control scales are kept whole, so a step may go
  * unused for a while. Modules reference these names without fallbacks.
+ *
+ * These values are the "Syndatis" color profile. Any other profile overrides
+ * the colors on <html> (`derivePalette` in core lib/palette.ts, put on by
+ * src/lib/appearance.ts), so a color a module needs has its token here and a
+ * value there; test/unit/palette.test.ts compares the two lists.
  * ------------------------------------------------------------------ */
 :root {
   /* Brand */
@@ -36,6 +41,8 @@
   --secondary-dark: #12222b;
   --secondary-color: var(--secondary);
   --secondary-hover: #2a4557;
+  --secondary-mid: #27465a;     /* the phone header's gradient, from --secondary */
+  --secondary-end: #2f5469;
   --accent-color: var(--primary);
   --accent-hover: var(--primary-hover);
 
@@ -50,9 +57,12 @@
   --bg-sidebar: var(--secondary); /* brand slate rail */
   --bg-sidebar-raised: #27414f;
   --bg-overlay: rgba(18, 34, 43, 0.48);
+  --bg-code: #f5f2f0;         /* highlighted code blocks: Prism's own ground */
 
   /* Text */
   --text-primary: #1f2a30;
+  --text-strong: var(--secondary);            /* figures and small headings */
+  --text-quiet-link: var(--secondary-light);
   --text-secondary: #52616b;
   --text-muted: #66757f;      /* 4.6:1 on white */
   --text-placeholder: #8a98a2;
@@ -60,6 +70,11 @@
   --text-inverse: #ffffff;
   --text-sidebar: #e4ebef;
   --text-sidebar-muted: #9aabb5;
+  --text-sidebar-strong: #ffffff;   /* also the tint of the rail's hover rows */
+  --text-sidebar-soft: #cfd9df;
+  --text-sidebar-dim: #b8c6ce;
+  --text-sidebar-faint: #8fa1ab;
+  --text-sidebar-error: #f2b1a8;
 
   /* Borders */
   --border-color: #e1e6eb;
@@ -75,6 +90,7 @@
   --danger: var(--error);
   --danger-hover: #a93226;
   --danger-light: var(--error-bg);
+  --alert-bg: var(--error-text);    /* a filled alert under white text */
   --success: #1f7a46;
   --success-text: #256d43;
   --success-bg: #ecf7f0;
@@ -89,9 +105,11 @@
   --status-run: #2a78d6;
   --status-run-text: #265e82;
   --status-run-bg: #e8f1fc;
+  --status-run-border: #b9d3ec;
   --status-need: #b26b00;
   --status-need-text: var(--warning-text);
   --status-need-bg: #fff2dc;
+  --status-need-border: #f0d3a4;
   --status-pause: #5d6d78;
   --status-pause-bg: #eef1f4;
   --status-ok: var(--success);
@@ -179,8 +197,34 @@
   --btn-danger-bg-hover: var(--danger);
   --btn-danger-text-hover: var(--text-inverse);
   --transition-fast: 0.15s ease;
+  --line-height: 1.5;
 
   color-scheme: light;
+}
+
+/* Compact density: the same layout, packed tighter. Chosen per device
+   (Appearance); set on <html> by src/lib/appearance.ts. The phone's own
+   stylesheets (src/mobile/) say what it packs there: a thumb still has to hit it. */
+:root[data-density="compact"] {
+  --fs-sm: 11.5px;
+  --fs-base: 12.5px;
+  --fs-md: 13px;
+  --fs-lg: 14px;
+  --fs-xl: 16px;
+  --fs-2xl: 18px;
+  --fs-code: 11.5px;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 7px;
+  --space-4: 10px;
+  --space-5: 12px;
+  --space-6: 14px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --control-h-sm: 22px;
+  --control-h: 26px;
+  --control-h-lg: 32px;
+  --line-height: 1.35;
 }
 
 html,
@@ -194,7 +238,7 @@ body,
 body {
   font-family: var(--font-ui);
   font-size: var(--fs-base);
-  line-height: 1.5;
+  line-height: var(--line-height);
   background-color: var(--bg-app);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
@@ -216,7 +260,7 @@ select {
 }
 
 ::selection {
-  background: rgba(253, 125, 36, 0.22);
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
 }
 
 /* Tailwind's preflight makes every svg a block. Inside a button or a link
@@ -316,4 +360,50 @@ select {
 }
 *::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ---- Third-party styles, put on the tokens --------------------------- *
+ * Prism's theme and React Flow's controls are written for a light page, so a
+ * dark profile needs colors for them. */
+.MuiDialog-root .MuiDialog-paper {
+  background-color: var(--bg-primary);
+  background-image: none;
+  color: var(--text-primary);
+}
+:root pre[class*="language-"] {
+  background: var(--bg-code);
+}
+:root[data-palette-mode="dark"] :is(code, pre)[class*="language-"] {
+  color: var(--text-primary);
+  text-shadow: none;
+}
+:root[data-palette-mode="dark"] .token:is(.comment, .prolog, .doctype, .cdata, .punctuation) {
+  color: var(--text-muted);
+}
+:root[data-palette-mode="dark"] .token:is(.property, .tag, .boolean, .number, .constant, .symbol, .deleted) {
+  color: #f49ac0;
+}
+:root[data-palette-mode="dark"] .token:is(.selector, .attr-name, .string, .char, .builtin, .inserted) {
+  color: #a6d189;
+}
+:root[data-palette-mode="dark"] .token:is(.operator, .entity, .url) {
+  color: #d9b48f;
+  background: none;
+}
+:root[data-palette-mode="dark"] .token:is(.atrule, .attr-value, .keyword) {
+  color: #8ab8f5;
+}
+:root[data-palette-mode="dark"] .token:is(.function, .class-name) {
+  color: #f0a2a2;
+}
+:root[data-palette-mode="dark"] .token:is(.regex, .important, .variable) {
+  color: #eebf6d;
+}
+:root[data-palette-mode="dark"] .react-flow__controls-button {
+  background: var(--bg-tertiary);
+  border-bottom-color: var(--border-color);
+  fill: var(--text-primary);
+}
+:root[data-palette-mode="dark"] .react-flow__controls-button:hover {
+  background: var(--bg-active);
 }

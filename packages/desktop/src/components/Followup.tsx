@@ -4,6 +4,7 @@
  * previous session, previous connection details in its system prompt, and an
  * optional handoff note written by the previous model.
  */
+import ExpandMore from '@mui/icons-material/ExpandMore';
 import { isAgentProvider, isConnectionActive, isLLMProvider } from '@syndatis-agent/core/types/connection';
 import type { ExecutorModelCatalog } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -21,6 +22,7 @@ import {
 import { errorText } from '../lib/error-text';
 import { sessionHref } from '../lib/session-links';
 
+import ActionButton from './ActionButton';
 import styles from './Followup.module.css';
 import { SessionLink } from './Reflection';
 
@@ -244,27 +246,27 @@ export const FollowupControl: React.FC<{
   const count = followups.length;
   return (
     <span ref={box} className={inline ? styles.controlInline : styles.control}>
-      <button
-        type="button"
+      <ActionButton
+        icon={<FollowupIcon />}
+        label={creating ? (handoffNote ? 'Writing handoff…' : 'Opening…') : 'Followup'}
         className={buttonClassName}
         onClick={toggle}
         disabled={creating}
         aria-expanded={open}
-        title="Start a followup chat on a chosen connection with read-only access to this session's history and an optional handoff note."
+        tip="Start a followup chat on a chosen connection with read-only access to this session's history and an optional handoff note."
         data-testid="followup-button"
-      >
-        <FollowupIcon /> {creating ? (handoffNote ? 'Writing handoff…' : 'Opening…') : 'Followup'}
-      </button>
+      />
       {count > 0 && (
-        <button
-          type="button"
+        <ActionButton
+          plain
+          icon={<ExpandMore fontSize="small" />}
+          label={`Followups (${count})`}
+          detail={count}
           className={buttonClassName}
           onClick={toggle}
           aria-expanded={open}
           data-testid="followups-button"
-        >
-          Followups ({count})
-        </button>
+        />
       )}
       {open && (
         <div className={inline ? styles.panelInline : styles.panel} data-testid="followup-panel">

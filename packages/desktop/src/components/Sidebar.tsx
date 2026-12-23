@@ -8,6 +8,8 @@ import Edit from '@mui/icons-material/Edit';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import Forum from '@mui/icons-material/Forum';
+import Hub from '@mui/icons-material/Hub';
+import Palette from '@mui/icons-material/Palette';
 import People from '@mui/icons-material/People';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import Schema from '@mui/icons-material/Schema';
@@ -29,6 +31,7 @@ import {
   type RecentChatSummary,
   type WorkspaceScope,
 } from '../lib/api';
+import { useAppearance } from '../lib/appearance';
 import {
   buildSessionTree,
   countDescendants,
@@ -41,9 +44,12 @@ import {
   scopeLabel,
 } from '../lib/workspace-scope';
 
+import ActionButton from './ActionButton';
+import AppearancePanel from './AppearancePanel';
 import CompletionBell from './CompletionBell';
 import DiskSpaceAlert from './DiskSpaceAlert';
 import DiskSpacePanel from './DiskSpacePanel';
+import MeshPanel from './MeshPanel';
 import { ReflectionMark } from './Reflection';
 import ServerRestartButton from './ServerRestartButton';
 import styles from './Sidebar.module.css';
@@ -119,7 +125,10 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(true);
   const [titlingId, setTitlingId] = useState<string | null>(null);
   const [diskOpen, setDiskOpen] = useState(false);
+  const [meshOpen, setMeshOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const { appearance } = useAppearance();
   /** Which root/child chats are expanded to reveal their spawned sessions. */
   const [expandedChats, setExpandedChats] = useState<Set<string>>(new Set());
 
@@ -248,6 +257,8 @@ const Sidebar: React.FC<SidebarProps> = ({
     { key: 'permissions', icon: <Security fontSize="small" />, label: 'Permission settings', onClick: () => onOpenPermissions?.() },
     { key: 'api-keys', icon: <VpnKey fontSize="small" />, label: 'API Key Manager', onClick: () => onOpenApiKeyManager?.() },
     { key: 'disk', icon: <Storage fontSize="small" />, label: 'Disk space', onClick: () => setDiskOpen(true) },
+    { key: 'mesh', icon: <Hub fontSize="small" />, label: 'Mesh of instances', onClick: () => setMeshOpen(true) },
+    { key: 'appearance', icon: <Palette fontSize="small" />, label: 'Appearance', onClick: () => setAppearanceOpen((open) => !open) },
     { key: 'updates', icon: <SystemUpdateAlt fontSize="small" />, label: 'Server updates', onClick: () => setUpdatesOpen(true) },
   ];
 
@@ -346,24 +357,21 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <div className={styles.sidebar}>
+      {appearance.title !== appearance.defaultTitle && <div className={styles.brand} title={appearance.title}>{appearance.title}</div>}
       <div className={styles.topActions}>
-        <button type="button" className={styles.newChatBtn} onClick={() => onNewChat?.()} title="New Chat">
-          <AddComment fontSize="small" />
-          <span>New Chat</span>
-        </button>
+        <ActionButton className={styles.newChatBtn} icon={<AddComment fontSize="small" />} label="New Chat" onClick={() => onNewChat?.()} />
         {onLoadChat && <CompletionBell openId={openSessionId} onOpen={onLoadChat} />}
         <DiskSpaceAlert onOpen={() => setDiskOpen(true)} />
         <UpdateNotice onOpen={() => setUpdatesOpen(true)} />
       </div>
+      {appearanceOpen && <AppearancePanel onClose={() => setAppearanceOpen(false)} />}
+      {meshOpen && <MeshPanel onClose={() => setMeshOpen(false)} />}
       {updatesOpen && <UpdatesPanel onClose={() => setUpdatesOpen(false)} />}
       {diskOpen && <DiskSpacePanel onClose={() => setDiskOpen(false)} onOpenSession={onLoadChat ? (id) => { setDiskOpen(false); onLoadChat(id); } : undefined} />}
 
       <nav className={styles.navList} aria-label="Commands">
         {navCommands.map((c) => (
-          <button key={c.key} type="button" className={styles.navRow} onClick={c.onClick} title={c.label}>
-            {c.icon}
-            <span>{c.label}</span>
-          </button>
+          <ActionButton key={c.key} className={styles.navRow} icon={c.icon} label={c.label} onClick={c.onClick} />
         ))}
       </nav>
 
@@ -457,10 +465,7 @@ const Sidebar: React.FC<SidebarProps> = ({
 
       <div className={`${styles.commandGrid} ${styles.toolbar}`} role="toolbar" aria-label="Settings">
         {toolCommands.map((c) => (
-          <button key={c.key} type="button" className={styles.commandButton} onClick={c.onClick} title={c.label}>
-            {c.icon}
-            <span>{c.label}</span>
-          </button>
+          <ActionButton key={c.key} className={styles.commandButton} icon={c.icon} label={c.label} onClick={c.onClick} />
         ))}
         <ServerRestartButton />
       </div>

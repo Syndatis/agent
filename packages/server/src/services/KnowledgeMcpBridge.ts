@@ -14,8 +14,9 @@ import { ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_LIST_TOOL_NAME, ARTIFACT_READ_TOOL_
 import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME, DELIVERABLE_PUBLISH_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool, HARDWARE_QUEUE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createKnowledgeBasePlugin, KNOWLEDGE_PROTOCOL } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
+import { createMeshTools, MESH_READ_TOOL_NAMES, MESH_RUN_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/mesh/index';
 import { createSessionMessagingTools, SESSION_SEND_MESSAGE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/session-messaging/index';
-import { getWorkspaceRegistry, runWithWorkspaceScope, type WorkspaceScope } from '@syndatis-agent/core/services';
+import { getMeshProvider, getWorkspaceRegistry, runWithWorkspaceScope, type WorkspaceScope } from '@syndatis-agent/core/services';
 import { createHostedTodoTools, runWithTodoRun, TODO_TOOL_NAMES, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 import { isLoopbackHost } from '@syndatis-agent/permissions';
@@ -39,7 +40,7 @@ const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read',
   DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list', LIST_PERSONAS_TOOL_NAME,
-  ...FOLLOWUP_TOOL_NAMES,
+  ...FOLLOWUP_TOOL_NAMES, ...MESH_READ_TOOL_NAMES,
 ]);
 /**
  * The bridge's own tools that write files. They are native tools where a native
@@ -51,6 +52,8 @@ const NATIVE_WRITE_TOOLS = new Set([
   DELIVERABLE_PUBLISH_TOOL_NAME, ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_WRITE_TOOL_NAME,
   // Not a file write, but the same gate: a pack that blocks delegation blocks this too.
   SESSION_SEND_MESSAGE_TOOL_NAME,
+  // Runs a command, though on another instance.
+  MESH_RUN_TOOL_NAME,
 ]);
 /** Claude Code exposes these tools even when its tool search is unavailable. */
 const ALWAYS_LOADED_TOOLS = new Set<string>([...TODO_TOOL_NAMES, 'skill_list', 'skill_read', 'skill_use', ...FOLLOWUP_TOOL_NAMES]);
@@ -213,6 +216,8 @@ export class KnowledgeMcpBridge {
       ...(isAgentProvider(grant.context.provider) ? createPersonaTools({ readOnly: grant.context.readOnly }) : []),
       // ...and writes to another session by id, as a native chat does with session_send_message.
       ...(grant.context.readOnly ? [] : createSessionMessagingTools()),
+      // Other instances, once this server is connected to one.
+      ...(getMeshProvider()?.active() ? createMeshTools({ write: !grant.context.readOnly }) : []),
       // ...and reads the previous session's status and full event log when this is a followup chat.
       ...(grant.context.followupOf && getFollowupHost() ? createFollowupTools(getFollowupHost()!, grant.context.followupOf.id) : []),
     ];

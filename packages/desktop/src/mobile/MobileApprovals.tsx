@@ -8,7 +8,7 @@ import type { PendingApproval } from '@syndatis-agent/permissions';
 import type { DashboardTask } from '@syndatis-agent/session-view';
 import React, { useState } from 'react';
 
-import { usePermissionApprovals } from '../components/PermissionApprovals';
+import { hasSession, usePermissionApprovals } from '../components/PermissionApprovals';
 import { relativeTime } from '../lib/dashboard-format';
 import { errorText } from '../lib/error-text';
 
@@ -77,9 +77,9 @@ export const ApprovalCards: React.FC<{ onOpenSession: (id: string) => void }> = 
             )}
             {failed[row.id] && <p className={styles.cardError} role="alert">{failed[row.id]}</p>}
             <div className={styles.actions}>
-              <button type="button" className={styles.btn} onClick={() => onOpenSession(row.sessionId)} disabled={!!doing}>
+              {hasSession(row) && <button type="button" className={styles.btn} onClick={() => onOpenSession(row.sessionId)} disabled={!!doing}>
                 Open
-              </button>
+              </button>}
               <button type="button" className={styles.btn} onClick={() => void answer(row, false)} disabled={!!doing}>
                 {doing === 'deny' ? 'Denying…' : 'Deny'}
               </button>

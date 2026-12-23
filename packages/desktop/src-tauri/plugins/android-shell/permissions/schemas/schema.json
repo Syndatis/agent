@@ -307,10 +307,22 @@
           "markdownDescription": "Denies the open_url command without any pre-configured scope."
         },
         {
-          "description": "Lets the app open a link in the system browser; the rest of the plugin only shapes the window.\n#### This default permission set includes:\n\n- `allow-open-url`",
+          "description": "Enables the set_bar_color command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-bar-color",
+          "markdownDescription": "Enables the set_bar_color command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_bar_color command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-bar-color",
+          "markdownDescription": "Denies the set_bar_color command without any pre-configured scope."
+        },
+        {
+          "description": "Lets the app open a link in the system browser and color the strips behind the system bars; the rest of the plugin only shapes the window.\n#### This default permission set includes:\n\n- `allow-open-url`\n- `allow-set-bar-color`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Lets the app open a link in the system browser; the rest of the plugin only shapes the window.\n#### This default permission set includes:\n\n- `allow-open-url`"
+          "markdownDescription": "Lets the app open a link in the system browser and color the strips behind the system bars; the rest of the plugin only shapes the window.\n#### This default permission set includes:\n\n- `allow-open-url`\n- `allow-set-bar-color`"
         }
       ]
     }

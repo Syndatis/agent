@@ -1,3 +1,7 @@
+import Check from '@mui/icons-material/Check';
+import Download from '@mui/icons-material/Download';
+import Link from '@mui/icons-material/Link';
+import Refresh from '@mui/icons-material/Refresh';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useDeliverableSort } from '../hooks/useDeliverableSort';
@@ -9,6 +13,7 @@ import { errorText } from '../lib/error-text';
 import { formatBytes } from '../lib/format';
 import { externalLinkClick } from '../lib/open-external';
 
+import ActionButton from './ActionButton';
 import DeliverableListControls from './DeliverableListControls';
 import styles from './RecentDeliverables.module.css';
 
@@ -131,7 +136,7 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
     <section className={styles.panel} aria-label={title}>
       <div className={styles.heading}>
         <h3>{title}</h3>
-        <button type="button" onClick={() => void load()} title="Look for new deliverables">Refresh</button>
+        <ActionButton plain icon={<Refresh fontSize="small" />} label="Refresh" onClick={() => void load()} tip="Look for new deliverables" />
       </div>
       {error && <p role="alert" className={styles.error}>{error}</p>}
       {!list && !error && <p className={styles.caption}>Loading…</p>}
@@ -169,13 +174,9 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
                 </div>
                 {/* A folder is a page with its assets: the server serves it one file at a time, so there is no single file to save. */}
                 {!entry.isDir && (
-                  <button type="button" onClick={() => void download(url, entry.path)} title={`Download ${entry.path}`}>
-                    Download
-                  </button>
+                  <ActionButton plain icon={<Download fontSize="small" />} label="Download" onClick={() => void download(url, entry.path)} tip={`Download ${entry.path}`} />
                 )}
-                <button type="button" onClick={() => void copy(url)} title="Copy the link (it opens without signing in)">
-                  {copied === url ? 'Copied' : 'Copy link'}
-                </button>
+                <ActionButton plain icon={copied === url ? <Check fontSize="small" /> : <Link fontSize="small" />} label={copied === url ? 'Copied' : 'Copy link'} onClick={() => void copy(url)} tip="Copy the link (it opens without signing in)" />
               </li>
             );
           })}

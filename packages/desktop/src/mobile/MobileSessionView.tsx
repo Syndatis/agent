@@ -4,9 +4,10 @@
  * audio from the phone). Everything a run can ask of the user — a question
  * with options, an interrupt, a resume — is reachable with a thumb, and so is
  * what the desktop's session bar offers: goal, connection, model, working
- * directory, title, files, deliverables, artifacts, compaction, deletion.
+ * directory, title, files, deliverables, artifacts, compaction, deletion. A
+ * workflow run's graph and output open as screens of their own.
  */
-import { chatHasGoal, goalAgentOf, goalStateLabel, isCodingProvider, senderLabel, todoTitlesByList, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
+import { chatHasGoal, goalAgentOf, goalStateLabel, isCodingProvider, parseWorkflowResult, senderLabel, todoTitlesByList, visitedStates, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
 import { todoCallFinished } from '@syndatis-agent/session-view';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -19,6 +20,7 @@ import RecentArtifacts from '../components/RecentArtifacts';
 import { ReflectControl, ReflectionBanner, ReflectionMark, reflectionTargetOf } from '../components/Reflection';
 import TodoPanel from '../components/TodoPanel';
 import { TodoTitlesContext } from '../components/todoTitles';
+import { WorkflowOutputActions, WorkflowOutputBody } from '../components/WorkflowOutputModal';
 import { useTodoList } from '../hooks/useTodoList';
 import { listProjects, type ProjectWithTasks } from '../lib/api';
 import { ATTACHMENT_LIMITS, attachmentsProblem, readAttachment } from '../lib/attachments';
@@ -38,6 +40,10 @@ import { useBackClose } from './useBackClose';
 import { useSessionStream } from './useSessionStream';
 
 const ProjectFolderView = lazy(() => import('../components/ProjectFolderView'));
+const WorkflowGraphView = lazy(() => import('../components/WorkflowGraphView'));
+
+/** What opens over the session, closed by its back button and by Android's. */
+type Overlay = 'files' | 'graph' | 'output';
 
 export type SessionTab = 'chat' | 'steps' | 'todo' | 'info';
 
@@ -91,8 +97,9 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   // What the Info tab changed, until a reload of the session brings it.
   const [renamed, setRenamed] = useState<string>();
   const [movedDir, setMovedDir] = useState<string>();
-  const [filesOpen, setFilesOpen] = useState(false);
-  const closeFiles = useBackClose(filesOpen, () => setFilesOpen(false));
+  const [overlay, setOverlay] = useState<Overlay | null>(null);
+  const closeOverlay = useBackClose(overlay !== null, () => setOverlay(null));
+  const [showRawOutput, setShowRawOutput] = useState(false);
   const [tab, setTab] = useState<SessionTab>('chat');
   const [switchingConnection, setSwitchingConnection] = useState(false);
   const [movedTo, setMovedTo] = useState<SwitchedConnection | null>(null);
@@ -104,7 +111,8 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
     setOpen(new Set());
     setRenamed(undefined);
     setMovedDir(undefined);
-    setFilesOpen(false);
+    setOverlay(null);
+    setShowRawOutput(false);
     setSwitchingConnection(false);
     setMovedTo(null);
     pendingTodoCalls.current = new Set();
@@ -145,7 +153,13 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   // is answered from the composer, a request at a time.
   const iterative = state.iterative || meta.iterative === true;
   const asks = !!state.awaitingInput && !askedByApprovalDialog && !iterative;
-  const workflowName = (meta.workflowConfig as { name?: unknown } | undefined)?.name;
+  const workflowConfig = meta.workflowConfig as { name?: unknown; initialState?: unknown } | undefined;
+  const workflowName = workflowConfig?.name;
+  const isWorkflow = stream.snapshot?.type === 'workflow';
+  const workflowOutput = useMemo(() => (isWorkflow ? parseWorkflowResult(state.workflowOutput) : null), [isWorkflow, state.workflowOutput]);
+  // The projection changes in place, so the set is remade only when a state is new: the graph redraws on a new one.
+  const visitedNames = [...visitedStates(state), ...(state.currentState && typeof workflowConfig?.initialState === 'string' ? [workflowConfig.initialState] : [])].sort().join('\n');
+  const visited = useMemo(() => new Set(visitedNames.split('\n').filter(Boolean)), [visitedNames]);
   const title = titleOverride || renamed || stream.snapshot?.title?.trim()
     || (stream.snapshot?.type === 'workflow' ? (typeof workflowName === 'string' && workflowName.trim()) || 'Workflow' : 'Chat');
   // A reflection chat: the session it reflects on, linked at the top of the chat.
@@ -156,24 +170,39 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   const switchable = stream.snapshot?.type === 'chat' && !meta.externalProvider;
   const connectionId = movedTo?.connectionId ?? (typeof meta.connectionId === 'string' ? meta.connectionId : undefined);
 
-  if (filesOpen && directory) {
+  if (overlay === 'files' && directory) {
     return (
-      <div className={styles.screen} data-testid="m-files">
-        <header className={styles.topBar}>
-          <button type="button" className={styles.iconButton} onClick={closeFiles} aria-label="Back">
-            <BackIcon />
-          </button>
-          <div className={styles.topTitle}>
-            Files
-            <span className={styles.topSub}>{directory}</span>
-          </div>
-        </header>
+      <OverlayScreen testId="m-files" title="Files" note={directory} onBack={closeOverlay}>
         <div className={styles.filesBody}>
-          <Suspense fallback={<div className={styles.empty}>Loading…</div>}>
-            <ProjectFolderView root={directory} sessionId={sessionId} />
-          </Suspense>
+          <ProjectFolderView root={directory} sessionId={sessionId} />
         </div>
-      </div>
+      </OverlayScreen>
+    );
+  }
+  if (overlay === 'graph' && workflowConfig) {
+    return (
+      <OverlayScreen
+        testId="m-graph"
+        title="Workflow graph"
+        note={`${state.currentState ? `at ${state.currentState}` : state.status}${state.earlierBefore ? ' · states before the loaded steps are not marked' : ''}`}
+        onBack={closeOverlay}
+      >
+        <div className={styles.graphBody}>
+          <WorkflowGraphView config={workflowConfig} currentState={state.currentState ?? null} visitedStates={visited} />
+        </div>
+      </OverlayScreen>
+    );
+  }
+  if (overlay === 'output' && workflowOutput) {
+    return (
+      <OverlayScreen testId="m-output" title="Output" note={title} onBack={closeOverlay}>
+        <div className={styles.outputBody}>
+          <div className={styles.outputActions}>
+            <WorkflowOutputActions output={workflowOutput} showRaw={showRawOutput} onShowRaw={setShowRawOutput} />
+          </div>
+          <WorkflowOutputBody {...workflowOutput} showRaw={showRawOutput} />
+        </div>
+      </OverlayScreen>
     );
   }
 
@@ -295,10 +324,19 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
             onRenamed={setRenamed}
             directory={directory}
             onDirectoryChanged={setMovedDir}
-            onBrowseFiles={() => setFilesOpen(true)}
+            onBrowseFiles={() => setOverlay('files')}
+            onShowGraph={workflowConfig ? () => setOverlay('graph') : undefined}
+            onShowOutput={workflowOutput ? () => setOverlay('output') : undefined}
             onDeleted={onDeleted}
             onOpenSession={onOpenSession}
           />
+        </div>
+      )}
+
+      {tab === 'chat' && workflowOutput && (
+        <div className={styles.outputReady} role="status">
+          <span>{workflowOutput.successMessage ?? 'The workflow finished; its output is ready.'}</span>
+          <button type="button" className={styles.secondary} onClick={() => setOverlay('output')}>View output</button>
         </div>
       )}
 
@@ -325,6 +363,22 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
     </div>
   );
 };
+
+/** A screen over the session: its header with a back button, and what it shows once that has loaded. */
+const OverlayScreen: React.FC<{ testId: string; title: string; note: string; onBack: () => void; children: React.ReactNode }> = ({ testId, title, note, onBack, children }) => (
+  <div className={styles.screen} data-testid={testId}>
+    <header className={styles.topBar}>
+      <button type="button" className={styles.iconButton} onClick={onBack} aria-label="Back">
+        <BackIcon />
+      </button>
+      <div className={styles.topTitle}>
+        {title}
+        <span className={styles.topSub}>{note}</span>
+      </div>
+    </header>
+    <Suspense fallback={<div className={styles.empty}>Loading…</div>}>{children}</Suspense>
+  </div>
+);
 
 const TabButton: React.FC<{
   id: SessionTab;
@@ -769,9 +823,12 @@ const InfoPanel: React.FC<{
   directory?: string;
   onDirectoryChanged: (directory: string) => void;
   onBrowseFiles: () => void;
+  /** Absent for a session that has no graph, or no output yet. */
+  onShowGraph?: () => void;
+  onShowOutput?: () => void;
   onDeleted?: () => void;
   onOpenSession?: (id: string) => void;
-}> = ({ stream, showReasoning, onToggleReasoning, title, onRenamed, directory, onDirectoryChanged, onBrowseFiles, onDeleted, onOpenSession }) => {
+}> = ({ stream, showReasoning, onToggleReasoning, title, onRenamed, directory, onDirectoryChanged, onBrowseFiles, onShowGraph, onShowOutput, onDeleted, onOpenSession }) => {
   const { state, snapshot } = stream;
   const meta = (snapshot?.metadata ?? {}) as Record<string, unknown>;
   const reflectionTarget = reflectionTargetOf(meta);
@@ -915,6 +972,12 @@ const InfoPanel: React.FC<{
       {snapshot && switchable && (
         <DirectoryEditor sessionId={snapshot.id} directory={directory} running={busy} onChanged={onDirectoryChanged} />
       )}
+      {(onShowGraph || onShowOutput) && (
+        <div className={styles.actions}>
+          {onShowGraph && <button type="button" className={styles.secondary} onClick={onShowGraph}>Workflow graph</button>}
+          {onShowOutput && <button type="button" className={styles.secondary} onClick={onShowOutput}>View output</button>}
+        </div>
+      )}
       {directory && (
         <div className={styles.actions}>
           <button type="button" className={styles.secondary} onClick={onBrowseFiles} data-testid="m-browse-files">
@@ -927,9 +990,6 @@ const InfoPanel: React.FC<{
         <div className={styles.infoArtifacts}>
           <RecentArtifacts projectId={projectId} taskId={str(meta.taskId)} limit={10} />
         </div>
-      )}
-      {state.workflowOutput && (
-        <pre className={`${styles.pre} ${styles.output}`}>{state.workflowOutput}</pre>
       )}
       {state.error && <div className={`${styles.line} ${styles.lineError}`}>{state.error}</div>}
       {snapshot && onDeleted && <DeleteSessionButton sessionId={snapshot.id} onDeleted={onDeleted} />}

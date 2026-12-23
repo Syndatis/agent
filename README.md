@@ -38,6 +38,10 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
   message is queued or steered into the running turn, and the receiver's transcript
   names the sender. A reflection chat opened on a session reads its log, waits for
   it to finish and, when you ask, nudges it.
+- **Connected instances.** Link several Syndatis Agent servers into an encrypted
+  mesh: ask each other's knowledge bases, compare hardware and load, and run
+  commands on another machine through its approvals and hardware queue
+  ([docs/mesh.md](docs/mesh.md)).
 - **Projects, tasks and a dashboard.** File sessions under projects and tasks,
   see every running task in one place, pause and resume them, ask for a status
   report, and talk to a coordinator chat that can launch and steer sessions.
@@ -211,6 +215,13 @@ on `http://localhost:3333` with a fixed development token (it still needs
 | CLI | `packages/cli` | `pnpm cli:build`, then `node packages/cli/dist/index.js --help`; see its [README](packages/cli/README.md) |
 | Tray manager | `packages/server-manager` | `pnpm manager:build`; see its [README](packages/server-manager/README.md) |
 
+The palette icon in the sidebar (on the phone, Settings > Manage > Appearance)
+sets the app's title and colors: pick a built-in profile, choose the colors
+yourself, or describe a look and let your default model propose some. They
+belong to the server, so every web, desktop and phone client shows them. Compact mode,
+with tighter spacing and icons instead of labeled buttons, is set per device (on
+the phone it tightens the spacing only).
+
 All clients speak the same REST + SSE API. The tray manager runs the shared
 server on `127.0.0.1:4040`; the desktop app, the CLI and the extension find it
 there (or through `~/.synagent/server.runtime.json`), so a session started in
@@ -247,7 +258,9 @@ Everything per user lives in `~/.synagent/`:
 | `personas/`, `prompts/`, `workflows/` | Installed personas, their prompts, and workflows |
 | `permissions.json` | Tool permission settings |
 | `rules.json` | Your global and per-project rules |
+| `appearance.json` | The app's title, the color profile in use and your saved profiles |
 | `workspace.json` | Projects and tasks |
+| `mesh.json` | Connections to other instances, this one's identity and what it shares |
 | `api_keys.sqlite` | API keys the server accepts (managed by the tray manager) |
 | `chat_history.db`, `todos.sqlite` | Sessions, their events, and TODO lists |
 | `artifacts/`, `knowledge/`, `logs/` | Artifacts, knowledge base data, logs |
@@ -323,6 +336,11 @@ shows a notice saying so.
   run's own knowledge-bridge tools are allowed. The packs and decision review cover the native tools the server
   runs, including the knowledge bridge's write tools and a persona started with
   `persona_start`.
+- **Connected instances are trusted within limits you set.** By default each
+  command from another instance waits for your approval, and only global
+  knowledge is shared, with local details taken out. The limits hold for every
+  instance in the mesh, also one connected through another
+  ([docs/mesh.md](docs/mesh.md)).
 - **Agent-written pages are sandboxed.** The server serves deliverables and
   artifacts with `Content-Security-Policy: sandbox`, so their scripts cannot
   reach the API. Their links carry a token: anyone holding a link can open it.
@@ -338,6 +356,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   coordinator, coding agents and reflection chats
 - [Sessions messaging each other](docs/cross-session-messaging.md)
 - [Hardware workload lifetime](docs/hardware-queue.md)
+- [The mesh](docs/mesh.md): connecting several instances
 - [Server deployment](docs/server.md) and [self-restart](docs/server-self-improvement.md)
 - [Native coding profile](docs/native-coding-profile.md)
 - [Speech architecture](docs/speech-architecture.md)

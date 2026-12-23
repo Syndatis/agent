@@ -15,9 +15,11 @@ import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { createArtifactsTools } from '@syndatis-agent/core/plugins/builtin/artifacts/index';
 import { createDeliverablesTools } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
+import { createMeshTools } from '@syndatis-agent/core/plugins/builtin/mesh/index';
 import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
 import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, settleWithin, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
+import { getMeshProvider } from '@syndatis-agent/core/services/mesh';
 import { assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork } from '@syndatis-agent/core/services/todo/index';
 import { describeAgentProvider, isAgentProvider, isConnectionActive, isLLMProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import { CODING_PROVIDERS, isCodingProvider, type CodingProvider, type CodingSessionParams } from '@syndatis-agent/session-view';
@@ -452,6 +454,11 @@ export class SessionManager {
     const hardware = createHardwareQueueTool();
     if (!executor.getTool(hardware.name)) {
       executor.addTool(wrap(hardware));
+    }
+    // Other instances: their hardware, their knowledge, commands on them.
+    // Only once this server is connected to one.
+    for (const tool of getMeshProvider()?.active() ? createMeshTools() : []) {
+      if (!executor.getTool(tool.name)) executor.addTool(wrap(tool));
     }
     // Files for the user: a report the chat writes should reach them as a
     // link the server serves, whatever plugins the chat was created with.

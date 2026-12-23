@@ -116,6 +116,8 @@ export class NativePermissions {
     id: string; title: string; userMessages: () => string[];
     notice?: (message: string) => void;
     waiting?: (waiting: boolean) => void;
+    /** Ask the user whatever the rules allow, for this reason. A deny rule still wins. */
+    ask?: string;
   }, signal?: AbortSignal): Promise<ToolPermissionVerdict> {
     signal?.throwIfAborted();
     let settings: PermissionSettings;
@@ -132,6 +134,7 @@ export class NativePermissions {
     let reason: string;
     // An ask rule goes to the user in either mode; the decision model has no say.
     if (rule.ask) reason = rule.reason ?? 'The active permission pack asks before this call.';
+    else if (session.ask) reason = session.ask;
     else if (settings.mode === 'rules' || rule.skipReview) return { allowed: true };
     else try {
       // The review judges the call as it will run: the shortened copy is for the

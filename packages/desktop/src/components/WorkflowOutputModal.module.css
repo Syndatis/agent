@@ -76,7 +76,7 @@
 
 .successMessage {
   background-color: var(--success-bg);
-  color: #f0fff4;
+  color: var(--success-text);
   border: 1px solid var(--success-border);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
@@ -89,7 +89,7 @@
   margin-bottom: 14px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
-  background-color: #0f1419;
+  background-color: var(--bg-secondary);
 }
 
 .section:last-child {

@@ -1,6 +1,7 @@
 import ContentCopy from '@mui/icons-material/ContentCopy';
 import Delete from '@mui/icons-material/Delete';
 import Edit from '@mui/icons-material/Edit';
+import NetworkCheck from '@mui/icons-material/NetworkCheck';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import React, { useState } from 'react';
 
@@ -8,6 +9,7 @@ import { useBusyIds } from '../hooks/useBusyIds';
 import type { McpServerConfig } from '../lib/api';
 import { TRANSPORT_LABEL, describeTarget, transportOf } from '../lib/mcp-config';
 
+import ActionButton from './ActionButton';
 import EntityList from './EntityList';
 import styles from './MCPServerList.module.css';
 
@@ -123,14 +125,15 @@ const MCPServerList: React.FC<MCPServerListProps> = ({
                 </div>
                 <div className={styles.serverActions}>
                   {onTest && (
-                    <button
+                    <ActionButton
+                      plain
+                      icon={<NetworkCheck fontSize="small" />}
+                      label={testing.has(server.name) ? '...' : 'Test'}
                       onClick={() => handleTestServer(server)}
                       disabled={testing.has(server.name)}
                       className={styles.actionButton}
-                      title="Test server connectivity"
-                    >
-                      {testing.has(server.name) ? '...' : 'Test'}
-                    </button>
+                      tip="Test server connectivity"
+                    />
                   )}
                   <button
                     onClick={() => onEdit(server)}

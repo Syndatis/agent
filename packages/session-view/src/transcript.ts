@@ -531,6 +531,12 @@ export interface WorkflowResult {
   raw: string;
 }
 
+/** The states a workflow run itself has been in, as far as the log this view holds goes; its workers' and sub-workflows' states are not among them. */
+export function visitedStates(state: ViewState): Set<string> {
+  const own = Object.values(state.stepInfo).filter((step) => step.key === stepKeyOf(ROOT_CONTAINER, step.state)).map((step) => step.state);
+  return new Set(state.currentState ? [...own, state.currentState] : own);
+}
+
 /** Read `__output` / `__successMessage` from a workflow's result (a JSON string, or `{content}` holding one). */
 export function parseWorkflowResult(result: unknown): WorkflowResult | null {
   if (result == null) return null;

@@ -1,5 +1,7 @@
+import Add from '@mui/icons-material/Add';
 import React from 'react';
 
+import ActionButton from './ActionButton';
 import own from './EntityList.module.css';
 
 /**
@@ -46,9 +48,7 @@ const EntityList: React.FC<EntityListProps> = ({
   <div className={styles.container}>
     <div className={styles.header}>
       <h2 className={styles.title}>{title}</h2>
-      <button onClick={onCreateNew} className={styles.createButton}>
-        {createLabel}
-      </button>
+      <ActionButton plain icon={<Add fontSize="small" />} label={createLabel} onClick={onCreateNew} className={styles.createButton} />
     </div>
     {notice}
     {error && (

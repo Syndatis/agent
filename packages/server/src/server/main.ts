@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { configureCommandScope } from "@syndatis-agent/core/lib/command-scope";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, ConnectionService, FileService, getWorkspaceRegistry, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, ConnectionService, FileService, getWorkspaceRegistry, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setMeshProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import { recoverHardwareScopes } from "@syndatis-agent/core/services/hardware-workload";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
@@ -30,6 +30,7 @@ import { DiskWatch, sessionManagerDiskRuns } from "../services/DiskWatch.js";
 import { setFollowupHost } from "../services/followup.js";
 import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
 import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
+import { MeshService } from "../services/mesh/MeshService.js";
 import { resumeAfterRestart } from "../services/restart-resume.js";
 import { ServerRestart, adoptRestartSupervisor, adoptSystemdInvocation, awaitRestartHandoff } from "../services/ServerRestart.js";
 import { SessionHistoryService } from "../services/SessionHistoryService.js";
@@ -117,6 +118,7 @@ let _consolidation: KnowledgeConsolidation | undefined;
 let _diskWatch: DiskWatch | undefined;
 let _updateWatch: UpdateWatch | undefined;
 let _todoService: TodoService | undefined;
+let _mesh: MeshService | undefined;
 let _chatHistoryStore: ChatHistoryStore | undefined;
 const restartSweep = new AbortController();
 const restartController = new ServerRestart(async () => {
@@ -324,8 +326,19 @@ export const initializeServer = async (
   updates.start();
   _updateWatch = updates;
 
+  // Connections to other Syndatis Agent instances (~/.synagent/mesh.json). It
+  // starts once the server listens; SYNDATIS_MESH_DISABLED=1 leaves it out.
+  if (process.env.SYNDATIS_MESH_DISABLED !== '1') {
+    _mesh = new MeshService({
+      version: readOwnVersion(),
+      apiKeys: async () => (await db.all<Array<{ key: string }>>("SELECT key FROM api_keys WHERE status = 'active'")).map((row) => row.key),
+      workingDirectories: async () => (await chatHistoryStore.listWorkingDirectories()).map((row) => row.directory),
+    });
+    setMeshProvider(_mesh);
+  }
+
   _sessionManager = sessionManager;
-  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk, updates, todos });
+  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk, updates, todos, mesh: _mesh });
 
  app.post("/api/sessions", async (req, res, next) => {
     try {
@@ -407,7 +420,9 @@ if (process.env.NODE_ENV !== "test") {
     server = createServerListener(app).listen(Number(port), host, () => {
       console.log(`Server listening on ${process.env.SYNDATIS_TLS_CERT_FILE ? 'https' : 'http'}://${host}:${port}`);
     });
+    _mesh?.attach(server);
     server.once('listening', () => {
+      void _mesh?.start().catch((err) => console.warn('[mesh] could not start:', err));
       process.send?.('listening');
       restartController.startWatching();
       if (_chatHistoryStore && _sessionManager) {
@@ -485,6 +500,8 @@ export const closeServer = async () => {
     console.error("Error stopping knowledge consolidation:", err);
   }
   _diskWatch?.stop();
+  // Its jobs hold hardware grants and processes, its connections hold the port open.
+  await _mesh?.stop().catch((err) => console.error("Error stopping the mesh:", err));
   _updateWatch?.stop();
   // A CLI sign-in under way holds a child process (claude auth login, or the
   // Codex app-server) that would otherwise outlive this server.

@@ -244,6 +244,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
           onOpenSession={openSession}
           onNew={() => open({ name: 'new' })}
           onOpenDisk={() => open({ name: 'manage', what: 'disk' })}
+          onOpenUpdates={() => open({ name: 'manage', what: 'updates' })}
           speech={usableSpeech}
           speechLanguage={speechLanguage || undefined}
         />

@@ -232,7 +232,7 @@
 }
 .starActive:hover:not(:disabled) {
   color: var(--warning);
-  background-color: #78350f;
+  background-color: var(--warning-light);
 }
 
 /* Active "default native connection" pin. */
@@ -291,7 +291,7 @@
 
 .testSuccess {
   background-color: var(--success-bg);
-  border: 1px solid #16a34a;
+  border: 1px solid var(--success-border);
   color: var(--success-text);
 }
 
@@ -348,3 +348,6 @@
 .usage_normal { background: var(--success-text); }
 .usage_warning { background: var(--warning); }
 .usage_critical { background: var(--error-text); }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .connectionCard { padding: 5px 9px; }

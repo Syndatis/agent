@@ -749,7 +749,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             disabled={isLoading}
           />
           {errors.stallTimeout && <span className={styles.error}>{errors.stallTimeout}</span>}
-          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
             How long a streaming answer may send nothing before the request is aborted and
             retried. The first token gets a longer allowance: 5× this on a local endpoint,
             2× on a hosted one (at least 10 and 2 minutes). Leave empty to derive it from
@@ -779,7 +779,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             step="1024"
             disabled={isLoading}
           />
-          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
             Override the model-name lookup. Required for local servers (llama.cpp,
             LM Studio, Ollama) so proactive context compaction can trigger before the
             server rejects an oversized payload.
@@ -808,7 +808,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             step="256"
             disabled={isLoading}
           />
-          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
             Caps the model's <em>output</em> per response (max_completion_tokens). Leave
             blank for the provider default. Raise it for long file writes; too low a value
             truncates large tool-call arguments mid-stream.
@@ -837,7 +837,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             step="1"
             disabled={isLoading}
           />
-          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
             How many elements a parallel-enabled Foreach loop may process at once on this
             connection. Size it to what the server can genuinely serve concurrently (e.g.
             llama.cpp <code>--parallel</code> slots). Leave blank for sequential.

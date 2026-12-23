@@ -8,6 +8,11 @@
  * SSE so the visual graph stays in sync without polling.
  */
 
+import Add from '@mui/icons-material/Add';
+import Download from '@mui/icons-material/Download';
+import FileUpload from '@mui/icons-material/FileUpload';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import Psychology from '@mui/icons-material/Psychology';
 import type { StateConfig } from '@syndatis-agent/core/types';
 import { usableTextConnections } from '@syndatis-agent/core/types/connection';
 import type { WorkflowParameter } from '@syndatis-agent/core/types/state-machine';
@@ -34,6 +39,7 @@ import {
 } from '../lib/api';
 import { coerceWorkflowParams, missingWorkflowParams } from '../lib/workflow-params';
 
+import ActionButton from './ActionButton';
 import AgentSessionView from './AgentSessionView';
 import ExecutionSelector from './ExecutionSelector';
 import Message from './Message';
@@ -759,29 +765,32 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
     <div className={styles.editorRoot}>
       <div className={styles.toolbar}>
         <h2>{draft?.name ?? 'Workflow'}</h2>
-        <button
+        <ActionButton
+          plain
+          icon={<Add fontSize="small" />}
+          label="+ Add State"
           className={styles.toolbarButton}
           onClick={handleAddState}
           disabled={sending}
-          title="Add a blank state to the graph and open its property editor"
-        >
-          + Add State
-        </button>
-        <button
+          tip="Add a blank state to the graph and open its property editor"
+        />
+        <ActionButton
+          plain
+          icon={<FileUpload fontSize="small" />}
+          label="Import"
           className={styles.toolbarButton}
           onClick={() => importInputRef.current?.click()}
           disabled={sending}
-          title="Replace the draft with a workflow JSON file from disk"
-        >
-          Import
-        </button>
-        <button
+          tip="Replace the draft with a workflow JSON file from disk"
+        />
+        <ActionButton
+          plain
+          icon={<Download fontSize="small" />}
+          label="Export"
           className={styles.toolbarButton}
           onClick={handleExport}
-          title="Download the current draft as JSON"
-        >
-          Export
-        </button>
+          tip="Download the current draft as JSON"
+        />
         <input
           ref={importInputRef}
           type="file"
@@ -807,29 +816,32 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
               ? 'Save'
               : 'Save (disabled)'}
         </button>
-        <button
+        <ActionButton
+          plain
+          icon={<PlayArrow fontSize="small" />}
+          label="Test Run"
           className={styles.toolbarButton}
           onClick={() => setShowTestRun(true)}
           disabled={!validation.isValid || sending}
-          title={
+          tip={
             sending
               ? 'Test Run disabled — the model is still responding.'
               : validation.isValid
                 ? 'Run the draft against sample params'
                 : 'Test Run disabled — fix the validation issues below first'
           }
-        >
-          Test Run
-        </button>
-        <button
+        />
+        <ActionButton
+          plain
+          icon={<Psychology fontSize="small" />}
+          label={showReasoning ? 'Hide Reasoning' : 'Show Reasoning'}
+          on={showReasoning}
           className={styles.toolbarButton}
           onClick={() => setShowReasoning(!showReasoning)}
-          title={showReasoning
+          tip={showReasoning
             ? 'Hide model reasoning content (the thinking indicator stays visible)'
             : 'Show model reasoning content'}
-        >
-          {showReasoning ? 'Hide Reasoning' : 'Show Reasoning'}
-        </button>
+        />
         <button className={styles.toolbarButton} onClick={handleClose}>Close</button>
       </div>
       {error && <div className={styles.errorBanner}>{error}</div>}

@@ -114,7 +114,6 @@
   border-radius: var(--control-radius);
   font-size: var(--fs-base);
   font-family: inherit;
-  color-scheme: light;
 }
 
 .fieldInput:focus,
@@ -237,3 +236,12 @@
 .linkButton:hover {
   color: var(--primary);
 }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .container { --launcher-gap: 12px; padding: 0 12px; row-gap: 6px; }
+:global([data-density='compact']) .title { margin: 0 -12px 2px; padding: 5px 12px; }
+:global([data-density='compact']) .typeOption { padding: 3px 9px; }
+:global([data-density='compact']) .fieldInput,
+:global([data-density='compact']) .fieldTextarea { padding: 3px 8px; }
+:global([data-density='compact']) .mcpList { gap: 1px; padding: 3px 7px; }
+:global([data-density='compact']) .actions { margin: 2px -12px 0; padding: 5px 12px; }

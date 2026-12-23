@@ -29,7 +29,7 @@
   font-size: 9px;
   padding: 1px 5px;
   border-radius: var(--radius-md);
-  color: var(--text-primary);
+  color: #1f2a30;
   text-transform: uppercase;
   letter-spacing: 0.02em;
 }
@@ -55,9 +55,7 @@
 }
 
 .checkmark {
-  position: absolute;
-  top: 4px;
-  right: 4px;
+  margin-right: auto;
   color: var(--success-text);
   font-weight: 700;
 }

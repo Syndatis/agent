@@ -53,7 +53,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.7);
+  background: var(--bg-overlay);
   z-index: 1100;
   display: flex;
   align-items: center;
@@ -97,7 +97,7 @@
 
 .error {
   color: var(--error-text);
-  background: #2d1b1b;
+  background: var(--error-bg);
   padding: 8px 16px;
   font-size: 13px;
 }

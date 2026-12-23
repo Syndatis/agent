@@ -698,6 +698,208 @@ export interface DiskStatus {
   error?: string;
 }
 
+// ---- the mesh: other instances connected to this one (core `services/mesh.ts`) ----
+
+/** How a node answers a request to run a command: never, after its user allows it, or at once. */
+export type MeshExecutionMode = 'off' | 'ask' | 'allow';
+
+export interface MeshCpu {
+  model: string;
+  threads: number;
+}
+
+export interface MeshGpu {
+  name: string;
+  /** Memory of its own; absent when it could not be read. */
+  vramBytes?: number;
+  vramUsedBytes?: number;
+  /** System memory it may also use (an integrated GPU). */
+  sharedBytes?: number;
+}
+
+export interface MeshDisk {
+  totalBytes: number;
+  freeBytes: number;
+}
+
+/** Averages over one window, 0–1. A resource nobody queued for reads 0. */
+export interface MeshUsageWindow {
+  cpu: number;
+  queues: Record<string, number>;
+  /** Hours of the window the instance was up and measuring. */
+  hoursMeasured: number;
+}
+
+export interface MeshHardware {
+  measuredAt: string;
+  platform: string;
+  cpus: MeshCpu[];
+  gpus: MeshGpu[];
+  npus: string[];
+  memory: { totalBytes: number; availableBytes: number };
+  disks: MeshDisk[];
+  usage: { '6h': MeshUsageWindow; '24h': MeshUsageWindow; '7d': MeshUsageWindow };
+  /** Who holds and who waits for each queue now, as counts. */
+  queues: Record<string, { capacity: number; inUse: number; waiting: number }>;
+}
+
+export interface MeshOffer {
+  knowledge: boolean;
+  execution: MeshExecutionMode;
+  /** Hardware queues a remote command may ask for. */
+  resources: string[];
+}
+
+export interface MeshNode {
+  id: string;
+  name: string;
+  version: string;
+  /** Links between here and there; 1 is a direct connection. */
+  hops: number;
+  /** The neighbour requests to it go through, when it is not direct. */
+  via?: string;
+  offers: MeshOffer;
+  /** Absent when the instance does not share it. */
+  hardware?: MeshHardware;
+}
+
+export interface MeshArticle {
+  /** Its id on the instance that sent it. */
+  id: string;
+  type: string;
+  topic: string;
+  title: string;
+  content: string;
+  evidence?: string;
+  confidence: string;
+  tags: string[];
+  updatedAt: string;
+  relevance?: number;
+}
+
+export interface MeshKnowledgeCatalog {
+  topics: Array<{ type: string; topic: string; count: number }>;
+  projects: Array<{ id: string; name: string; count: number }>;
+}
+
+/** What to fetch: exactly one of these names it. */
+export interface MeshKnowledgeSelector {
+  topic?: string;
+  project?: string;
+  question?: string;
+  limit?: number;
+}
+
+export interface MeshKnowledgeImport {
+  instance: string;
+  received: number;
+  added: Array<{ id: string; title: string }>;
+  /** Already on file here: fetched before, or a claim that says the same. */
+  duplicates: Array<{ title: string; duplicateOf?: string }>;
+  refused: Array<{ title: string; reason: string }>;
+  /** Left out by the sender because local details could not be removed. */
+  withheld: number;
+  /** Matching articles beyond the limit. */
+  omitted: number;
+}
+
+export type MeshJobStatus =
+  | 'awaiting-approval' | 'queued' | 'running'
+  | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted';
+
+export interface MeshJobRequest {
+  command: string;
+  label?: string;
+  /** Hardware queues to hold while it runs. */
+  resources?: Array<{ resource: string; slots?: number }>;
+  /** Text files written into the job's folder before it starts, by relative path. */
+  files?: Record<string, string>;
+  timeoutSeconds?: number;
+}
+
+export interface MeshJob {
+  id: string;
+  from: { id: string; name: string };
+  command: string;
+  label?: string;
+  resources: Array<{ resource: string; slots: number }>;
+  status: MeshJobStatus;
+  /** Why it is in this state, when there is more to say. */
+  note?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  exitCode?: number | null;
+  signal?: string;
+  outputBytes: number;
+}
+
+export interface MeshJobView {
+  instance: string;
+  job: MeshJob;
+  /** Its output from `offset` on; without an offset, the end of it. */
+  output: string;
+  offset: number;
+  nextOffset: number;
+}
+
+export interface MeshSharing {
+  /** Answer questions from, and hand over articles of, the global knowledge base. */
+  knowledge: boolean;
+  /** Projects whose own knowledge is shared as well. */
+  projects: string[];
+  hardware: boolean;
+  execution: MeshExecutionMode;
+  /** Hardware queues a remote command may ask for. */
+  resources: string[];
+}
+
+export interface MeshPeer {
+  id: string;
+  url: string;
+  enabled: boolean;
+  /** `refused`: the key or the address has to be changed; `waiting`: tried again at `nextAttemptAt`. */
+  state: 'connecting' | 'connected' | 'waiting' | 'refused' | 'off';
+  error?: string;
+  nextAttemptAt?: string;
+  nodeId?: string;
+  nodeName?: string;
+}
+
+export interface MeshNodeSettings {
+  name?: string;
+  execution?: MeshExecutionMode;
+  blocked?: boolean;
+}
+
+export interface MeshStatus {
+  enabled: boolean;
+  /** Why the mesh is not running although it is enabled. */
+  inactive?: string;
+  self: { id: string; name: string; customName: string; defaultName: string; hardware?: MeshHardware };
+  sharing: MeshSharing;
+  peers: MeshPeer[];
+  /** Direct connections others made to this instance. */
+  inbound: Array<{ id: string; name: string; since: string }>;
+  nodes: MeshNode[];
+  nodeSettings: Record<string, MeshNodeSettings>;
+  /** Commands others ran or asked to run here, newest first. */
+  jobs: MeshJob[];
+}
+
+export interface MeshSettingsPatch {
+  enabled?: boolean;
+  /** Empty: the app's title or the host name. */
+  name?: string;
+  sharing?: Partial<MeshSharing>;
+}
+
+export interface MeshAnswer {
+  instance: string;
+  articles: MeshArticle[];
+  error?: string;
+}
+
 // ---- updates from the upstream repository ----
 
 export interface UpdateConfig {
@@ -1040,4 +1242,58 @@ export interface KnowledgeTopicFilter {
   subtype?: string;
   scope?: KnowledgeScope;
   scopeId?: string;
+}
+
+// ---- appearance: the instance's title and color profiles ----
+
+/** The seed colors a profile stores (core `lib/palette.ts`); each a `#rrggbb` string. */
+export interface PaletteSeeds {
+  mode: 'light' | 'dark';
+  accent: string;
+  sidebar: string;
+  background: string;
+  surface: string;
+  text: string;
+  success: string;
+  warning: string;
+  error: string;
+  info: string;
+}
+
+export interface ColorProfile {
+  id: string;
+  name: string;
+  description?: string;
+  seeds: PaletteSeeds;
+  /** Ships with the app: it can be used and copied, not changed or deleted. */
+  builtin?: boolean;
+}
+
+export interface Appearance {
+  title: string;
+  defaultTitle: string;
+  activeProfile: string;
+  /** The built-in profiles, then the saved ones. */
+  profiles: ColorProfile[];
+}
+
+export type ColorProfileInput = Pick<ColorProfile, 'name' | 'description' | 'seeds'>;
+
+/** Ask the default native connection's model for palettes. */
+export interface PaletteRequest {
+  description: string;
+  /** 1–5, default 3. */
+  count?: number;
+  /** A palette to start from. */
+  base?: PaletteSeeds;
+}
+
+export interface PaletteProposals {
+  proposals: Array<ColorProfileInput & {
+    /** Seeds changed so that text can be read. */
+    adjustments: Array<{ color: string; from: string; to: string; reason: string }>;
+  }>;
+  /** What the model offered that could not be used. */
+  rejected: number;
+  connection: { id: string; name: string };
 }

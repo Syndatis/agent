@@ -3,6 +3,8 @@ import ContentCopy from '@mui/icons-material/ContentCopy';
 import Delete from '@mui/icons-material/Delete';
 import Edit from '@mui/icons-material/Edit';
 import Error from '@mui/icons-material/Error';
+import NetworkCheck from '@mui/icons-material/NetworkCheck';
+import PowerSettingsNew from '@mui/icons-material/PowerSettingsNew';
 import PushPin from '@mui/icons-material/PushPin';
 import PushPinOutlined from '@mui/icons-material/PushPinOutlined';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
@@ -15,6 +17,7 @@ import { useBusyIds } from '../hooks/useBusyIds';
 import { agentDefaultLabel, agentName, agentRuns } from '../lib/agent-labels';
 import type { NativeDefault } from '../lib/api';
 
+import ActionButton from './ActionButton';
 import AgentConnectionStatus from './AgentConnectionStatus';
 import styles from './ConnectionList.module.css';
 import EntityList from './EntityList';
@@ -186,18 +189,19 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                 </div>
                 <div className={styles.connectionActions}>
                   {onSetActive && (
-                    <button
+                    <ActionButton
+                      plain
+                      icon={<PowerSettingsNew fontSize="small" />}
+                      label={isConnectionActive(connection) ? 'Deactivate' : 'Activate'}
                       onClick={() => onSetActive(connection.id, !isConnectionActive(connection))}
                       className={styles.actionButton}
-                      title={
+                      tip={
                         isConnectionActive(connection)
                           ? 'Deactivate: nothing new runs on it and pickers leave it out; its settings and chats stay'
                           : 'Activate it again'
                       }
                       aria-pressed={isConnectionActive(connection)}
-                    >
-                      {isConnectionActive(connection) ? 'Deactivate' : 'Activate'}
-                    </button>
+                    />
                   )}
                   {onSetDefault && (
                     <button
@@ -251,14 +255,15 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                     </button>
                   )}
                   {onTest && (
-                    <button
+                    <ActionButton
+                      plain
+                      icon={<NetworkCheck fontSize="small" />}
+                      label={testing.has(connection.id) ? '...' : 'Test'}
                       onClick={() => handleTestConnection(connection)}
                       disabled={testing.has(connection.id)}
                       className={styles.actionButton}
-                      title="Test connection"
-                    >
-                      {testing.has(connection.id) ? '...' : 'Test'}
-                    </button>
+                      tip="Test connection"
+                    />
                   )}
                   <button
                     onClick={() => onEdit(connection)}

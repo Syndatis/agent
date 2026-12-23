@@ -8,7 +8,7 @@
   gap: 10px;
 }
 .projectCard {
-  background: var(--m-card, #fff);
+  background: var(--m-card);
   border-radius: 14px;
   box-shadow: var(--m-shadow);
   overflow: hidden;
@@ -23,6 +23,7 @@
   text-align: left;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 3px;
   padding: 12px 14px;
   min-height: 56px;
@@ -104,11 +105,11 @@
 }
 /* 32px to the eye, 40 to the thumb. */
 .taskChip::before { content: ''; position: absolute; inset: -4px 0; }
-.taskChip:active { background: #e6eaef; }
+.taskChip:active { background: var(--bg-active); }
 .taskChip:focus-visible { outline: 2px solid var(--m-brand); outline-offset: 2px; }
 .taskChip[aria-pressed='true'] {
-  background: #fff0e3;
-  border-color: #ffd0ad;
+  background: var(--primary-light);
+  border-color: var(--primary-soft);
   color: var(--m-brand-ink);
 }
 .chipLabel {
@@ -127,7 +128,7 @@
 
 /* ---- a project's page ---- */
 .info {
-  background: var(--m-card, #fff);
+  background: var(--m-card);
   border-radius: 14px;
   box-shadow: var(--m-shadow);
   padding: 12px 14px;
@@ -158,6 +159,9 @@
   overflow-wrap: anywhere;
 }
 .muted { color: var(--m-faint); }
+.archived { flex: none; padding: 0 8px; border-radius: 999px; background: var(--m-pause-soft); color: var(--m-pause); font-size: 11px; font-weight: 700; line-height: 20px; }
+.listFoot { display: flex; flex-wrap: wrap; gap: 8px; }
+.listFoot > * { flex: 1 1 40%; }
 .rowLink { margin-left: auto; flex: none; }
 
 /* The task filter: one row that scrolls sideways. A scroll container in the
@@ -187,8 +191,8 @@
 .pill[data-status='running'] { background: var(--m-run-soft); color: var(--m-run); }
 .pill[data-status='waiting-input'] { background: var(--m-need-soft); color: var(--m-need); }
 .pill[data-status='completed'] { background: var(--m-ok-soft); color: var(--m-ok); }
-.pill[data-status='error'] { background: #fdecea; color: var(--m-err); }
-.pill[data-status='interrupted'] { background: #fdf3e7; color: #9a5b00; }
+.pill[data-status='error'] { background: var(--status-err-bg); color: var(--m-err); }
+.pill[data-status='interrupted'] { background: var(--status-need-bg); color: var(--status-need-text); }
 
 .sectionActions {
   display: flex;
@@ -253,3 +257,15 @@
   font-weight: 400;
   color: var(--text-secondary);
 }
+
+/* ---- compact mode: see now.module.css ---- */
+:global([data-density='compact']) .projectList { gap: 4px; }
+:global([data-density='compact']) .projectCard { border-radius: 10px; }
+:global([data-density='compact']) .projectMain { min-height: 40px; padding: 3px 10px; gap: 0; }
+:global([data-density='compact']) .projectName { font-size: 13px; line-height: 1.25; }
+:global([data-density='compact']) .projectDesc { font-size: 11.5px; line-height: 1.25; -webkit-line-clamp: 1; }
+:global([data-density='compact']) .projectDir { font-size: 11px; }
+:global([data-density='compact']) .taskChips { gap: 8px 5px; padding: 1px 10px 6px; }
+:global([data-density='compact']) .taskChip { min-height: 28px; padding: 0 9px; font-size: 12px; }
+:global([data-density='compact']) .taskChip::before { inset: -5px 0; }
+:global([data-density='compact']) .info { padding: 8px 11px; gap: 4px; border-radius: 10px; font-size: 12px; }

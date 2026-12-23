@@ -9,6 +9,7 @@ import { createFileSystemPlugin } from './file-system/index.js';
 import { createGitReadPlugin } from './git-read/index.js';
 import { createHardwareQueuePlugin } from './hardware-queue/index.js';
 import { createKnowledgeBasePlugin } from './knowledge-base/index.js';
+import { createMeshPlugin } from './mesh/index.js';
 import { createProjectNotesPlugin } from './project-notes/index.js';
 import { createRulesPlugin } from './rules/index.js';
 import { createSessionMessagingPlugin } from './session-messaging/index.js';
@@ -36,4 +37,5 @@ export const BUILTIN_PLUGIN_FACTORIES: NativePluginFactory[] = [
   createArtifactsPlugin,
   createDiskCleanupPlugin,
   createSessionMessagingPlugin,
+  createMeshPlugin,
 ];

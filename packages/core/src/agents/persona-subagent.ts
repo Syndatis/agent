@@ -46,11 +46,13 @@ import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME } from '../plugins/
 import { createHardwareQueueTool } from '../plugins/builtin/hardware-queue/index.js';
 import { appendKnowledgeContext, describeKnowledgeScope } from '../plugins/builtin/knowledge-base/index.js';
 import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
+import { createMeshTools } from '../plugins/builtin/mesh/index.js';
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
 import { allowedInReadOnlyRun, readOnlyRunTools } from '../plugins/builtin/read-only.js';
 import { createRulesTools } from '../plugins/builtin/rules/index.js';
 import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
 import { AgentConnectionError, ConnectionInactiveError, ConnectionService } from '../services/ConnectionService.js';
+import { getMeshProvider } from '../services/mesh.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
 import { appendRules } from '../services/rules.js';
 import { appendStorageGuidance } from '../services/storage-guidance.js';
@@ -831,6 +833,11 @@ export async function runPersonaSubagent(
     // or a test suite; one that shares the GPU with another session's
     // measures both wrong. Read-only runs execute nothing.
     if (!options.readOnly) addUnlessShadowed(target, wrap(createHardwareQueueTool()));
+
+    // Other instances, once this server is connected to one.
+    for (const tool of getMeshProvider()?.active() ? forRun(createMeshTools()) : []) {
+      if (tool.readOnly || !allowedNativeTools || allowedNativeTools.has(tool.name)) addUnlessShadowed(target, wrap(tool));
+    }
 
     // Publishing a file for the user: what a subagent produces should reach
     // them as a link, not a path. Read-only runs may still list.

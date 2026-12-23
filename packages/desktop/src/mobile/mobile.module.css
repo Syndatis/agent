@@ -25,11 +25,11 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
-  background: linear-gradient(140deg, #1d323e 0%, #27465a 70%, #2f5469 100%);
+  padding: 6px 8px;
+  background: linear-gradient(140deg, var(--secondary) 0%, var(--secondary-mid) 70%, var(--secondary-end) 100%);
   color: var(--text-inverse);
   min-height: 52px;
-  box-shadow: 0 1px 6px rgba(29, 50, 62, 0.18);
+  box-shadow: var(--shadow-md);
   position: relative;
   z-index: 1;
 }
@@ -74,7 +74,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 .iconButton:active {
-  background: rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 .iconButton:focus-visible {
   outline: 2px solid var(--primary);
@@ -195,7 +195,7 @@
   align-items: center;
   justify-content: center;
   gap: 10px;
-  background: rgba(238, 241, 245, 0.85);
+  background: color-mix(in srgb, var(--bg-app) 85%, transparent);
   color: var(--text-secondary);
   font-size: 14px;
   z-index: 2;
@@ -546,7 +546,7 @@
   gap: 6px;
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.97);
+  background: color-mix(in srgb, var(--bg-primary) 97%, transparent);
 }
 .textarea {
   flex: 1;
@@ -929,7 +929,7 @@
   background: var(--primary);
   color: var(--on-primary);
   font-size: 28px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-lg);
   cursor: pointer;
 }
 .relative {
@@ -995,7 +995,7 @@
   font: inherit;
   font-weight: 700;
   font-size: 16px;
-  box-shadow: 0 2px 8px rgba(253, 125, 36, 0.25);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 25%, transparent);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
@@ -1039,7 +1039,7 @@
   gap: 2px;
   padding: 3px;
   border-radius: 14px;
-  background: #e6eaef;
+  background: var(--bg-active);
 }
 .segment {
   flex: 1;
@@ -1058,7 +1058,7 @@
 .segment[aria-pressed='true'] {
   background: var(--bg-primary);
   color: var(--primary-dark);
-  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.1);
+  box-shadow: var(--shadow-sm);
 }
 .segment:disabled {
   opacity: 0.45;
@@ -1098,9 +1098,6 @@
   justify-content: space-between;
   min-height: 44px;
 }
-.output {
-  margin: 0;
-}
 
 /* ---- the Sessions tab, the goal on a session's Info tab ---- */
 .search {
@@ -1112,8 +1109,8 @@
   padding: 10px 14px;
   border: 1px solid transparent;
   border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 12px rgba(16, 24, 40, 0.05);
+  background: var(--bg-primary);
+  box-shadow: var(--shadow-md);
   transition: border-color 0.15s;
 }
 .search:focus {
@@ -1123,9 +1120,9 @@
 .cardList {
   display: flex;
   flex-direction: column;
-  background: #fff;
+  background: var(--bg-primary);
   border-radius: 14px;
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 12px rgba(16, 24, 40, 0.05);
+  box-shadow: var(--shadow-md);
   overflow: hidden;
 }
 .rowIcon {
@@ -1136,10 +1133,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #e8f1fc;
+  background: var(--status-run-bg);
   font-size: 15px;
 }
-.rowIcon[data-kind='workflow'] { background: #fff0e3; }
+.rowIcon[data-kind='workflow'] { background: var(--primary-light); }
 .goalRow {
   display: flex;
   align-items: center;
@@ -1234,7 +1231,7 @@
   flex-wrap: wrap;
   gap: 6px;
   padding: 6px 8px 0;
-  background: rgba(255, 255, 255, 0.97);
+  background: color-mix(in srgb, var(--bg-primary) 97%, transparent);
   border-top: 1px solid var(--border-color);
 }
 .chip {
@@ -1277,7 +1274,7 @@
   gap: 8px;
   padding: 6px 8px;
   border-top: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.97);
+  background: color-mix(in srgb, var(--bg-primary) 97%, transparent);
 }
 .attachMenu > * {
   flex: 1;
@@ -1325,6 +1322,10 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-primary);
+  /* The editors' own controls, for a thumb rather than a mouse. */
+  --control-h-sm: 36px;
+  --control-h: 40px;
+  --control-h-lg: 44px;
 }
 .manageBody > * {
   flex: 1 1 auto;
@@ -1332,3 +1333,82 @@
   max-width: 100%;
   box-sizing: border-box;
 }
+
+/* ---- a workflow run's graph and output, each a screen over the session ---- */
+.graphBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.graphBody > div { flex: 1; min-height: 0; }
+.outputBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px;
+  background: var(--bg-primary);
+}
+.outputActions { display: flex; gap: 8px; justify-content: flex-end; }
+.outputActions:not(:empty) { margin-bottom: 10px; }
+/* The output view's buttons are the desktop's; here a thumb hits them. */
+.outputBody button { min-height: 40px; }
+.outputReady {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 4px 6px 4px 12px;
+  border-top: 1px solid var(--success-border);
+  background: var(--success-bg);
+  color: var(--success-text);
+  font-size: 13px;
+}
+.outputReady > span { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.outputReady > button { flex: none; }
+
+/* ---- compact mode: see now.module.css ---- */
+:global([data-density='compact']) .topBar { min-height: 44px; padding: 4px 6px; }
+:global([data-density='compact']) .topTitle { font-size: 14px; line-height: 1.2; }
+:global([data-density='compact']) .topSub { font-size: 11px; }
+:global([data-density='compact']) .iconButton { min-height: 40px; }
+:global([data-density='compact']) .tab { min-height: 40px; font-size: 12px; }
+:global([data-density='compact']) .scroll { padding: 6px 6px 10px; gap: 5px; }
+:global([data-density='compact']) .bubbleUser { padding: 5px 10px; border-radius: 12px 12px 4px 12px; line-height: 1.35; }
+:global([data-density='compact']) .bubbleAgent { padding: 5px 9px; border-radius: 10px; }
+:global([data-density='compact']) .line { font-size: 11px; padding: 0 4px; }
+:global([data-density='compact']) .pill { min-height: 28px; padding: 2px 9px; margin: 1px 5px 2px 0; font-size: 11px; }
+:global([data-density='compact']) .details { font-size: 12px; }
+:global([data-density='compact']) .card { min-height: 42px; padding: 4px 8px; gap: 8px; border-radius: 10px; }
+:global([data-density='compact']) .cardIcon { width: 26px; height: 26px; border-radius: 8px; font-size: 13px; }
+:global([data-density='compact']) .cardTitle { font-size: 13px; }
+:global([data-density='compact']) .cardMeta { font-size: 11px; }
+:global([data-density='compact']) .node { border-radius: 8px; }
+:global([data-density='compact']) .nodeHead { min-height: 40px; padding: 2px 10px 2px 6px; }
+:global([data-density='compact']) .nodeLabel { font-size: 12px; }
+:global([data-density='compact']) .nodeBody { padding: 4px 5px 4px 7px; gap: 4px; }
+:global([data-density='compact']) .composer { padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px)); gap: 5px; }
+:global([data-density='compact']) .textarea { min-height: 40px; padding: 8px 12px; border-radius: 20px; }
+:global([data-density='compact']) :is(.send, .mic) { min-width: 40px; min-height: 40px; }
+:global([data-density='compact']) .question { padding: 7px 10px calc(7px + env(safe-area-inset-bottom, 0px)); gap: 6px; font-size: 13px; }
+:global([data-density='compact']) .option { min-height: 40px; padding: 4px 12px; }
+:global([data-density='compact']) .groupTitle { padding: 5px 4px 0; font-size: 11px; }
+:global([data-density='compact']) .list { gap: 5px; }
+:global([data-density='compact']) .row { min-height: 42px; padding: 3px 10px; gap: 9px; }
+:global([data-density='compact']) .row + .row::before { left: 46px; }
+:global([data-density='compact']) .rowIcon { width: 26px; height: 26px; border-radius: 8px; font-size: 13px; }
+:global([data-density='compact']) .rowTitle { font-size: 13px; }
+:global([data-density='compact']) .rowMeta { font-size: 11px; }
+:global([data-density='compact']) .form { gap: 8px; }
+:global([data-density='compact']) :is(.input, .select, .search) { min-height: 40px; padding: 5px 11px; border-radius: 10px; }
+:global([data-density='compact']) .form div :is(select, input) { min-height: 40px; padding: 5px 11px; }
+:global([data-density='compact']) .primary { min-height: 42px; font-size: 14px; border-radius: 10px; }
+:global([data-density='compact']) :is(.secondary, .danger) { min-height: 40px; font-size: 13px; border-radius: 10px; }
+:global([data-density='compact']) .segment { min-height: 40px; }
+:global([data-density='compact']) .kv { gap: 3px 12px; padding: 7px 11px; font-size: 12px; border-radius: 10px; }
+:global([data-density='compact']) .actions { gap: 6px; }
+:global([data-density='compact']) :is(.infoBlock, .goalRow) { padding: 7px 11px; gap: 4px; border-radius: 10px; }
+:global([data-density='compact']) .deliverables li { min-height: 40px; }
+:global([data-density='compact']) .deliverables a { line-height: 40px; font-size: 13px; }
+:global([data-density='compact']) .manageBody { --control-h-sm: 32px; --control-h: 36px; --control-h-lg: 40px; }

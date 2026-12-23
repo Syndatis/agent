@@ -66,9 +66,9 @@
   border-radius: var(--radius-sm);
   margin-bottom: 16px;
   font-size: 0.8125rem;
-  background-color: rgba(248, 113, 113, 0.1);
+  background-color: var(--error-bg);
   color: var(--error-text);
-  border: 1px solid rgba(248, 113, 113, 0.3);
+  border: 1px solid var(--error-border);
 }
 
 .actions {

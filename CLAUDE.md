@@ -143,7 +143,9 @@ On a phone-sized layout in a desktop browser, append `?surface=mobile` to the UR
     `SYNDATIS_LIVE_PERSONA=<connection id>`), which spend real model calls.
 - **Isolation:** the Vitest configs point every per-user store at a temporary
   path (`SYNDATIS_RULES_FILE`, `SYNDATIS_TODO_DB`, `SYNDATIS_ARTIFACTS_DIR`,
-  `SYNDATIS_HISTORY_DIR`, `SYNDATIS_DISK_CONFIG_FILE`, `SYNDATIS_KB_DB_PATH`, …)
+  `SYNDATIS_HISTORY_DIR`, `SYNDATIS_DISK_CONFIG_FILE`, `SYNDATIS_KB_DB_PATH`,
+  `SYNDATIS_APPEARANCE_FILE`, `SYNDATIS_MESH_FILE`,
+  `SYNDATIS_HARDWARE_USAGE_FILE`, …)
   and point `SYNDATIS_KB_COMMAND` at nothing, so tests do not write the user's
   stores and never start the knowledge engine. Vibe tests get a temporary
   `VIBE_HOME` with `VIBE_TOKEN_STORE=file` and `VIBE_TEST_DISABLE_KEYRING=1`, so
@@ -421,6 +423,21 @@ the server in a read: a connection's API key comes back as a
 values as `********stored-value:…` placeholders; every route that takes a
 configuration back reads a placeholder as the value on file.
 
+### Mesh: connected instances
+
+`server/src/services/mesh/` connects this server to others (`docs/mesh.md`).
+`link.ts` is one connection (an HTTP upgrade, then TLS keyed by an API key),
+`router.ts` the signed adverts, shortest paths and relayed requests, `jobs.ts`
+commands others run here, `knowledge.ts` what is shared and filed, `hardware.ts`
+the inventory and usage averages, and `MeshService.ts` ties them together and
+implements core's `MeshProvider` (`core/src/services/mesh.ts`), which the
+`mesh_*` tools ask. Sessions get those tools only while a connection is
+configured. A remote command passes `NativePermissions.authorize` as a
+`shell_exec` call under the session id `mesh:<node id>`, which no session stands
+behind. Whatever leaves goes through `delocalize` and `shareRefusal`
+(`plugins/builtin/knowledge-base/delocalize.ts`): a new kind of shared data
+needs the same.
+
 ### Clients
 
 - **Desktop / web / Android** (`packages/desktop`): `src/App.tsx` routes the
@@ -430,6 +447,20 @@ configuration back reads a placeholder as the value on file.
   `@syndatis-agent/api-client`; the transcript comes from
   `@syndatis-agent/session-view`. On Android every request goes through Rust
   (`tauri-plugin-http`), not the webview's `fetch`.
+- **Appearance** (same package): the title and color profiles come from
+  `/api/appearance` (`core/src/services/appearance.ts`); compact density is kept
+  per device. `core/src/lib/palette.ts` derives every color token from a
+  profile's few seed colors and enforces contrast, so a component takes its
+  colors from the tokens in `src/index.css`, never a literal. A model's proposed
+  palette passes `readSeeds` (hex values under known keys) before anything uses
+  it. A labeled button in a toolbar, header or row uses `ActionButton`, which
+  shows only its icon in compact where there is a pointer that can hover; on the
+  phone, compact tightens the spacing and every button keeps its words. There the
+  bars around the page (the browser's, or Android's through the `android-shell`
+  plugin) take the header's color.
+- **Panels on the phone:** a desktop dialog opened from Settings > Manage takes
+  `variant="screen"`, which `components/PanelFrame.tsx` lays out without the
+  dialog around it.
 - **VS Code extension:** a project → task → session tree, chat and workflow
   views, editors for connections, personas and MCP servers, a knowledge
   browser.
@@ -450,7 +481,7 @@ webview.
 Everything per user lives in `~/.synagent/`: `connections/<id>.json`,
 `personas/`, `prompts/`, `workflows/`, `mcp.json`, `.env` (default connection
 ids, provider keys), `permissions.json`, `rules.json`, `workspace.json`,
-`todos.sqlite`, `api_keys.sqlite`, `chat_history.db`, `artifacts/`,
+`appearance.json`, `mesh.json`, `todos.sqlite`, `api_keys.sqlite`, `chat_history.db`, `artifacts/`,
 `knowledge/`, `logs/`. `FileService` (`core/src/services/FileService.ts`) owns
 the paths. Inside a working directory, `.synagent/` holds that directory's
 working data (history archives, deliverables, notes, reports, scratch).
@@ -502,6 +533,7 @@ working data (history archives, deliverables, notes, reports, scratch).
   and reflection chats
 - `docs/cross-session-messaging.md`: sessions writing to one another
 - `docs/hardware-queue.md`: hardware grants for detached workloads
+- `docs/mesh.md`: connecting instances: knowledge, hardware, remote commands
 - `docs/server.md`, `docs/server-self-improvement.md`: deployment, restarts and
   updates from the upstream repository
 - `docs/native-coding-profile.md`, `docs/speech-architecture.md`,

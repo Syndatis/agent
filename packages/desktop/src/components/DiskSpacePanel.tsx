@@ -14,7 +14,7 @@ import {
 import { errorText } from '../lib/error-text';
 
 import styles from './DiskSpacePanel.module.css';
-import ModalBackdrop from './ModalBackdrop';
+import PanelFrame, { type PanelVariant } from './PanelFrame';
 
 const KINDS: Array<{ kind: ReclaimKind; label: string; hint: string }> = [
   { kind: 'build-trees', label: 'Build trees', hint: 'gitignored build/dist/target folders in checkouts, untouched for a week' },
@@ -53,7 +53,7 @@ function formOf(config: DiskConfig): SettingsForm {
 }
 
 /** The disks the harness stores data on, their cleanups, and the settings that govern both. */
-export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: () => void; onOpenSession?: (sessionId: string) => void }) {
+export default function DiskSpacePanel({ onClose, onOpenSession, variant }: { onClose: () => void; onOpenSession?: (sessionId: string) => void; variant?: PanelVariant }) {
   const [status, setStatus] = useState<DiskStatus>();
   const [form, setForm] = useState<SettingsForm>();
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
@@ -129,75 +129,70 @@ export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: ()
     setForm((current) => (current ? { ...current, [key]: value } : current));
   const cleaning = status?.cleanups.some((run) => running(run.status)) ?? false;
 
-  return <ModalBackdrop onDismiss={onClose} disabled={busy !== ''}>
-    <div className={styles.panel} role="dialog" aria-modal="true" aria-labelledby="disk-title">
-      <h2 id="disk-title">Disk space</h2>
-      <p className={styles.hint}>
-        A disk the harness stores data on is low below {status ? percent(status.config.thresholdPercent) : '…'} free. Then a cleanup run
-        removes only what sessions are told is disposable (scratch, logs, idle build trees), never anything modified in
-        the last {status?.config.minAgeMinutes ?? '…'} minutes. Sessions keep results in <code>.synagent/artifacts</code>, which a cleanup never
-        touches, and a file named <code>.synagent-keep</code> protects any folder it sits in.
-      </p>
+  return <PanelFrame title="Disk space" variant={variant} busy={busy !== ''} onClose={onClose} actions={<>
+      <button type="button" disabled={busy !== ''} onClick={() => void check()}>{busy === 'check' ? 'Measuring…' : 'Check now'}</button>
+      <button type="button" disabled={busy !== '' || cleaning} onClick={() => void cleanup()} title={cleaning ? 'A cleanup is running' : undefined}>
+        {busy === 'cleanup' ? 'Starting…' : 'Clean up now'}
+      </button>
+      <button type="button" disabled={busy !== '' || !form} onClick={() => void save()}>{busy === 'save' ? 'Saving…' : 'Save settings'}</button>
+    </>}>
+    <p className={styles.hint}>
+      A disk the harness stores data on is low below {status ? percent(status.config.thresholdPercent) : '…'} free. Then a cleanup run
+      removes only what sessions are told is disposable (scratch, logs, idle build trees), never anything modified in
+      the last {status?.config.minAgeMinutes ?? '…'} minutes. Sessions keep results in <code>.synagent/artifacts</code>, which a cleanup never
+      touches, and a file named <code>.synagent-keep</code> protects any folder it sits in.
+    </p>
 
-      <section aria-label="Disks">
-        {!status && !loadError && <p className={styles.hint}>Measuring…</p>}
-        {status?.error && <p className={styles.error}>{status.error}</p>}
-        {status?.disks.map((disk) => <div key={disk.device} className={`${styles.disk} ${disk.low ? styles.low : ''}`} title={disk.paths.join('\n')}>
-          <span className={styles.mount}>{disk.mount}</span>
-          <span className={styles.bar} aria-hidden="true"><span style={{ width: `${Math.min(100, 100 - disk.freePercent)}%` }} /></span>
-          <span>{gb(disk.freeBytes)} free of {gb(disk.totalBytes)} ({percent(disk.freePercent)})</span>
-          {disk.low && <strong className={styles.badge}>Low</strong>}
-        </div>)}
-        {status && status.disks.length === 0 && !status.error && <p className={styles.hint}>{status.checkedAt ? 'No watched path exists.' : 'Not measured yet.'}</p>}
-      </section>
+    <section aria-label="Disks">
+      {!status && !loadError && <p className={styles.hint}>Measuring…</p>}
+      {status?.error && <p className={styles.error}>{status.error}</p>}
+      {status?.disks.map((disk) => <div key={disk.device} className={`${styles.disk} ${disk.low ? styles.low : ''}`} title={disk.paths.join('\n')}>
+        <span className={styles.mount}>{disk.mount}</span>
+        <span className={styles.bar} aria-hidden="true"><span style={{ width: `${Math.min(100, 100 - disk.freePercent)}%` }} /></span>
+        <span>{gb(disk.freeBytes)} free of {gb(disk.totalBytes)} ({percent(disk.freePercent)})</span>
+        {disk.low && <strong className={styles.badge}>Low</strong>}
+      </div>)}
+      {status && status.disks.length === 0 && !status.error && <p className={styles.hint}>{status.checkedAt ? 'No watched path exists.' : 'Not measured yet.'}</p>}
+    </section>
 
-      <section aria-label="Cleanups">
-        <h3>Cleanups</h3>
-        {status && status.cleanups.length === 0 && <p className={styles.hint}>None yet.</p>}
-        {status?.cleanups.slice(0, 5).map((run) => <div key={run.startedAt + run.device} className={styles.run}>
-          <span>{new Date(run.startedAt).toLocaleString()}</span>
-          <span>{run.mount} · {run.trigger === 'auto' ? 'automatic' : 'by hand'}</span>
-          <span className={run.error ? styles.errorText : undefined}>{run.error ?? run.status}</span>
-          {run.sessionId && onOpenSession && <button type="button" onClick={() => onOpenSession(run.sessionId!)}>Open</button>}
-        </div>)}
-      </section>
+    <section aria-label="Cleanups">
+      <h3>Cleanups</h3>
+      {status && status.cleanups.length === 0 && <p className={styles.hint}>None yet.</p>}
+      {status?.cleanups.slice(0, 5).map((run) => <div key={run.startedAt + run.device} className={styles.run}>
+        <span>{new Date(run.startedAt).toLocaleString()}</span>
+        <span>{run.mount} · {run.trigger === 'auto' ? 'automatic' : 'by hand'}</span>
+        <span className={run.error ? styles.errorText : undefined}>{run.error ?? run.status}</span>
+        {run.sessionId && onOpenSession && <button type="button" onClick={() => onOpenSession(run.sessionId!)}>Open</button>}
+      </div>)}
+    </section>
 
-      {form && <fieldset className={styles.settings} disabled={busy !== ''}>
-        <legend>Settings</legend>
-        <label className={styles.check}><input type="checkbox" checked={form.enabled} onChange={(e) => update('enabled', e.target.checked)} />Watch disk space and clean up automatically</label>
-        <div className={styles.grid}>
-          <label>Low below (% free)<input type="number" min={0.1} max={50} step={0.5} value={form.thresholdPercent} onChange={(e) => update('thresholdPercent', e.target.value)} /></label>
-          <label>Check every (min)<input type="number" min={1} max={1440} value={form.checkMinutes} onChange={(e) => update('checkMinutes', e.target.value)} /></label>
-          <label>Keep anything newer than (min)<input type="number" min={0} max={10080} value={form.minAgeMinutes} onChange={(e) => update('minAgeMinutes', e.target.value)} /></label>
-          <label>Between automatic cleanups (min)<input type="number" min={0} max={10080} value={form.cooldownMinutes} onChange={(e) => update('cooldownMinutes', e.target.value)} /></label>
-        </div>
-        <label>Other storage paths to watch (one per line; ~/.synagent is always watched)
-          <textarea rows={3} value={form.paths} placeholder="/data/models" onChange={(e) => update('paths', e.target.value)} />
-        </label>
-        <label className={styles.check}><input type="checkbox" checked={form.workingDirectories} onChange={(e) => update('workingDirectories', e.target.checked)} />Watch the directories sessions work in</label>
-        <div className={styles.kinds} role="group" aria-label="What a cleanup may remove">
-          {KINDS.map(({ kind, label, hint }) => <label key={kind} className={styles.check} title={hint}>
-            <input type="checkbox" checked={form.kinds.includes(kind)}
-              onChange={(e) => update('kinds', e.target.checked ? [...form.kinds, kind] : form.kinds.filter((k) => k !== kind))} />{label}
-          </label>)}
-        </div>
-        <label>Cleanup model<select value={form.connectionId} onChange={(e) => update('connectionId', e.target.value)}>
-          <option value="">Default connection</option>
-          {connections.map((c) => <option key={c.id} value={c.id}>{c.name || c.id}</option>)}
-        </select></label>
-      </fieldset>}
-
-      {loadError && <p role="alert" className={styles.error}>{loadError}</p>}
-      {error && <p role="alert" className={styles.error}>{error}</p>}
-      {notice && <p role="status" className={styles.hint}>{notice}</p>}
-      <div className={styles.actions}>
-        <button type="button" disabled={busy !== ''} onClick={() => void check()}>{busy === 'check' ? 'Measuring…' : 'Check now'}</button>
-        <button type="button" disabled={busy !== '' || cleaning} onClick={() => void cleanup()} title={cleaning ? 'A cleanup is running' : undefined}>
-          {busy === 'cleanup' ? 'Starting…' : 'Clean up now'}
-        </button>
-        <button type="button" disabled={busy !== '' || !form} onClick={() => void save()}>{busy === 'save' ? 'Saving…' : 'Save settings'}</button>
-        <button type="button" disabled={busy !== ''} onClick={onClose}>Close</button>
+    {form && <fieldset className={styles.settings} disabled={busy !== ''}>
+      <legend>Settings</legend>
+      <label className={styles.check}><input type="checkbox" checked={form.enabled} onChange={(e) => update('enabled', e.target.checked)} />Watch disk space and clean up automatically</label>
+      <div className={styles.grid}>
+        <label>Low below (% free)<input type="number" min={0.1} max={50} step={0.5} value={form.thresholdPercent} onChange={(e) => update('thresholdPercent', e.target.value)} /></label>
+        <label>Check every (min)<input type="number" min={1} max={1440} value={form.checkMinutes} onChange={(e) => update('checkMinutes', e.target.value)} /></label>
+        <label>Keep anything newer than (min)<input type="number" min={0} max={10080} value={form.minAgeMinutes} onChange={(e) => update('minAgeMinutes', e.target.value)} /></label>
+        <label>Between automatic cleanups (min)<input type="number" min={0} max={10080} value={form.cooldownMinutes} onChange={(e) => update('cooldownMinutes', e.target.value)} /></label>
       </div>
-    </div>
-  </ModalBackdrop>;
+      <label>Other storage paths to watch (one per line; ~/.synagent is always watched)
+        <textarea rows={3} value={form.paths} placeholder="/data/models" onChange={(e) => update('paths', e.target.value)} />
+      </label>
+      <label className={styles.check}><input type="checkbox" checked={form.workingDirectories} onChange={(e) => update('workingDirectories', e.target.checked)} />Watch the directories sessions work in</label>
+      <div className={styles.kinds} role="group" aria-label="What a cleanup may remove">
+        {KINDS.map(({ kind, label, hint }) => <label key={kind} className={styles.check} title={hint}>
+          <input type="checkbox" checked={form.kinds.includes(kind)}
+            onChange={(e) => update('kinds', e.target.checked ? [...form.kinds, kind] : form.kinds.filter((k) => k !== kind))} />{label}
+        </label>)}
+      </div>
+      <label>Cleanup model<select value={form.connectionId} onChange={(e) => update('connectionId', e.target.value)}>
+        <option value="">Default connection</option>
+        {connections.map((c) => <option key={c.id} value={c.id}>{c.name || c.id}</option>)}
+      </select></label>
+    </fieldset>}
+
+    {loadError && <p role="alert" className={styles.error}>{loadError}</p>}
+    {error && <p role="alert" className={styles.error}>{error}</p>}
+    {notice && <p role="status" className={styles.hint}>{notice}</p>}
+  </PanelFrame>;
 }

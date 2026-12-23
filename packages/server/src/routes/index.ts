@@ -6,6 +6,7 @@ import { DELIVERABLES_ROUTE, type DeliverableLinker } from '../services/Delivera
 import type { DiskWatch } from '../services/DiskWatch.js';
 import type { KnowledgeConsolidation } from '../services/KnowledgeConsolidation.js';
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_PATH } from '../services/KnowledgeMcpBridge.js';
+import type { MeshService } from '../services/mesh/MeshService.js';
 import { ScopeDeletionJournal } from '../services/scope-deletion.js';
 import type { ServerRestart } from '../services/ServerRestart.js';
 import type { SessionStore } from '../services/SessionStore.js';
@@ -14,6 +15,7 @@ import type { UpdateWatch } from '../services/UpdateWatch.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { createAgentConnectionsRouter } from './agentConnectionsRoutes.js';
+import { createAppearanceRouter } from './appearanceRoutes.js';
 import { createArtifactsRouter } from './artifactsRoutes.js';
 import { createChatHistoryRouter } from './chatHistoryRoutes.js';
 import { createCompletionRouter } from './completionRoutes.js';
@@ -25,6 +27,7 @@ import { createExecutorRouter } from './executorRoutes.js';
 import { createHardwareQueueRouter } from './hardwareQueueRoutes.js';
 import { createKnowledgeRouter } from './knowledgeRoutes.js';
 import { createMcpServersRouter } from './mcpServersRoutes.js';
+import { createMeshRouter } from './meshRoutes.js';
 import { createModelRouter } from './modelRoutes.js';
 import { createPermissionsRouter } from './permissionsRoutes.js';
 import { createPersonasRouter } from './personasRoutes.js';
@@ -59,6 +62,8 @@ export interface MountRoutesOptions {
   updates?: UpdateWatch;
   /** The TODO store and its invalidations; without it /api/todos is not mounted. */
   todos?: TodoService;
+  /** Connections to other instances; without it /api/mesh is not mounted. */
+  mesh?: MeshService;
 }
 
 /**
@@ -83,9 +88,11 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/project-files', createProjectFilesRouter(options.sessionManager));
   if (options.deliverables) app.use(DELIVERABLES_ROUTE, createDeliverablesRouter(options.deliverables, () => options.chatHistoryStore.listWorkingDirectories()));
   if (options.artifacts) app.use(ARTIFACTS_ROUTE, createArtifactsRouter(options.artifacts));
+  app.use('/api/appearance', createAppearanceRouter());
   if (options.disk) app.use('/api/disk', createDiskRouter(options.disk));
   if (options.updates) app.use('/api/updates', createUpdatesRouter(options.updates));
   if (options.todos) app.use('/api/todos', createTodosRouter(options.todos));
+  if (options.mesh) app.use('/api/mesh', createMeshRouter(options.mesh));
   app.use('/api/stream-tickets', createStreamTicketsRouter());
   app.use('/api/models', createModelRouter());
   app.use('/api/prompts', createPromptsRouter());

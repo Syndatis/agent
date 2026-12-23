@@ -15,10 +15,13 @@ import type {
 } from '@syndatis-agent/session-view';
 
 import type {
+  Appearance,
   ArtifactFiles,
   ArtifactList,
   ArtifactScope,
   ClientRecords,
+  ColorProfile,
+  ColorProfileInput,
   CompletionNotice,
   ConnectionSwitch,
   ConnectionSwitchResult,
@@ -28,6 +31,17 @@ import type {
   DiskCleanupRecord,
   DiskConfigPatch,
   DiskStatus,
+  MeshAnswer,
+  MeshExecutionMode,
+  MeshJob,
+  MeshJobRequest,
+  MeshJobView,
+  MeshKnowledgeCatalog,
+  MeshKnowledgeImport,
+  MeshKnowledgeSelector,
+  MeshPeer,
+  MeshSettingsPatch,
+  MeshStatus,
   FollowupParams,
   FollowupSummary,
   HardwareQueueStatus,
@@ -46,6 +60,8 @@ import type {
   ModelProvider,
   NativeDefault,
   NativePluginManifest,
+  PaletteProposals,
+  PaletteRequest,
   PendingDeletion,
   Project,
   ProjectListResult,
@@ -944,6 +960,33 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
     })).report;
   }
 
+  // ---- appearance ----
+
+  async getAppearance(): Promise<Appearance> {
+    return this.request('/api/appearance');
+  }
+
+  /** Rename the instance (a blank title restores the default) or switch its color profile. */
+  async updateAppearance(changes: { title?: string; activeProfile?: string }): Promise<Appearance> {
+    return this.request('/api/appearance', { method: 'PUT', body: json(changes) });
+  }
+
+  async addColorProfile(profile: ColorProfileInput, activate = false): Promise<{ profile: ColorProfile; appearance: Appearance }> {
+    return this.request('/api/appearance/profiles', { method: 'POST', body: json({ ...profile, activate }) });
+  }
+
+  async updateColorProfile(id: string, profile: ColorProfileInput): Promise<Appearance> {
+    return this.request(`/api/appearance/profiles/${encodeURIComponent(id)}`, { method: 'PUT', body: json(profile) });
+  }
+
+  async deleteColorProfile(id: string): Promise<Appearance> {
+    return this.request(`/api/appearance/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async proposePalettes(request: PaletteRequest, signal?: AbortSignal): Promise<PaletteProposals> {
+    return this.request('/api/appearance/propose', { method: 'POST', body: json(request), ...(signal ? { signal } : {}) });
+  }
+
   // ---- disk space ----
 
   async getDiskStatus(): Promise<DiskStatus> {
@@ -963,6 +1006,75 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
   /** Start a disk cleanup now, of `device` or of the fullest disk. */
   async startDiskCleanup(device?: string): Promise<Omit<DiskCleanupRecord, 'status'>> {
     return this.request('/api/disk/cleanup', { method: 'POST', body: json(device ? { device } : {}) });
+  }
+
+  // ---- the mesh of connected instances ----
+
+  async getMeshStatus(): Promise<MeshStatus> {
+    return this.request('/api/mesh');
+  }
+
+  async saveMeshSettings(patch: MeshSettingsPatch): Promise<MeshStatus> {
+    return this.request('/api/mesh/settings', { method: 'PUT', body: json(patch) });
+  }
+
+  /** Connect to an instance with a key it issued; answers once the first attempt has an outcome. */
+  async addMeshPeer(peer: { url: string; apiKey: string }): Promise<MeshPeer> {
+    return this.request('/api/mesh/peers', { method: 'POST', body: json(peer) });
+  }
+
+  async updateMeshPeer(id: string, patch: { url?: string; apiKey?: string; enabled?: boolean }): Promise<MeshPeer> {
+    return this.request(`/api/mesh/peers/${encodeURIComponent(id)}`, { method: 'PUT', body: json(patch) });
+  }
+
+  async reconnectMeshPeer(id: string): Promise<MeshPeer> {
+    return this.request(`/api/mesh/peers/${encodeURIComponent(id)}/connect`, { method: 'POST', body: '{}' });
+  }
+
+  async removeMeshPeer(id: string): Promise<void> {
+    await this.request(`/api/mesh/peers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Settle what one instance may do here; `execution: null` goes back to the general setting. */
+  async updateMeshNode(id: string, patch: { execution?: MeshExecutionMode | null; blocked?: boolean }): Promise<MeshStatus> {
+    return this.request(`/api/mesh/nodes/${encodeURIComponent(id)}`, { method: 'PUT', body: json(patch) });
+  }
+
+  async getMeshCatalog(node: string): Promise<MeshKnowledgeCatalog> {
+    return this.request(`/api/mesh/nodes/${encodeURIComponent(node)}/knowledge`);
+  }
+
+  /** Ask one instance, or every one that shares its knowledge. Nothing is stored. */
+  async queryMeshKnowledge(query: { question: string; instance?: string; topic?: string; limit?: number }): Promise<MeshAnswer[]> {
+    return (await this.request<{ answers: MeshAnswer[] }>('/api/mesh/knowledge/query', { method: 'POST', body: json(query) })).answers;
+  }
+
+  /** Copy articles into this server's base: into a project, or as global entries without one. */
+  async fetchMeshKnowledge(instance: string, selector: MeshKnowledgeSelector, projectId?: string): Promise<MeshKnowledgeImport> {
+    return this.request('/api/mesh/knowledge/fetch', { method: 'POST', body: json({ instance, ...selector, ...(projectId ? { projectId } : {}) }) });
+  }
+
+  async startMeshJob(node: string, request: MeshJobRequest): Promise<MeshJobView> {
+    return this.request(`/api/mesh/nodes/${encodeURIComponent(node)}/jobs`, { method: 'POST', body: json(request) });
+  }
+
+  /** A command on another instance; `wait` holds the answer up to that many seconds (30 at most) for its end. */
+  async getMeshJob(node: string, job: string, options: { offset?: number; wait?: number } = {}): Promise<MeshJobView> {
+    const query = new URLSearchParams(Object.entries(options).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]));
+    return this.request(`/api/mesh/nodes/${encodeURIComponent(node)}/jobs/${encodeURIComponent(job)}?${query}`);
+  }
+
+  async cancelMeshJob(node: string, job: string): Promise<MeshJobView> {
+    return this.request(`/api/mesh/nodes/${encodeURIComponent(node)}/jobs/${encodeURIComponent(job)}/cancel`, { method: 'POST', body: '{}' });
+  }
+
+  /** A command another instance runs here. */
+  async getLocalMeshJob(job: string): Promise<Omit<MeshJobView, 'instance'>> {
+    return this.request(`/api/mesh/jobs/${encodeURIComponent(job)}`);
+  }
+
+  async cancelLocalMeshJob(job: string): Promise<MeshJob> {
+    return this.request(`/api/mesh/jobs/${encodeURIComponent(job)}/cancel`, { method: 'POST', body: '{}' });
   }
 
   // ---- updates from the upstream repository ----

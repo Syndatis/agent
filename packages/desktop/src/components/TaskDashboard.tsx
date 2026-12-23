@@ -1,12 +1,19 @@
+import AutoAwesome from '@mui/icons-material/AutoAwesome';
+import EditNote from '@mui/icons-material/EditNote';
+import Pause from '@mui/icons-material/Pause';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import Summarize from '@mui/icons-material/Summarize';
 import { goalStateLabel, type DashboardTask } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import { useAppearance } from '../lib/appearance';
 import { KIND_LABELS, plainSummary, relativeTime, STATE_LABELS } from '../lib/dashboard-format';
 import { useDashboard } from '../lib/useDashboard';
 import { useDashboardChat } from '../lib/useDashboardChat';
 
+import ActionButton from './ActionButton';
 import AgentSessionView from './AgentSessionView';
 import DashboardTimeline from './DashboardTimeline';
 import loadingStyles from './Loading.module.css';
@@ -38,6 +45,7 @@ function readClosedReports(): string[] {
 export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImprovement }: Props) {
   const { data, error, hours, setHours: changeHours, refresh, busy, actionError, reports, askStatus: ask, pause, resume: resumeTaskNow } = useDashboard();
   const [closedReports, setClosedReports] = useState<string[]>(readClosedReports);
+  const { appearance } = useAppearance();
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const { chatId, error: chatError, restarting, restart, retry } = useDashboardChat();
@@ -111,22 +119,14 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
           </div>
         )}
         <div className={styles.actions}>
-          <button type="button" onClick={() => void askStatus(task.id)} disabled={!!working}>
-            {working === 'status' ? 'Asking…' : report ? 'Refresh status' : 'Get status'}
-          </button>
+          <ActionButton plain icon={<Summarize fontSize="small" />} label={working === 'status' ? 'Asking…' : report ? 'Refresh status' : 'Get status'} onClick={() => void askStatus(task.id)} disabled={!!working} />
           {task.state === 'paused' ? (
             <>
-              <button type="button" className={styles.primary} onClick={() => void resume(task.id)} disabled={!!working}>
-                {working === 'resume' ? 'Resuming…' : 'Resume'}
-              </button>
-              <button type="button" onClick={() => { setNoteFor(noteFor === task.id ? null : task.id); setNote(''); }} disabled={!!working}>
-                Resume with a note…
-              </button>
+              <ActionButton plain icon={<PlayArrow fontSize="small" />} label={working === 'resume' ? 'Resuming…' : 'Resume'} className={styles.primary} onClick={() => void resume(task.id)} disabled={!!working} />
+              <ActionButton plain icon={<EditNote fontSize="small" />} label="Resume with a note…" on={noteFor === task.id} onClick={() => { setNoteFor(noteFor === task.id ? null : task.id); setNote(''); }} disabled={!!working} />
             </>
           ) : (
-            <button type="button" onClick={() => void pause(task.id)} disabled={!!working}>
-              {working === 'pause' ? 'Pausing…' : 'Pause'}
-            </button>
+            <ActionButton plain icon={<Pause fontSize="small" />} label={working === 'pause' ? 'Pausing…' : 'Pause'} onClick={() => void pause(task.id)} disabled={!!working} />
           )}
         </div>
         {noteFor === task.id && (
@@ -160,9 +160,9 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
   return (
     <section className={styles.dashboard} aria-label="Dashboard">
       <header className={styles.header}>
-        {onSelfImprovement && <button onClick={onSelfImprovement}>Self-improvement</button>}
+        {onSelfImprovement && <ActionButton plain icon={<AutoAwesome fontSize="small" />} label="Self-improvement" onClick={onSelfImprovement} />}
         <div>
-          <span className={styles.eyebrow}>SYNDATIS WORKSPACE</span>
+          <span className={styles.eyebrow}>{appearance.title === appearance.defaultTitle ? 'SYNDATIS WORKSPACE' : appearance.title}</span>
           <h1>Dashboard</h1>
         </div>
         <div className={styles.counts} aria-live="polite">
@@ -181,7 +181,7 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
           <section className={styles.section}>
             <div className={styles.heading}>
               <h2>Running</h2>
-              {running.length > 1 && <button type="button" onClick={pauseAll}>Pause all</button>}
+              {running.length > 1 && <ActionButton plain icon={<Pause fontSize="small" />} label="Pause all" onClick={pauseAll} />}
             </div>
             {!data ? null
               : running.length === 0 ? <p className={styles.empty}>Nothing is running. Start work from the chat, or from a project.</p>

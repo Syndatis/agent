@@ -1,0 +1,32 @@
+.panel { width: min(860px, 96vw); }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-sm); }
+.grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.card { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: var(--fs-sm); }
+.name { font-weight: 700; }
+.muted { color: var(--text-muted); font-size: var(--fs-xs); }
+.state { font-size: var(--fs-xs); border-radius: 1em; padding: 0.1em 0.6em; background: var(--bg-tertiary); color: var(--text-secondary); white-space: nowrap; }
+.state[data-tone='good'] { background: var(--success-bg); color: var(--success-text); }
+.state[data-tone='bad'] { background: var(--error-bg); color: var(--error-text); }
+.state[data-tone='busy'] { background: var(--primary-light); color: var(--primary-dark); }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 3px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-primary); color: var(--text-primary); font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
+.button:hover:not(:disabled) { background: var(--bg-hover); }
+.button:disabled { opacity: 0.5; cursor: not-allowed; }
+.primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.primary:hover:not(:disabled) { background: var(--primary-hover); }
+.form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; }
+.form label, .stack label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-xs); font-weight: 700; color: var(--text-secondary); }
+.stack { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border-color); }
+.panel :is(input:not([type='checkbox']), select, textarea) { padding: 5px 8px; background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); font: inherit; font-size: var(--fs-sm); font-weight: 400; min-width: 0; }
+.panel textarea { font-family: var(--font-mono); resize: vertical; }
+/* Twice the class: the form styles around it stack a label over its field. */
+.check.check { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; font-size: var(--fs-sm); font-weight: 400; color: var(--text-primary); }
+.usage { align-self: flex-start; border-collapse: collapse; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.usage th, .usage td { padding: 1px 10px 1px 0; text-align: left; font-weight: 400; }
+.usage thead th { color: var(--text-muted); }
+.output { margin: 0; max-height: 240px; overflow: auto; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-code); color: var(--text-primary); font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.command { font-family: var(--font-mono); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.topics { display: flex; flex-wrap: wrap; gap: 4px; max-height: 140px; overflow: auto; }
+
+@media (max-width: 640px) {
+  .form { grid-template-columns: 1fr; }
+}

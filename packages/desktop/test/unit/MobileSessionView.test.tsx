@@ -570,6 +570,40 @@ describe('MobileSessionView', () => {
     expect(screen.getByText('Echo iterative')).toBeTruthy();
   });
 
+  it("opens a finished workflow's output from the chat and its graph from the Info tab, each closed by Back", async () => {
+    vi.mocked(getAgentSession).mockImplementationOnce(async (id: string) => ({
+      id, type: 'workflow', status: 'running', createdAt: '2026-11-27T00:00:00.000Z', updatedAt: '2026-11-27T00:00:00.000Z',
+      title: '', messages: [],
+      metadata: { workflowId: 'w', workflowConfig: { name: 'Research', initialState: 'plan', states: [
+        { name: 'plan', type: 'SimpleTask', transitions: [{ name: 'go', nextState: 'write' }] },
+        { name: 'write', type: 'SimpleTask', transitions: [{ name: 'done', nextState: 'end' }] },
+        { name: 'end', type: 'End' },
+      ] } },
+    }) as unknown as Awaited<ReturnType<typeof getAgentSession>>);
+    await mount();
+    expect(screen.queryByRole('button', { name: 'View output' })).toBeNull();
+    await act(async () => {
+      push('state_changed', { fromState: 'plan', toState: 'write', state: 'write' });
+      push('workflow_completed', { result: JSON.stringify({ __output: { report: 'Forty-two.' }, __successMessage: 'Report written.' }) });
+    });
+    expect(screen.getByText('Report written.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'View output' }));
+    const output = await screen.findByTestId('m-output');
+    expect(output.textContent).toContain('report');
+    expect(output.textContent).toContain('Forty-two.');
+    expect(output.textContent).not.toContain('__output');
+    fireEvent.click(within(output).getByRole('button', { name: 'Show raw' }));
+    expect(output.textContent).toContain('__output');
+    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')); });
+    expect(screen.queryByTestId('m-output')).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Info' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Workflow graph' }));
+    expect((await screen.findByTestId('m-graph')).textContent).toContain('at write');
+    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')); });
+    expect(screen.queryByTestId('m-graph')).toBeNull();
+  });
+
   it('asks a tool approval put off with Not now inline: tool, reason, arguments, then Allow once', async () => {
     render(
       <PermissionApprovalsProvider>

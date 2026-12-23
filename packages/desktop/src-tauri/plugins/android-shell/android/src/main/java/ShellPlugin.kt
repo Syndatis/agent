@@ -2,6 +2,7 @@ package com.syndatis.shell
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -21,6 +22,11 @@ class OpenUrlArgs {
   var url: String? = null
 }
 
+@InvokeArg
+class BarColorArgs {
+  var color: String? = null
+}
+
 /**
  * Keeps the page clear of the system bars and the keyboard.
  *
@@ -32,9 +38,11 @@ class OpenUrlArgs {
  * them: the page is laid out in the space that remains, the composer sits
  * above the navigation bar and rises with the keyboard.
  *
- * The uncovered strips show the window background, painted the app's slate
- * so the status bar reads as part of the top bar and the navigation bar's
- * light icons stay legible.
+ * The uncovered strips show the window background, painted the color of the
+ * page's top bar so the status bar reads as part of it. `setBarColor` changes
+ * it with the server's color profile, and the last one is kept for the next
+ * start, before the page has loaded. The page sends only colors white reads
+ * on, so the bars' icons stay light.
  *
  * `openUrl` hands a link to the system (the browser, a PDF viewer): the
  * webview opens no second window, so a `target="_blank"` link replaced the
@@ -44,7 +52,7 @@ class OpenUrlArgs {
 class ShellPlugin(private val activity: Activity) : Plugin(activity) {
   override fun load(webView: WebView) {
     val window = activity.window
-    window.decorView.setBackgroundColor(SLATE)
+    window.decorView.setBackgroundColor(preferences().getInt(BAR_COLOR, SLATE))
     val controller = WindowCompat.getInsetsController(window, window.decorView)
     controller.isAppearanceLightStatusBars = false
     controller.isAppearanceLightNavigationBars = false
@@ -77,7 +85,23 @@ class ShellPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  @Command
+  fun setBarColor(invoke: Invoke) {
+    val color = try {
+      Color.parseColor(invoke.parseArgs(BarColorArgs::class.java).color)
+    } catch (e: RuntimeException) {
+      invoke.reject("Not a color")
+      return
+    }
+    preferences().edit().putInt(BAR_COLOR, color).apply()
+    activity.runOnUiThread { activity.window.decorView.setBackgroundColor(color) }
+    invoke.resolve()
+  }
+
+  private fun preferences() = activity.getSharedPreferences("syndatis-shell", Context.MODE_PRIVATE)
+
   private companion object {
+    const val BAR_COLOR = "barColor"
     val SLATE = Color.parseColor("#1d323e")
   }
 }

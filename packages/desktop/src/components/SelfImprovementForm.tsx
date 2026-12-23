@@ -6,8 +6,10 @@ import { agentName } from '../lib/agent-labels';
 import { getConnections, getSelfImprovementInfo, listProjects, startSelfImprovement, type ConnectionConfig, type ProjectWithTasks, type SelfImprovementRequest } from '../lib/api';
 import { GENERAL_PROJECT_ID } from '../lib/workspace-scope';
 
+import panel from './DiskSpacePanel.module.css';
 import ExecutionSelector from './ExecutionSelector';
 import ModalBackdrop from './ModalBackdrop';
+import type { PanelVariant } from './PanelFrame';
 import styles from './SelfImprovementForm.module.css';
 
 export const MAX_WORKERS = 2;
@@ -59,7 +61,7 @@ export function defaultImprovementProject(projects: ProjectWithTasks[], director
     ?? projects[0];
 }
 
-export default function SelfImprovementForm({ onCreated, onClose }: { onCreated: (id: string) => void; onClose: () => void }) {
+export default function SelfImprovementForm({ onCreated, onClose, variant }: { onCreated: (id: string) => void; onClose: () => void; variant?: PanelVariant }) {
   const [mode, setMode] = useState<'general' | 'targeted'>('general');
   const [goals, setGoals] = useState('');
   const [connectionId, setConnectionId] = useState('');
@@ -100,56 +102,56 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
     catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   };
-  return <ModalBackdrop onDismiss={onClose} disabled={busy}>
-    <form className={styles.form} role="dialog" aria-modal="true" aria-labelledby="improvement-title" onSubmit={(event) => void submit(event)}>
-      <h2 id="improvement-title">Self-improvement</h2>
-      <p>Review recent sessions and improve the agent. The run stays in your session list, where you can pause or resume it.</p>
-      <label>Mode<select value={mode} onChange={(event) => setMode(event.target.value as typeof mode)} disabled={busy}>
-        <option value="general">General review</option><option value="targeted">Targeted goals</option>
+  const screen = variant === 'screen';
+  const form = <form className={`${styles.form} ${screen ? panel.screen : ''}`} {...(screen ? { 'aria-label': 'Self-improvement' } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'improvement-title' })} onSubmit={(event) => void submit(event)}>
+    {!screen && <h2 id="improvement-title">Self-improvement</h2>}
+    <p>Review recent sessions and improve the agent. The run stays in your session list, where you can pause or resume it.</p>
+    <label>Mode<select value={mode} onChange={(event) => setMode(event.target.value as typeof mode)} disabled={busy}>
+      <option value="general">General review</option><option value="targeted">Targeted goals</option>
+    </select></label>
+    {mode === 'general' ? <p className={styles.hint}>Look for recurring friction, pitfalls, missing features, workflows and personas.</p>
+      : <label>Improvement goals<textarea required maxLength={12000} rows={4} value={goals} disabled={busy} onChange={(event) => setGoals(event.target.value)} /></label>}
+    <label>Native connection<select required value={connectionId} disabled={busy} onChange={(event) => setConnectionId(event.target.value)}>
+      <option value="">Choose a connection…</option>
+      {connections.map((connection) => <option key={connection.id} value={connection.id}>{connection.name} · {connection.model}</option>)}
+    </select></label>
+    <div className={styles.scope}>
+      <label>Project<select required value={projectId} disabled={busy} onChange={(event) => {
+        setProjectId(event.target.value); setTaskId(projects.find((project) => project.id === event.target.value)?.tasks[0]?.id ?? '');
+      }}>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+      <label>Task<select required value={taskId} disabled={busy} onChange={(event) => setTaskId(event.target.value)}>
+        {projects.find((project) => project.id === projectId)?.tasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}
       </select></label>
-      {mode === 'general' ? <p className={styles.hint}>Look for recurring friction, pitfalls, missing features, workflows and personas.</p>
-        : <label>Improvement goals<textarea required maxLength={12000} rows={4} value={goals} disabled={busy} onChange={(event) => setGoals(event.target.value)} /></label>}
-      <label>Native connection<select required value={connectionId} disabled={busy} onChange={(event) => setConnectionId(event.target.value)}>
-        <option value="">Choose a connection…</option>
-        {connections.map((connection) => <option key={connection.id} value={connection.id}>{connection.name} · {connection.model}</option>)}
-      </select></label>
-      <div className={styles.scope}>
-        <label>Project<select required value={projectId} disabled={busy} onChange={(event) => {
-          setProjectId(event.target.value); setTaskId(projects.find((project) => project.id === event.target.value)?.tasks[0]?.id ?? '');
-        }}>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-        <label>Task<select required value={taskId} disabled={busy} onChange={(event) => setTaskId(event.target.value)}>
-          {projects.find((project) => project.id === projectId)?.tasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}
-        </select></label>
-      </div>
-      <fieldset disabled={busy}>
-        <legend>Optional workers</legend>
-        {workers.map((slot, index) => {
-          const connection = allConnections.find((c) => c.id === slot.connectionId);
-          const setSlot = (next: { connectionId: string; settings: ExecutionSettings }) => setWorkers((current) => current.map((row, at) => {
-            if (at === index) return next;
-            // Without the first worker the second has nothing to review.
-            return index === 0 && !next.connectionId ? { connectionId: '', settings: {} } : row;
-          }));
-          return <div key={index} className={styles.worker}>
-            <label>Worker {index + 1} (optional)<select value={slot.connectionId} disabled={busy || (index > 0 && !workers[0].connectionId)}
-              onChange={(event) => setSlot({ connectionId: event.target.value, settings: {} })}>
-              <option value="">None</option>
-              <optgroup label="Native models">
-                {allConnections.filter((c) => isTextConnection(c)).map((c) => <option key={c.id} value={c.id}>{c.name} · {c.model}</option>)}
-              </optgroup>
-              <optgroup label="Coding agents">
-                {allConnections.filter((c) => isCodingWorker(c)).map((c) => <option key={c.id} value={c.id}>{c.name} · {agentName(c.provider)}</option>)}
-              </optgroup>
-            </select></label>
-            {connection && isCodingWorker(connection) && <ExecutionSelector executor={connection.provider} connections={[connection]} connectionId={connection.id}
-              onConnectionChange={() => {}} settings={slot.settings} onChange={(settings) => setSlot({ connectionId: slot.connectionId, settings })} disabled={busy} />}
-          </div>;
-        })}
-      </fieldset>
-      <p className={styles.hint}>The native model plans and reports. Each selected worker gets a separate stage, run in sequence; the second reviews the first. With none selected, the native model implements the plan.</p>
-      <p className={styles.hint}>Repository: {directory || 'Loading…'}. Changes stay uncommitted. The run does not publish or restart the server.</p>
-      {error && <p role="alert" className={styles.error}>{error}</p>}
-      <div className={styles.actions}><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" disabled={busy || !directory}>{busy ? 'Starting…' : 'Start self-improvement'}</button></div>
-    </form>
-  </ModalBackdrop>;
+    </div>
+    <fieldset disabled={busy}>
+      <legend>Optional workers</legend>
+      {workers.map((slot, index) => {
+        const connection = allConnections.find((c) => c.id === slot.connectionId);
+        const setSlot = (next: { connectionId: string; settings: ExecutionSettings }) => setWorkers((current) => current.map((row, at) => {
+          if (at === index) return next;
+          // Without the first worker the second has nothing to review.
+          return index === 0 && !next.connectionId ? { connectionId: '', settings: {} } : row;
+        }));
+        return <div key={index} className={styles.worker}>
+          <label>Worker {index + 1} (optional)<select value={slot.connectionId} disabled={busy || (index > 0 && !workers[0].connectionId)}
+            onChange={(event) => setSlot({ connectionId: event.target.value, settings: {} })}>
+            <option value="">None</option>
+            <optgroup label="Native models">
+              {allConnections.filter((c) => isTextConnection(c)).map((c) => <option key={c.id} value={c.id}>{c.name} · {c.model}</option>)}
+            </optgroup>
+            <optgroup label="Coding agents">
+              {allConnections.filter((c) => isCodingWorker(c)).map((c) => <option key={c.id} value={c.id}>{c.name} · {agentName(c.provider)}</option>)}
+            </optgroup>
+          </select></label>
+          {connection && isCodingWorker(connection) && <ExecutionSelector executor={connection.provider} connections={[connection]} connectionId={connection.id}
+            onConnectionChange={() => {}} settings={slot.settings} onChange={(settings) => setSlot({ connectionId: slot.connectionId, settings })} disabled={busy} />}
+        </div>;
+      })}
+    </fieldset>
+    <p className={styles.hint}>The native model plans and reports. Each selected worker gets a separate stage, run in sequence; the second reviews the first. With none selected, the native model implements the plan.</p>
+    <p className={styles.hint}>Repository: {directory || 'Loading…'}. Changes stay uncommitted. The run does not publish or restart the server.</p>
+    {error && <p role="alert" className={styles.error}>{error}</p>}
+    <div className={styles.actions}>{!screen && <button type="button" disabled={busy} onClick={onClose}>Cancel</button>}<button type="submit" disabled={busy || !directory}>{busy ? 'Starting…' : 'Start self-improvement'}</button></div>
+  </form>;
+  return screen ? form : <ModalBackdrop onDismiss={onClose} disabled={busy}>{form}</ModalBackdrop>;
 }

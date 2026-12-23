@@ -12,12 +12,14 @@
  * given (`onOpenSession`), else through the `?session=` link both the desktop
  * and the phone shell open on load.
  */
+import ExpandMore from '@mui/icons-material/ExpandMore';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { listReflections, reflectOnSession, type ReflectionSummary } from '../lib/api';
 import { errorText } from '../lib/error-text';
 import { isPlainClick, sessionHref } from '../lib/session-links';
 
+import ActionButton from './ActionButton';
 import styles from './Reflection.module.css';
 
 /** The session a reflection chat reflects on, as its snapshot (or a list row) carries it. */
@@ -170,21 +172,18 @@ export const ReflectControl: React.FC<{
   const count = reflections.length;
   return (
     <span ref={box} className={inline ? styles.controlInline : styles.control}>
-      <button
-        type="button"
+      <ActionButton
+        icon={<ReflectIcon />}
+        label={creating ? 'Opening…' : 'Reflect'}
         className={buttonClassName}
         onClick={() => (count > 0 ? toggleList() : void create())}
         disabled={creating}
         aria-expanded={count > 0 ? open : undefined}
-        title="Open a chat that reflects on this session: it reads its status and whole history, and can nudge it while it runs."
+        tip="Open a chat that reflects on this session: it reads its status and whole history, and can nudge it while it runs."
         data-testid="reflect-button"
-      >
-        <ReflectIcon /> {creating ? 'Opening…' : 'Reflect'}
-      </button>
+      />
       {count > 0 && (
-        <button type="button" className={buttonClassName} onClick={toggleList} aria-expanded={open} data-testid="reflections-button">
-          Reflections ({count})
-        </button>
+        <ActionButton plain icon={<ExpandMore fontSize="small" />} label={`Reflections (${count})`} detail={count} className={buttonClassName} onClick={toggleList} aria-expanded={open} data-testid="reflections-button" />
       )}
       {open && (
         <div className={inline ? styles.listInline : styles.list} data-testid="reflect-list">

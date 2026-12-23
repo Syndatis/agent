@@ -34,6 +34,7 @@ export const WRITE_ABILITIES: readonly string[] = [
   'skill:delegate',
   'skill:subagent',
   'skill:adhoc-workflow',
+  'mesh:execute',
 ];
 
 /** Provider types that run a command on the host. */

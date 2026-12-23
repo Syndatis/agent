@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 
 import { setSessionGoal } from '../lib/api';
 
+import ActionButton from './ActionButton';
 import styles from './GoalControl.module.css';
 
 interface Props {
@@ -59,21 +60,21 @@ function GoalPanel({ sessionId, goal, onChange, agent }: Props & { agent?: GoalA
 
   return (
     <>
-      <button
-        type="button"
+      <ActionButton
+        icon={
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.5" />
+            <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.5" />
+            <circle cx="8" cy="8" r="0.8" fill="currentColor" />
+          </svg>
+        }
+        label={label}
         className={styles.pill}
         data-state={goal ? (held ? 'held' : goal.state) : 'none'}
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        title={goal ? `${goal.text}${goal.outcome ? `\n\n${goal.outcome}` : ''}` : 'Give this chat a goal it keeps working toward'}
-      >
-        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.5" />
-          <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.5" />
-          <circle cx="8" cy="8" r="0.8" fill="currentColor" />
-        </svg>
-        {label}
-      </button>
+        tip={goal ? `${goal.text}${goal.outcome ? `\n\n${goal.outcome}` : ''}` : 'Give this chat a goal it keeps working toward'}
+      />
       {open && (
         <section className={styles.panel} aria-label="Goal">
           <div className={styles.head}>

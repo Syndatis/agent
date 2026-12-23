@@ -18,6 +18,7 @@ import { isTauri, rememberSurface } from '../lib/surface';
 import styles from './mobile.module.css';
 import { MANAGE_ENTRIES, type ManageKind } from './MobileManage';
 import now from './now.module.css';
+import { TabTitle } from './TabTitle';
 
 export const SPEECH_LANGUAGE_KEY = 'syndatis.mobile.speechLanguage';
 export const WEB_DICTATION_KEY = 'syndatis.mobile.webDictation';
@@ -138,7 +139,7 @@ export const MobileSettings: React.FC<{
 
   return (
     <div className={now.app} data-testid="mobile-settings">
-      <header className={now.bar}><h1>Settings</h1></header>
+      <header className={now.bar}><TabTitle>Settings</TabTitle></header>
       <div className={now.body}>
         <div className={now.settings}>
           <section className={now.panel}>

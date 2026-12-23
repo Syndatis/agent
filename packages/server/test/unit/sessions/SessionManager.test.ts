@@ -1,5 +1,6 @@
 import { ConnectionService } from '@syndatis-agent/core/services';
 import { RoundRobinHardwareQueue, setHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
+import { type MeshProvider, setMeshProvider } from '@syndatis-agent/core/services/mesh';
 
 import { COORDINATOR_PROMPT } from '../../../src/services/coordinator-tools.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
@@ -112,6 +113,20 @@ describe('SessionManager', () => {
       await new SessionManager(fakeWorkflowManager(), { write: vi.fn() } as any).createChatSession({ connectionId: 'c' });
       const added = executor.addTool.mock.calls.map(([tool]: [{ name: string }]) => tool.name);
       expect(added).toEqual(expect.arrayContaining(['global_rule_set', 'global_rules_list', 'project_rule_set', 'project_rules_list', 'hardware_queue', 'mcp_servers', 'mcp_attach']));
+    });
+
+    test.each([true, false])('a chat has the mesh tools only while an instance is connected (%s)', async (active) => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm' });
+      const executor = fakeExecutor();
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      setMeshProvider({ active: () => active } as MeshProvider);
+      try {
+        await new SessionManager(fakeWorkflowManager(), { write: vi.fn() } as any).createChatSession({ connectionId: 'c' });
+      } finally {
+        setMeshProvider(undefined);
+      }
+      const added = executor.addTool.mock.calls.map(([tool]: [{ name: string }]) => tool.name).filter((name: string) => name.startsWith('mesh_'));
+      expect(added.sort()).toEqual(active ? ['mesh_job', 'mesh_knowledge_fetch', 'mesh_knowledge_query', 'mesh_run', 'mesh_status'] : []);
     });
 
     test('switchChatConnection moves an idle chat and unloads it so its next use rebuilds it', async () => {

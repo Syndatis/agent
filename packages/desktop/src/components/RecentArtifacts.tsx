@@ -1,3 +1,7 @@
+import Check from '@mui/icons-material/Check';
+import Delete from '@mui/icons-material/Delete';
+import Link from '@mui/icons-material/Link';
+import Refresh from '@mui/icons-material/Refresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { artifactUrl, deleteArtifact, listArtifacts, type ArtifactList, type ArtifactSummary } from '../lib/api';
@@ -6,6 +10,7 @@ import { errorText } from '../lib/error-text';
 import { formatBytes } from '../lib/format';
 import { externalLinkClick } from '../lib/open-external';
 
+import ActionButton from './ActionButton';
 import styles from './RecentDeliverables.module.css';
 
 interface Props {
@@ -91,7 +96,7 @@ export default function RecentArtifacts({ projectId, taskId, limit = 20, title =
     <section className={styles.panel} aria-label={title}>
       <div className={styles.heading}>
         <h3>{title}</h3>
-        <button type="button" onClick={() => void load()} title="Look for new or updated artifacts">Refresh</button>
+        <ActionButton plain icon={<Refresh fontSize="small" />} label="Refresh" onClick={() => void load()} tip="Look for new or updated artifacts" />
       </div>
       {error && <p role="alert" className={styles.error}>{error}</p>}
       {!list && !error && <p className={styles.caption}>Loading…</p>}
@@ -116,12 +121,8 @@ export default function RecentArtifacts({ projectId, taskId, limit = 20, title =
                     {artifact.description && <>{' · '}{artifact.description}</>}
                   </span>
                 </div>
-                <button type="button" onClick={() => void copy(url)} title="Copy the link (it opens without signing in)">
-                  {copied === url ? 'Copied' : 'Copy link'}
-                </button>
-                <button type="button" onClick={() => void remove(artifact)} title={`Delete ${artifact.name}`} aria-label={`Delete ${artifact.name}`}>
-                  Delete
-                </button>
+                <ActionButton plain icon={copied === url ? <Check fontSize="small" /> : <Link fontSize="small" />} label={copied === url ? 'Copied' : 'Copy link'} onClick={() => void copy(url)} tip="Copy the link (it opens without signing in)" />
+                <ActionButton plain icon={<Delete fontSize="small" />} label="Delete" onClick={() => void remove(artifact)} tip={`Delete ${artifact.name}`} aria-label={`Delete ${artifact.name}`} />
               </li>
             );
           })}

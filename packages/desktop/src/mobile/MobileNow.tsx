@@ -5,7 +5,8 @@
  * said and what runs under it, and Status / Pause / Resume within thumb's
  * reach; the sessions that finished since the user last looked; what runs
  * published for the user (deliverables and artifacts); then the timeline of
- * the day, by project. A disk running low is said at the top.
+ * the day, by project. A disk running low, and commits the server could update
+ * to, are said at the top.
  */
 import { goalStateLabel, type DashboardTask, type TaskStatusReport } from '@syndatis-agent/session-view';
 import React, { useState } from 'react';
@@ -17,6 +18,8 @@ import { diskAlert, useDiskStatus } from '../components/DiskSpaceAlert';
 import { usePermissionApprovals } from '../components/PermissionApprovals';
 import RecentArtifacts from '../components/RecentArtifacts';
 import RecentDeliverables from '../components/RecentDeliverables';
+import { updateNotice, useUpdateStatus } from '../components/UpdateNotice';
+import { useAppearance } from '../lib/appearance';
 import { KIND_LABELS, plainSummary, relativeTime, STATE_LABELS, taskLabel } from '../lib/dashboard-format';
 import { appendDictation, type SpeechBackend } from '../lib/speech';
 import type { CompletionNotifications } from '../lib/useCompletionNotifications';
@@ -39,6 +42,8 @@ export interface MobileNowProps {
   completions?: CompletionNotifications;
   /** Open the disk-space screen. Without it, a low disk is not mentioned. */
   onOpenDisk?: () => void;
+  /** Open the server-updates screen. Without it, new commits are not mentioned. */
+  onOpenUpdates?: () => void;
 }
 
 /** Finished sessions listed before "Show all". */
@@ -47,9 +52,11 @@ export const FINISHED_SHOWN = 3;
 /** Bring a section into view (a link would add a history entry, and Android's back would walk them). */
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage, completions, onOpenDisk }) => {
+export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage, completions, onOpenDisk, onOpenUpdates }) => {
   const { data, error, hours, setHours, refresh, busy, actionError, reports } = dashboard;
+  const { appearance } = useAppearance();
   const disk = diskAlert(useDiskStatus());
+  const updates = updateNotice(useUpdateStatus());
   const [reportFor, setReportFor] = useState<DashboardTask | null>(null);
   const [noteFor, setNoteFor] = useState<DashboardTask | null>(null);
   // Android's back closes a sheet, not the app.
@@ -152,7 +159,7 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
       <header className={styles.hero}>
         <div className={styles.heroTop}>
           <div className={styles.heroGrow}>
-            <span className={styles.eyebrow}>Syndatis</span>
+            <span className={styles.eyebrow}>{appearance.title}</span>
             <h1 className={styles.heroTitle}>Now</h1>
           </div>
           <button type="button" className={styles.round} onClick={() => void refresh()} aria-label="Refresh"><RefreshIcon /></button>
@@ -174,9 +181,14 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
         )}
         {!data && !error && <div className={styles.thinking}><span className={styles.spin} />Loading…</div>}
         {disk && onOpenDisk && (
-          <button type="button" className={styles.diskAlert} data-kind={disk.lowest ? 'low' : 'cleaning'} onClick={onOpenDisk} data-testid="m-disk-alert">
+          <button type="button" className={styles.serverNote} data-kind={disk.lowest ? 'low' : 'cleaning'} onClick={onOpenDisk} data-testid="m-disk-alert">
             <span>{disk.label}</span>
             {disk.lowest && <strong>{Math.floor(disk.lowest.freePercent)}%</strong>}
+          </button>
+        )}
+        {updates && onOpenUpdates && (
+          <button type="button" className={styles.serverNote} data-kind={updates.tone} onClick={onOpenUpdates} data-testid="m-update-notice">
+            <span>{updates.label}</span>
           </button>
         )}
 

@@ -691,6 +691,10 @@ Every one of those answers **503 with a readable reason** when the engine is
 unreachable, rather than an empty list: "nothing on file" and "could not ask"
 look identical in a tree and call for opposite reactions.
 
+Connected instances are a third reader: they get live global claims, and those
+of projects you choose, with local details taken out. Entries copied from one
+carry the tag `mesh` and the origin `mesh:<instance>`. See [mesh.md](mesh.md).
+
 ## Code map
 
 - `packages/core/src/services/knowledge/types.ts` — domain shapes and the

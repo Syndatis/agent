@@ -484,3 +484,11 @@ span.caret {
   align-items: center;
   font-size: 12px;
 }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .panel { font-size: 11.5px; }
+:global([data-density='compact']) .head { padding: 3px 4px 3px 8px; }
+:global([data-density='compact']) .scopes { padding: 3px 8px; }
+:global([data-density='compact']) .scroll { padding: 3px 4px 8px 2px; }
+:global([data-density='compact']) .row { padding: 1px 3px; }
+:global([data-density='compact']) .children { padding-left: 11px; }

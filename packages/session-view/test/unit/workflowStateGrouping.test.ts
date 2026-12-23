@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyEvent, initialState, isGroupVisible, type ViewState } from '../../src/transcript.js';
+import { applyEvent, initialState, isGroupVisible, visitedStates, type ViewState } from '../../src/transcript.js';
 
 let seq = 0;
 function ev(type: string, data: Record<string, unknown>, emitter = 'Workflow'): any {
@@ -56,6 +56,17 @@ describe('main-workflow state grouping', () => {
     ]);
     expect(isGroupVisible(state, 'workflow/only')).toBe(true);
     expect(isGroupVisible(state, 'workflow/only#1')).toBe(false);
+  });
+
+  it("lists the states the run itself went through, not its workers' or a sub-workflow's", () => {
+    const state = replay([
+      ev('agent_progress', { fromState: 'plan', toState: 'explore' }),
+      ev('agent_progress', { fromState: 'start', toState: 'work' }, 'explore__alpha'),
+      ev('agent_progress', { fromState: 'work', toState: 'done' }, 'explore__alpha'),
+      ev('agent_progress', { fromState: 'explore', toState: 'report' }),
+    ]);
+    expect([...visitedStates(state)]).toEqual(['explore', 'report']);
+    expect([...visitedStates(initialState())]).toEqual([]);
   });
 
   it('does not draw a box for the root container itself', () => {

@@ -11,6 +11,8 @@ Grants are fair across sessions, but a session id does not tell its agents apart
 
 Coding agents reaching the queue through the knowledge bridge carry no chain and keep the session-level behaviour.
 
+Commands from a connected instance ([mesh.md](mesh.md)) wait in the same queue. All of one instance's commands share the session id `mesh:<instance id>`, so they take turns with local sessions as one session would.
+
 # Hardware workload lifetime
 
 `hardware_queue` releases ordinary grants when their session's turn ends. A detached job needs a protected grant so cancellation, session deletion, reservation expiry or shutdown cannot give its hardware to another session before it stops.

@@ -9,6 +9,7 @@
     "core:default",
     "core:window:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-title",
     "core:app:default",
     "core:webview:default",
     "speech:default",

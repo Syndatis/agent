@@ -16,6 +16,20 @@
  * dedupe logic keeps that from double-rendering snapshot messages.
  */
 
+import AccountTree from '@mui/icons-material/AccountTree';
+import Checklist from '@mui/icons-material/Checklist';
+import Delete from '@mui/icons-material/Delete';
+import DriveFileMove from '@mui/icons-material/DriveFileMove';
+import Folder from '@mui/icons-material/Folder';
+import Inventory2 from '@mui/icons-material/Inventory2';
+import ManageSearch from '@mui/icons-material/ManageSearch';
+import Memory from '@mui/icons-material/Memory';
+import Output from '@mui/icons-material/Output';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import Psychology from '@mui/icons-material/Psychology';
+import RestartAlt from '@mui/icons-material/RestartAlt';
+import Stop from '@mui/icons-material/Stop';
+import SwapHoriz from '@mui/icons-material/SwapHoriz';
 import {
   applyEvent as applySharedEvent,
   describeToolCall,
@@ -80,6 +94,7 @@ import { layoutStorage } from '../lib/layout-storage';
 import { coerceWorkflowParams, missingWorkflowParams } from '../lib/workflow-params';
 
 
+import ActionButton from './ActionButton';
 import styles from './AgentSessionView.module.css';
 import AgentSettingsSwitcher, { type AgentSettings } from './AgentSettingsSwitcher';
 import ConnectionSwitcher, { type SwitchedConnection } from './ConnectionSwitcher';
@@ -1708,111 +1723,132 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         {/* The actions: they share the title's line while there is room and move to the next line together, to the right. */}
         <div className={styles.barActions}>
         {isWorkflow && workflowOutput && (
-          <button
+          <ActionButton
+            plain
+            icon={<Output fontSize="small" />}
+            label="Output"
             className={styles.barButton}
             onClick={() => setOutputModalOpen(true)}
-            title="View the workflow's final output (declared outputParameters)"
-          >
-            Output
-          </button>
+            tip="View the workflow's final output (declared outputParameters)"
+          />
         )}
         {showWorkflowView && (
-          <button
+          <ActionButton
+            plain
+            icon={<ManageSearch fontSize="small" />}
+            label={sidePanelOpen ? 'Hide Inspector' : 'Show Inspector'}
+            on={sidePanelOpen}
             className={styles.barButton}
             onClick={() => setSidePanelOpen((o) => !o)}
-            title="Toggle the workflow inspector (state, memory, params) on the right"
-          >
-            {sidePanelOpen ? 'Hide Inspector' : 'Show Inspector'}
-          </button>
+            tip="Toggle the workflow inspector (state, memory, params) on the right"
+          />
         )}
         {!dashboardChat && !showWorkflowView && hasDelegation && (
-          <button
+          <ActionButton
+            plain
+            icon={<AccountTree fontSize="small" />}
+            label="Outline"
+            on={outlineOpen}
             className={styles.barButton}
             onClick={() => setOutlineOpen((o) => !o)}
-            title="Show or hide the delegation tree"
-          >
-            Outline
-          </button>
+            tip="Show or hide the delegation tree"
+          />
         )}
-        {!dashboardChat && <button
+        {!dashboardChat && <ActionButton
+          plain
+          icon={<Checklist fontSize="small" />}
+          label={todoPanel === 'hidden'
+            ? `Show TODO${todo.snapshot?.counts.open ? ` (${todo.snapshot.counts.open})` : ''}`
+            : 'Hide TODO'}
+          detail={todoPanel === 'hidden' ? todo.snapshot?.counts.open || undefined : undefined}
+          on={todoPanel !== 'hidden'}
           className={styles.barButton}
           onClick={() => setTodoPanel(todoPanel === 'hidden' ? 'open' : 'hidden')}
           aria-pressed={todoPanel !== 'hidden'}
-          title={todoPanel === 'hidden'
+          tip={todoPanel === 'hidden'
             ? 'Show the TODO panel: the plan this session works from'
             : 'Hide the TODO panel. It stays hidden until you show it again.'}
-        >
-          {todoPanel === 'hidden'
-            ? `Show TODO${todo.snapshot?.counts.open ? ` (${todo.snapshot.counts.open})` : ''}`
-            : 'Hide TODO'}
-        </button>}
-        {!dashboardChat && <button
+        />}
+        {!dashboardChat && <ActionButton
+          plain
+          icon={<Psychology fontSize="small" />}
+          label={showReasoning ? 'Hide Reasoning' : 'Show Reasoning'}
+          on={showReasoning}
           className={styles.barButton}
           onClick={() => setShowReasoning(!showReasoning)}
-          title={showReasoning
+          tip={showReasoning
             ? 'Hide model reasoning content (the thinking indicator stays visible)'
             : 'Show model reasoning content'}
-        >
-          {showReasoning ? 'Hide Reasoning' : 'Show Reasoning'}
-        </button>}
+        />}
         {!dashboardChat && projectDir && (
-          <button
+          <ActionButton
+            plain
+            icon={<Folder fontSize="small" />}
+            label={folderViewOpen && !folderDeliverables ? 'Hide Files' : 'Show Files'}
+            on={folderViewOpen && !folderDeliverables}
             className={styles.barButton}
             onClick={() => toggleFolder(false)}
-            title="Toggle the project folder browser beside the chat"
-          >
-            {folderViewOpen && !folderDeliverables ? 'Hide Files' : 'Show Files'}
-          </button>
+            tip="Toggle the project folder browser beside the chat"
+          />
         )}
         {!dashboardChat && projectDir && (
-          <button
+          <ActionButton
+            plain
+            icon={<Inventory2 fontSize="small" />}
+            label={folderViewOpen && folderDeliverables
+              ? 'Hide Deliverables'
+              : `Deliverables${deliverableCount ? ` (${deliverableCount})` : ''}`}
+            detail={deliverableCount || undefined}
+            on={folderViewOpen && folderDeliverables}
             className={styles.barButton}
             onClick={() => toggleFolder(true)}
             aria-expanded={folderViewOpen && folderDeliverables}
             aria-controls={`${folderTabsId}-panel`}
-            title="Files the agents published for you (reports, pages, PDFs): preview them here, or copy a link that opens without signing in"
-          >
-            {folderViewOpen && folderDeliverables
-              ? 'Hide Deliverables'
-              : `Deliverables${deliverableCount ? ` (${deliverableCount})` : ''}`}
-          </button>
+            tip="Files the agents published for you (reports, pages, PDFs): preview them here, or copy a link that opens without signing in"
+          />
         )}
         {session.type === 'chat' && !session.metadata?.externalProvider && (() => {
           const connectionId = movedTo?.connectionId ?? (session.metadata as { connectionId?: string } | undefined)?.connectionId;
           const model = movedTo ? movedTo.model : session.metadata?.model;
           return (
-            <button
+            <ActionButton
+              plain
+              icon={<SwapHoriz fontSize="small" />}
+              label={switchingConnection ? 'Cancel Connection' : 'Change Connection'}
+              on={switchingConnection}
               className={styles.barButton}
               onClick={() => setSwitchingConnection((v) => !v)}
               disabled={dashboardChat?.restarting}
-              title={`Runs on ${connectionId ?? 'its connection'}${model ? ` · ${model}` : ''}. Move it to another connection, also while it runs.`}
-            >
-              {switchingConnection ? 'Cancel Connection' : 'Change Connection'}
-            </button>
+              tip={`Runs on ${connectionId ?? 'its connection'}${model ? ` · ${model}` : ''}. Move it to another connection, also while it runs.`}
+            />
           );
         })()}
         {agentProvider && (() => {
           const meta = (session.metadata ?? {}) as { model?: string; effort?: string };
           const label = runsOnLabel(agentProvider, agentSettings ? agentSettings.model : meta.model, agentSettings ? agentSettings.effort : meta.effort, agentCatalog);
           return (
-            <button
+            <ActionButton
+              plain
+              icon={<Memory fontSize="small" />}
+              label={changingAgentSettings ? 'Cancel Model' : label}
+              on={changingAgentSettings}
               className={styles.barButton}
               onClick={() => setChangingAgentSettings((v) => !v)}
               aria-expanded={changingAgentSettings}
-              title={`Runs on ${label}. Change the model or the effort; the change applies from the next turn.`}
-            >
-              {changingAgentSettings ? 'Cancel Model' : label}
-            </button>
+              tip={`Runs on ${label}. Change the model or the effort; the change applies from the next turn.`}
+            />
           );
         })()}
         {!dashboardChat && session.type === 'chat' && !session.metadata?.externalProvider && (
-          <button
+          <ActionButton
+            plain
+            icon={<DriveFileMove fontSize="small" />}
+            label={editingDir ? 'Cancel Dir' : 'Change Dir'}
+            on={editingDir}
             className={styles.barButton}
             onClick={() => { setDirDraft(projectDir ?? ''); setDirError(null); setEditingDir((v) => !v); }}
-            title={projectDir ? `Working directory: ${projectDir}` : 'Set the working directory for this chat'}
-          >
-            {editingDir ? 'Cancel Dir' : 'Change Dir'}
-          </button>
+            tip={projectDir ? `Working directory: ${projectDir}` : 'Set the working directory for this chat'}
+          />
         )}
         {(() => {
           // Workflow sessions: replace Interrupt with Resume whenever
@@ -1828,40 +1864,38 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           if (isWorkflow && !isLive) {
             const resumable = effectiveStatus !== 'completed';
             return (
-              <button
+              <ActionButton
+                plain
+                icon={<PlayArrow fontSize="small" />}
+                label="Resume"
                 className={styles.barButton}
                 onClick={handleResume}
                 disabled={!resumable}
-                title={
+                tip={
                   resumable
                     ? 'Resume the workflow from where it was last running'
                     : 'Completed workflows cannot be resumed'
                 }
-              >
-                Resume
-              </button>
+              />
             );
           }
           // Chat sessions interrupt via the send/stop button next to the
           // composer (see the input area), so no top-bar Interrupt here.
           if (session?.type === 'chat' && (!session.metadata?.externalProvider || !isLive)) return null;
           return (
-            <button className={styles.barButton} onClick={handleInterrupt} title="Interrupt">
-              Interrupt
-            </button>
+            <ActionButton plain icon={<Stop fontSize="small" />} label="Interrupt" className={styles.barButton} onClick={handleInterrupt} tip="Interrupt" />
           );
         })()}
         {dashboardChat ? (
-          <button type="button" className={styles.barButton} onClick={dashboardChat.restart} disabled={dashboardChat.restarting || switchingConnection}>
-            {dashboardChat.restarting ? 'Restarting…' : 'Restart chat'}
-          </button>
-        ) : <button
+          <ActionButton plain icon={<RestartAlt fontSize="small" />} label={dashboardChat.restarting ? 'Restarting…' : 'Restart chat'} className={styles.barButton} onClick={dashboardChat.restart} disabled={dashboardChat.restarting || switchingConnection} />
+        ) : <ActionButton
+          plain
+          icon={<Delete fontSize="small" />}
+          label="Delete"
           className={`${styles.barButton} ${styles.barButtonDanger}`}
           onClick={handleDelete}
-          title="Delete this session"
-        >
-          Delete
-        </button>}
+          tip="Delete this session"
+        />}
         </div>
       </div>
       {reflectionTarget && <ReflectionBanner target={reflectionTarget} onOpenSession={onOpenSession} />}

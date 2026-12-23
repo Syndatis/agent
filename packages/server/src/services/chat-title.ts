@@ -83,7 +83,7 @@ export class TitleGenerationError extends Error {
  * Mistral SDK puts the body after "Status 402\nBody: "), else the first line
  * of the error's message.
  */
-function providerErrorReason(err: unknown): { status?: number; reason: string } {
+export function providerErrorReason(err: unknown): { status?: number; reason: string } {
   const e = (err ?? {}) as { status?: unknown; statusCode?: unknown; body?: unknown; message?: unknown; error?: unknown };
   const status = Number(e.status ?? e.statusCode) || undefined;
   const message = typeof e.message === 'string' ? e.message : String(err);

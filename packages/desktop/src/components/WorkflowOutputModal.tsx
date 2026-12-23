@@ -48,35 +48,100 @@ interface WorkflowOutputModalProps {
 
 const stringify = (value: unknown): string => prettyJson(value);
 
-const CopyButton: React.FC<{ text: string; label?: string }> = ({ text, label }) => {
-  const [copied, setCopied] = useState(false);
+const CopyButton: React.FC<{ text: string; label?: string }> = ({ text, label = 'Copy' }) => {
+  const [said, setSaid] = useState('');
+  const copy = async () => {
+    // A page over plain HTTP on another machine has no clipboard at all.
+    try {
+      await navigator.clipboard.writeText(text);
+      setSaid('Copied');
+    } catch {
+      setSaid('Could not copy');
+    }
+    window.setTimeout(() => setSaid(''), 1500);
+  };
+  return <button type="button" className={styles.copyButton} onClick={() => void copy()}>{said || label}</button>;
+};
+
+type WorkflowOutput = Omit<WorkflowOutputModalProps, 'onClose'>;
+
+/** The success message plus every output as labelled sections; empty when the workflow declared none (raw is copied by itself). */
+function copyAllText({ output, successMessage }: WorkflowOutput): string {
+  const entries = Object.entries(output ?? {});
+  if (entries.length === 0) return '';
+  return [...(successMessage ? [successMessage] : []), ...entries.map(([k, v]) => `# ${k}\n\n${stringify(v)}`)].join('\n\n');
+}
+
+/** The buttons that go with {@link WorkflowOutputBody}; nothing for a run without declared outputs. */
+export const WorkflowOutputActions: React.FC<{ output: WorkflowOutput; showRaw: boolean; onShowRaw: (show: boolean) => void }> = ({ output, showRaw, onShowRaw }) => {
+  const all = copyAllText(output);
+  if (!all) return null;
   return (
-    <button
-      type="button"
-      className={styles.copyButton}
-      onClick={() => {
-        navigator.clipboard
-          .writeText(text)
-          .then(() => {
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-          })
-          .catch(() => {
-            /* clipboard blocked — ignore */
-          });
-      }}
-    >
-      {copied ? 'Copied' : (label ?? 'Copy')}
-    </button>
+    <>
+      <CopyButton text={all} label="Copy all" />
+      <button type="button" className={styles.toggleButton} onClick={() => onShowRaw(!showRaw)}>
+        {showRaw ? 'Hide raw' : 'Show raw'}
+      </button>
+    </>
   );
 };
 
-const WorkflowOutputModal: React.FC<WorkflowOutputModalProps> = ({
-  output,
-  successMessage,
-  raw,
-  onClose,
-}) => {
+/** What a run produced: its message, then a section per declared output, or the final state params. */
+export const WorkflowOutputBody: React.FC<WorkflowOutput & { showRaw?: boolean }> = ({ output, successMessage, raw, showRaw = false }) => {
+  const entries = Object.entries(output ?? {});
+  return (
+    <>
+      {successMessage && (
+        <div className={styles.successMessage}>{successMessage}</div>
+      )}
+      {entries.length > 0 ? (
+        <>
+          {entries.map(([key, value]) => {
+            const text = stringify(value);
+            return (
+              <section key={key} className={styles.section}>
+                <div className={styles.sectionHeader}>
+                  <span className={styles.sectionName}>{key}</span>
+                  <span className={styles.sectionMeta}>
+                    {text.length.toLocaleString()} chars
+                  </span>
+                  <CopyButton text={text} />
+                </div>
+                <pre className={styles.sectionBody}>{text || '(empty)'}</pre>
+              </section>
+            );
+          })}
+          {showRaw && (
+            <section className={styles.section}>
+              <div className={styles.sectionHeader}>
+                <span className={styles.sectionName}>__raw stateParams</span>
+                <CopyButton text={raw} />
+              </div>
+              <pre className={styles.sectionBody}>{raw}</pre>
+            </section>
+          )}
+        </>
+      ) : (
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <span className={styles.sectionName}>raw stateParams</span>
+            <span className={styles.sectionMeta}>
+              {raw.length.toLocaleString()} chars
+            </span>
+            <CopyButton text={raw} />
+          </div>
+          <p className={styles.fallbackNote}>
+            The workflow didn't declare an <code>outputParameters</code> contract,
+            so the full final state-params snapshot is shown verbatim below.
+          </p>
+          <pre className={styles.sectionBody}>{raw}</pre>
+        </section>
+      )}
+    </>
+  );
+};
+
+const WorkflowOutputModal: React.FC<WorkflowOutputModalProps> = ({ onClose, ...result }) => {
   const [showRaw, setShowRaw] = useState(false);
 
   React.useEffect(() => {
@@ -86,21 +151,6 @@ const WorkflowOutputModal: React.FC<WorkflowOutputModalProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-
-  const entries = output ? Object.entries(output) : [];
-  const hasStructured = entries.length > 0;
-
-  // Concatenated "copy all": the success message plus every output as
-  // labelled sections. Skipped for the raw fallback (raw is itself
-  // copyable in one click).
-  const copyAllText = (() => {
-    const parts: string[] = [];
-    if (successMessage) parts.push(successMessage);
-    for (const [k, v] of entries) {
-      parts.push(`# ${k}\n\n${stringify(v)}`);
-    }
-    return parts.join('\n\n');
-  })();
 
   return (
     <div className={styles.backdrop} onClick={onClose}>
@@ -113,18 +163,7 @@ const WorkflowOutputModal: React.FC<WorkflowOutputModalProps> = ({
         <div className={styles.header}>
           <span className={styles.title}>Workflow output</span>
           <div className={styles.headerActions}>
-            {hasStructured && (
-              <CopyButton text={copyAllText} label="Copy all" />
-            )}
-            {hasStructured && (
-              <button
-                type="button"
-                className={styles.toggleButton}
-                onClick={() => setShowRaw((v) => !v)}
-              >
-                {showRaw ? 'Hide raw' : 'Show raw'}
-              </button>
-            )}
+            <WorkflowOutputActions output={result} showRaw={showRaw} onShowRaw={setShowRaw} />
             <button
               type="button"
               className={styles.closeButton}
@@ -136,52 +175,7 @@ const WorkflowOutputModal: React.FC<WorkflowOutputModalProps> = ({
           </div>
         </div>
         <div className={styles.body}>
-          {successMessage && (
-            <div className={styles.successMessage}>{successMessage}</div>
-          )}
-          {hasStructured ? (
-            <>
-              {entries.map(([key, value]) => {
-                const text = stringify(value);
-                return (
-                  <section key={key} className={styles.section}>
-                    <div className={styles.sectionHeader}>
-                      <span className={styles.sectionName}>{key}</span>
-                      <span className={styles.sectionMeta}>
-                        {text.length.toLocaleString()} chars
-                      </span>
-                      <CopyButton text={text} />
-                    </div>
-                    <pre className={styles.sectionBody}>{text || '(empty)'}</pre>
-                  </section>
-                );
-              })}
-              {showRaw && (
-                <section className={styles.section}>
-                  <div className={styles.sectionHeader}>
-                    <span className={styles.sectionName}>__raw stateParams</span>
-                    <CopyButton text={raw} />
-                  </div>
-                  <pre className={styles.sectionBody}>{raw}</pre>
-                </section>
-              )}
-            </>
-          ) : (
-            <section className={styles.section}>
-              <div className={styles.sectionHeader}>
-                <span className={styles.sectionName}>raw stateParams</span>
-                <span className={styles.sectionMeta}>
-                  {raw.length.toLocaleString()} chars
-                </span>
-                <CopyButton text={raw} />
-              </div>
-              <p className={styles.fallbackNote}>
-                The workflow didn't declare an <code>outputParameters</code> contract,
-                so the full final state-params snapshot is shown verbatim below.
-              </p>
-              <pre className={styles.sectionBody}>{raw}</pre>
-            </section>
-          )}
+          <WorkflowOutputBody {...result} showRaw={showRaw} />
         </div>
       </div>
     </div>

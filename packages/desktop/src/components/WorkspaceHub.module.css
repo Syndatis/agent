@@ -38,7 +38,7 @@
 .hub .primary:hover, .modal .primary:hover { background: var(--primary-hover); }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .metrics > div { background: var(--bg-primary); padding: 8px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); box-shadow: var(--shadow-sm); display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.metrics strong { font-size: var(--fs-xl); font-weight: 700; line-height: 1.2; color: var(--secondary); font-variant-numeric: tabular-nums; }
+.metrics strong { font-size: var(--fs-xl); font-weight: 700; line-height: 1.2; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .metrics span { font-size: var(--fs-xs); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .statusPanel { padding: 10px 14px; background: var(--bg-primary); border: 1px solid var(--border-color); border-left: 3px solid var(--primary); border-radius: var(--radius-md); box-shadow: var(--shadow-sm); }
 .statusPanel p { margin: 6px 0; }
@@ -81,7 +81,7 @@
 .sessionSize { flex: 0 0 auto; min-width: 18px; padding: 2px 6px; border-radius: var(--radius-pill); background: var(--bg-tertiary); color: var(--text-secondary); font-size: 11px; font-weight: 700; text-align: center; }
 .sessionTop strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sessionTop time { font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
-.provider { font-size: 10px; font-weight: 700; color: var(--secondary); text-transform: uppercase; letter-spacing: .3px; min-width: 72px; }
+.provider { font-size: 10px; font-weight: 700; color: var(--text-strong); text-transform: uppercase; letter-spacing: .3px; min-width: 72px; }
 .session p { color: var(--text-secondary); font-size: var(--fs-sm); margin: 3px 0 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .session small { color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
 .empty { text-align: center; padding: 24px; border: 1px dashed var(--border-hover); border-radius: var(--radius-md); background: var(--bg-primary); }
@@ -101,3 +101,18 @@
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 1100px) { .overview { padding: 14px 16px; } .header { padding: 10px 16px; } .sessionTop { flex-wrap: wrap; } .sessionTop strong { flex-basis: 55%; } .titleRow { flex-direction: column; align-items: stretch; } /* The actions now sit at the left, so the menu opens rightwards from them. */ .connectionMenu { right: auto; left: 0; } }
 @media (max-width: 780px) { .overview { overflow: visible; grid-template-columns: minmax(0, 1fr); } .overview > .statusPanel { grid-column: 1 / -1; } .header { flex-direction: column; align-items: flex-start; } .metrics { grid-template-columns: repeat(2, 1fr); } .metrics > div { flex-direction: column; gap: 2px; } .fields { grid-template-columns: 1fr; } .activity input { min-width: 0; flex: 1; } }
+
+/* Compact density: only what is not sized by the tokens in index.css. */
+:global([data-density='compact']) .header { padding: 4px 12px; }
+:global([data-density='compact']) .hub h1 { font-size: 15px; margin: 0; }
+:global([data-density='compact']) .overview { padding: 8px 12px; gap: 8px; }
+:global([data-density='compact']) .hub p { line-height: 1.35; }
+:global([data-density='compact']) .sectionHeading { margin-bottom: 4px; }
+:global([data-density='compact']) .metrics > div { padding: 3px 8px; }
+:global([data-density='compact']) .statusPanel { padding: 5px 9px; }
+:global([data-density='compact']) .statusPanel p { margin: 3px 0; }
+:global([data-density='compact']) .taskCard { padding: 5px 8px; }
+:global([data-density='compact']) .taskCard footer { padding-top: 4px; }
+:global([data-density='compact']) .taskCard footer button { min-height: 22px; }
+:global([data-density='compact']) .sessionList .session { padding: 3px 10px 3px calc(10px + var(--session-depth, 0) * 16px); }
+:global([data-density='compact']) .titleActions .newChatMore { padding: 0 6px; min-width: 22px; }

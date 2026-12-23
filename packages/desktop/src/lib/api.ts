@@ -21,8 +21,10 @@ import {
   SyndatisClient as SharedSyndatisClient,
   TERMINAL_SSE_STATUSES,
   waitForNewBoot,
+  type ColorProfileInput,
   type DiskConfigPatch,
   type ModelProvider,
+  type PaletteRequest,
   type RecordUpdates,
   type RequestOptions,
   type UpdateConfigPatch,
@@ -512,6 +514,17 @@ export const startAgentLogin = (id: string) => sharedClient.startAgentLogin(id);
 export const getAgentLogin = (id: string, loginId: string) => sharedClient.getAgentLogin(id, loginId);
 export const cancelAgentLogin = (id: string, loginId: string) => sharedClient.cancelAgentLogin(id, loginId);
 
+// ---- appearance ----
+
+export const getAppearance = () => sharedClient.getAppearance();
+/** Rename the instance (a blank title restores the default) or switch its color profile. */
+export const updateAppearance = (changes: { title?: string; activeProfile?: string }) => sharedClient.updateAppearance(changes);
+export const addColorProfile = (profile: ColorProfileInput, activate = false) => sharedClient.addColorProfile(profile, activate);
+export const updateColorProfile = (id: string, profile: ColorProfileInput) => sharedClient.updateColorProfile(id, profile);
+export const deleteColorProfile = (id: string) => sharedClient.deleteColorProfile(id);
+/** Ask the default native connection's model for palettes that fit a description. */
+export const proposePalettes = (request: PaletteRequest, signal?: AbortSignal) => sharedClient.proposePalettes(request, signal);
+
 // ---- disk space ----
 
 export const getDiskStatus = () => sharedClient.getDiskStatus();
@@ -519,6 +532,26 @@ export const getDiskStatus = () => sharedClient.getDiskStatus();
 export const saveDiskSettings = (patch: DiskConfigPatch) => sharedClient.saveDiskSettings(patch);
 /** Start a disk cleanup now, of `device` or of the fullest disk. */
 export const startDiskCleanup = (device?: string) => sharedClient.startDiskCleanup(device);
+
+// ---- the mesh of connected instances ----
+
+export const mesh = {
+  status: () => sharedClient.getMeshStatus(),
+  saveSettings: (...args: Parameters<typeof sharedClient.saveMeshSettings>) => sharedClient.saveMeshSettings(...args),
+  addPeer: (...args: Parameters<typeof sharedClient.addMeshPeer>) => sharedClient.addMeshPeer(...args),
+  updatePeer: (...args: Parameters<typeof sharedClient.updateMeshPeer>) => sharedClient.updateMeshPeer(...args),
+  reconnectPeer: (id: string) => sharedClient.reconnectMeshPeer(id),
+  removePeer: (id: string) => sharedClient.removeMeshPeer(id),
+  updateNode: (...args: Parameters<typeof sharedClient.updateMeshNode>) => sharedClient.updateMeshNode(...args),
+  catalog: (node: string) => sharedClient.getMeshCatalog(node),
+  query: (...args: Parameters<typeof sharedClient.queryMeshKnowledge>) => sharedClient.queryMeshKnowledge(...args),
+  fetch: (...args: Parameters<typeof sharedClient.fetchMeshKnowledge>) => sharedClient.fetchMeshKnowledge(...args),
+  startJob: (...args: Parameters<typeof sharedClient.startMeshJob>) => sharedClient.startMeshJob(...args),
+  job: (...args: Parameters<typeof sharedClient.getMeshJob>) => sharedClient.getMeshJob(...args),
+  cancelJob: (node: string, job: string) => sharedClient.cancelMeshJob(node, job),
+  localJob: (job: string) => sharedClient.getLocalMeshJob(job),
+  cancelLocalJob: (job: string) => sharedClient.cancelLocalMeshJob(job),
+};
 
 // ---- updates from the upstream repository ----
 

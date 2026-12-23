@@ -111,21 +111,21 @@
 }
 
 .messageUser {
-  background: #1f6feb22;
+  background: var(--bg-user-bubble);
   border-left: 3px solid var(--primary);
 }
 
 .messageAssistant {
   background: var(--bg-secondary);
-  border-left: 3px solid #6e7681;
+  border-left: 3px solid var(--border-strong);
 }
 
 .messageSystem {
   background: var(--bg-secondary);
-  color: #8b949e;
+  color: var(--text-muted);
   font-style: italic;
   font-size: var(--fs-sm);
-  border-left: 3px solid #3a414c;
+  border-left: 3px solid var(--border-hover);
 }
 
 .messageError {
@@ -160,7 +160,7 @@
 .composer textarea:focus {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 15%, transparent);
 }
 
 .validationBanner {
@@ -186,7 +186,7 @@
 .graphContainer {
   flex: 1;
   position: relative;
-  background: #161a20;
+  background: var(--bg-app);
 }
 
 .modal {
@@ -195,7 +195,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--bg-overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -251,7 +251,7 @@
 .field textarea:focus,
 .field select:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 15%, transparent);
 }
 
 .modalActions {

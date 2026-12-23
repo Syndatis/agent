@@ -23,6 +23,8 @@ export interface RunCommandOptions {
     signal?: AbortSignal;
     /** Each stream keeps its first and last half of this many characters (default 256K). */
     maxOutputChars?: number;
+    /** Called with each piece of output as it comes. */
+    onOutput?: (text: string) => void;
 }
 
 export interface StreamOutput {
@@ -188,8 +190,8 @@ export function runCommand(options: RunCommandOptions): Promise<RunCommandResult
         // Decoding on the stream keeps a character split across two chunks whole.
         child.stdout?.setEncoding('utf8');
         child.stderr?.setEncoding('utf8');
-        child.stdout?.on('data', (chunk: string) => stdout.push(chunk));
-        child.stderr?.on('data', (chunk: string) => stderr.push(chunk));
+        child.stdout?.on('data', (chunk: string) => { stdout.push(chunk); options.onOutput?.(chunk); });
+        child.stderr?.on('data', (chunk: string) => { stderr.push(chunk); options.onOutput?.(chunk); });
         child.on('error', (error) => {
             cleanUp();
             resolve(finish({ exitCode: null, signal: null, stoppedBy: null, spawnError: error.message }));

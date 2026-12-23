@@ -88,9 +88,9 @@ const SideRouteEdge: React.FC<EdgeProps> = ({
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${d.laneX}px, ${labelY}px)`,
               fontSize: '10px',
-              color: '#52616b',
-              background: '#ffffff',
-              border: '1px solid #e1e6eb',
+              color: 'var(--text-secondary)',
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-color)',
               padding: '1px 4px',
               borderRadius: '3px',
               pointerEvents: 'all',
@@ -119,7 +119,7 @@ interface WorkflowGraphViewProps {
 
 /** Edge strokes by kind of edge, idle and leaving the active state. */
 const EDGE_STROKES: Record<OutgoingEdge['source'], { idle: string; active: string }> = {
-  transition: { idle: '#4a5568', active: '#48bb78' },
+  transition: { idle: 'var(--text-secondary)', active: '#48bb78' },
   option: { idle: '#48bb78', active: '#68d391' },
   targetState: { idle: '#ed64a6', active: '#f687b3' },
   foreachRepeat: { idle: '#9f7aea', active: '#b794f4' },
@@ -326,6 +326,7 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
             >
               <div className={styles.nodeHeader}>
                 <span className={styles.nodeName}>{state.name}</span>
+                {isVisited && !isActive && <span className={styles.checkmark}>&#10003;</span>}
                 <span
                   className={styles.typeBadge}
                   style={{ backgroundColor: typeColor }}
@@ -339,12 +340,11 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
                   {String(state.description).length > 60 ? '…' : ''}
                 </div>
               )}
-              {isVisited && !isActive && <div className={styles.checkmark}>&#10003;</div>}
             </div>
           ),
         },
         style: {
-          background: isActive ? '#ecf7f0' : '#ffffff',
+          background: isActive ? 'var(--success-bg)' : 'var(--bg-primary)',
           border: `${isActive ? '3px' : '2px'} solid ${isActive ? '#48bb78' : typeColor}`,
           borderRadius: '8px',
           padding: 0,
@@ -503,8 +503,8 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
             ...(e.dashed ? { strokeDasharray: '3,3' } : {}),
           },
           markerEnd: arrow(e.stroke),
-          labelStyle: { fontSize: '10px', fill: '#52616b' },
-          labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 },
+          labelStyle: { fontSize: '10px', fill: 'var(--text-secondary)' },
+          labelBgStyle: { fill: 'var(--bg-primary)', fillOpacity: 0.9 },
         };
       }
 
@@ -540,8 +540,8 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
           ...(e.dashed ? { strokeDasharray: '3,3' } : {}),
         },
         markerEnd: arrow(e.stroke),
-        labelStyle: { fontSize: '10px', fill: '#52616b' },
-        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 },
+        labelStyle: { fontSize: '10px', fill: 'var(--text-secondary)' },
+        labelBgStyle: { fill: 'var(--bg-primary)', fillOpacity: 0.9 },
       };
     });
 
@@ -598,7 +598,7 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
         maxZoom={2}
         onNodeClick={onStateClick ? (_e, node) => onStateClick(node.id) : undefined}
       >
-        <Background color="#c5cdd5" gap={20} />
+        <Background color="var(--border-hover)" gap={20} />
         <Controls showInteractive={false} />
       </ReactFlow>
     </div>

@@ -1,3 +1,12 @@
+import Add from '@mui/icons-material/Add';
+import AddComment from '@mui/icons-material/AddComment';
+import Archive from '@mui/icons-material/Archive';
+import Edit from '@mui/icons-material/Edit';
+import EditNote from '@mui/icons-material/EditNote';
+import FilterListOff from '@mui/icons-material/FilterListOff';
+import Refresh from '@mui/icons-material/Refresh';
+import RocketLaunch from '@mui/icons-material/RocketLaunch';
+import Unarchive from '@mui/icons-material/Unarchive';
 import type { ConnectionConfig } from '@syndatis-agent/core/types';
 import { isAgentProvider, isConnectionActive, isLLMProvider, usableTextConnections } from '@syndatis-agent/core/types/connection';
 import type { CodingProvider, ExecutionSettings, TaskExecutor, WorkStatus, WorkspaceActivity } from '@syndatis-agent/session-view';
@@ -11,6 +20,7 @@ import {
   sendSessionMessage, setProjectArchived, setProjectDirectory, setProjectRestricted, setTaskArchived, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
+import { useAppearance } from '../lib/appearance';
 import { KIND_LABELS } from '../lib/dashboard-format';
 import {
   buildSessionTree,
@@ -19,6 +29,7 @@ import {
 } from '../lib/session-tree';
 import { GENERAL_PROJECT_ID, defaultTaskId } from '../lib/workspace-scope';
 
+import ActionButton from './ActionButton';
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionSelector from './ExecutionSelector';
 import loadingStyles from './Loading.module.css';
@@ -58,6 +69,7 @@ function Badge({ status }: { status: string }) {
 }
 
 export default function WorkspaceHub({ onOpenSession, projectId: selectedProjectId, onNewChat, onScopesChanged }: Props) {
+  const { appearance } = useAppearance();
   const [data, setData] = useState<WorkspaceOverviewData>();
   /** The project `data` was loaded for ('' = every project); another project's data reads as still loading. */
   const [dataProjectId, setDataProjectId] = useState<string>();
@@ -249,7 +261,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
 
   return <section className={styles.hub} aria-label="Workspace">
     <header className={styles.header}>
-      <div><span className={styles.eyebrow}>SYNDATIS WORKSPACE</span><h1>{project?.name ?? (projectId ? '\u00a0' : 'All projects')}{project?.archived && <>{' '}<span className={styles.archivedTag}>archived</span></>}</h1></div>
+      <div><span className={styles.eyebrow}>{appearance.title === appearance.defaultTitle ? 'SYNDATIS WORKSPACE' : appearance.title}</span><h1>{project?.name ?? (projectId ? '\u00a0' : 'All projects')}{project?.archived && <>{' '}<span className={styles.archivedTag}>archived</span></>}</h1></div>
       <label className={styles.archive}><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Include archived</label>
     </header>
     {error && <div role="alert" className={styles.error}>{error} <button onClick={() => void refresh()}>Retry</button></div>}
@@ -265,7 +277,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
             closeConnectionMenu();
             menuTriggerRef.current?.focus();
           }}>
-            <button onClick={() => onNewChat(chatScope)}>New chat</button>
+            <ActionButton plain icon={<AddComment fontSize="small" />} label="New chat" onClick={() => onNewChat(chatScope)} />
             <button
               type="button"
               className={styles.newChatMore}
@@ -292,7 +304,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
               })}
             </ul>}
           </div>}
-          <button className={styles.primary} onClick={() => setLaunching(true)}>New task</button>
+          <ActionButton plain icon={<RocketLaunch fontSize="small" />} label="New task" className={styles.primary} onClick={() => setLaunching(true)} />
         </div>
       </div>
       <div className={styles.metrics}>
@@ -303,8 +315,8 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
       </div>
       {project && <section className={styles.statusPanel}>
         <div className={styles.sectionHeading}><h3>Project status</h3><div>
-          <button onClick={() => setEditing({ kind: 'projects', item: project })}>Update status</button>
-          {!project.builtin && <button disabled={archiving === project.id} title={archiveHint} onClick={() => void saveArchived('project', project.id, !project.archived)}>{project.archived ? 'Unarchive project' : 'Archive project'}</button>}
+          <ActionButton plain icon={<EditNote fontSize="small" />} label="Update status" onClick={() => setEditing({ kind: 'projects', item: project })} />
+          {!project.builtin && <ActionButton plain icon={project.archived ? <Unarchive fontSize="small" /> : <Archive fontSize="small" />} label={project.archived ? 'Unarchive project' : 'Archive project'} disabled={archiving === project.id} tip={archiveHint} onClick={() => void saveArchived('project', project.id, !project.archived)} />}
         </div></div>
         <Badge status={project.status ?? 'untracked'} /><p>{project.statusNote || 'No status note yet. Record the outcome, evidence, or current blocker here.'}</p>
         {project.nextStep && <p><strong>Next step</strong> {project.nextStep}</p>}
@@ -313,7 +325,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
       </section>}
       {project && <section className={styles.statusPanel}>
         <div className={styles.sectionHeading}><h3>Project directory</h3>
-          {!editingDir && <button onClick={() => { setDirDraft(project.defaultDirectory ?? ''); setEditingDir(true); }}>{project.defaultDirectory ? 'Change' : 'Set directory'}</button>}
+          {!editingDir && <ActionButton plain icon={<Edit fontSize="small" />} label={project.defaultDirectory ? 'Change' : 'Set directory'} onClick={() => { setDirDraft(project.defaultDirectory ?? ''); setEditingDir(true); }} />}
         </div>
         {editingDir
           ? <div className={styles.dirEditor}>
@@ -347,14 +359,14 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
         <small>Applies to session_send_message, from a chat, a workflow or a coding agent.</small>
       </section>}
       {project && <section>
-        <div className={styles.sectionHeading}><h3>Tasks</h3><div><button onClick={() => setTaskId('')} disabled={!taskId}>Show all sessions</button><button onClick={() => setCreatingTask(true)}>+ New task</button></div></div>
+        <div className={styles.sectionHeading}><h3>Tasks</h3><div><ActionButton plain icon={<FilterListOff fontSize="small" />} label="Show all sessions" onClick={() => setTaskId('')} disabled={!taskId} /><ActionButton plain icon={<Add fontSize="small" />} label="+ New task" onClick={() => setCreatingTask(true)} /></div></div>
         <div className={styles.taskGrid}>{tasks.map((task) => {
           const activity = data?.sessions.filter((s) => s.taskId === task.id) ?? [];
           return <article key={task.id} className={`${styles.taskCard} ${taskId === task.id ? styles.selected : ''}`}>
             <div className={styles.sectionHeading}><button className={styles.taskName} onClick={() => setTaskId(task.id)}>{task.name}{task.archived && <>{' '}<span className={styles.archivedTag}>archived</span></>}</button><Badge status={task.status ?? 'untracked'} /></div>
             <p>{task.statusNote || task.description || 'No status recorded yet.'}</p>
             {task.nextStep && <small>Next: {task.nextStep}</small>}
-            <footer><button onClick={() => setTaskId(task.id)}>{activity.length} sessions · {activity.filter(busy).length} active</button><div>{onNewChat && <button onClick={() => onNewChat({ projectId: task.projectId, taskId: task.id })} title={`New chat about ${task.name}`}>Chat</button>}<button onClick={() => setEditing({ kind: 'tasks', item: task })}>Update</button>{!task.builtin && <button disabled={archiving === task.id} title={archiveHint} onClick={() => void saveArchived('task', task.id, !task.archived)}>{task.archived ? 'Unarchive' : 'Archive'}</button>}</div></footer>
+            <footer><button onClick={() => setTaskId(task.id)}>{activity.length} sessions · {activity.filter(busy).length} active</button><div>{onNewChat && <ActionButton plain icon={<AddComment fontSize="small" />} label="Chat" onClick={() => onNewChat({ projectId: task.projectId, taskId: task.id })} tip={`New chat about ${task.name}`} />}<ActionButton plain icon={<EditNote fontSize="small" />} label="Update" onClick={() => setEditing({ kind: 'tasks', item: task })} />{!task.builtin && <ActionButton plain icon={task.archived ? <Unarchive fontSize="small" /> : <Archive fontSize="small" />} label={task.archived ? 'Unarchive' : 'Archive'} disabled={archiving === task.id} tip={archiveHint} onClick={() => void saveArchived('task', task.id, !task.archived)} />}</div></footer>
           </article>;
         })}</div>
       </section>}
@@ -376,7 +388,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
         {sessionRoots.length > sessionLimit && <button onClick={() => setSessionLimit((limit) => limit + 100)}>Show more sessions ({sessionRoots.length - sessionLimit} remaining)</button>}
         {data?.historyMayBeTruncated && <p className={styles.caption}>Showing up to {data.historyLimits.chats} saved chats and {data.historyLimits.workflows} workflow runs, plus live sessions.</p>}
       </section>
-      <footer className={styles.refresh}>Refreshes every 5 seconds · {data ? `Updated ${formatTime(data.generatedAt)}` : 'Connecting…'} <button onClick={() => void refresh()}>Refresh now</button></footer>
+      <footer className={styles.refresh}>Refreshes every 5 seconds · {data ? `Updated ${formatTime(data.generatedAt)}` : 'Connecting…'} <ActionButton plain icon={<Refresh fontSize="small" />} label="Refresh now" onClick={() => void refresh()} /></footer>
     </main>
     {launching && <CodingLaunch projects={projects} projectId={projectId} taskId={taskId} onClose={() => setLaunching(false)} onCreated={(id) => { setLaunching(false); onOpenSession(id); }} />}
     {creatingTask && <CreateTask projectId={projectId} onClose={() => setCreatingTask(false)} onCreated={async (id) => { setTaskId(id); setCreatingTask(false); await refresh(); }} />}

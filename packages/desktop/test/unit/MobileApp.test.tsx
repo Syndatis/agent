@@ -3,12 +3,12 @@
  *
  * The phone's shell: it opens on Now, switches tabs, badges the tasks that
  * need the user, and asks for the browser's speech engine only when the user
- * opted in. A low disk is said on Now and opens the disk screen; Settings
+ * opted in. A low disk and new commits are said on Now and open their screens; Settings
  * opens the desktop's editors as screens; Projects lists the projects and
  * opens a project's page, whose back button and Android's back gesture both
  * return to what was open before.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,6 +37,12 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
       { id: 's_default', kind: 'chat', title: 'Plan the release', projectId: 'rpg', taskId: 'rpg:default', status: 'idle', updatedAt: '2026-11-16 10:00:00', summary: '' },
     ],
   })),
+  createProject: vi.fn(async (name: string) => ({ id: 'new', name })),
+  setProjectArchived: vi.fn(async () => undefined),
+  getUpdateStatus: vi.fn(async () => ({
+    enabled: true, config: { watch: true, autoUpdate: false, checkMinutes: 30, repository: 'example/agent', branch: 'main' },
+    running: 'a', checkout: 'a', upstream: 'c', behind: 2, commits: [], waitingFor: 0,
+  })),
   getPersonas: vi.fn(async () => []),
   getDefaultConnectionId: vi.fn(async () => null),
   listWorkflows: vi.fn(async () => []),
@@ -50,7 +56,8 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
 }));
 
 // Imported after vi.mock above so the shell picks up the mocks.
-import { getDashboard, getProjectOverview, listProjects, type ProjectWithTasks } from '../../src/lib/api';
+import { createProject, getDashboard, getProjectOverview, listProjects, setProjectArchived, type ProjectWithTasks } from '../../src/lib/api';
+import { acceptAppearance, getAppearanceState } from '../../src/lib/appearance';
 import { noSpeech } from '../../src/lib/speech';
 import { notificationStorageKey } from '../../src/lib/useCompletionNotifications';
 import { MobileApp } from '../../src/mobile/MobileApp';
@@ -109,8 +116,35 @@ describe('MobileApp', () => {
     expect(alert.textContent).toContain('Disk space low: / has 3.0% free');
     fireEvent.click(alert);
     expect(await screen.findByTestId('m-manage-disk')).toBeTruthy();
+    // The panel is the screen itself, not a dialog over an empty one.
+    expect(await screen.findByRole('region', { name: 'Disk space' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(await screen.findByTestId('mobile-now')).toBeTruthy();
+  });
+
+  it('says new commits on Now and opens the updates screen from there', async () => {
+    render(<MobileApp detectSpeech={async () => noSpeech} />);
+    const notice = await screen.findByTestId('m-update-notice');
+    expect(notice.textContent).toBe('2 new commits upstream');
+    fireEvent.click(notice);
+    expect(await screen.findByRole('region', { name: 'Server updates' })).toBeTruthy();
+  });
+
+  it('names the instance above every tab once it has a title of its own', async () => {
+    const { appearance } = getAppearanceState();
+    acceptAppearance({ ...appearance, title: 'Lab' });
+    try {
+      render(<MobileApp detectSpeech={async () => noSpeech} />);
+      for (const [tab, screenId] of [['Projects', 'mobile-projects'], ['Sessions', 'mobile-sessions'], ['Settings', 'mobile-settings']]) {
+        fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${tab}`) }));
+        expect((await screen.findByTestId(screenId)).querySelector('header')?.textContent).toBe(`Lab${tab}`);
+      }
+      act(() => acceptAppearance(appearance));
+      expect(screen.getByTestId('mobile-settings').querySelector('header')?.textContent).toBe('Settings');
+    } finally {
+      acceptAppearance(appearance);
+    }
   });
 
   it("opens the desktop's editors from Settings, and every project's overview from Sessions", async () => {
@@ -118,7 +152,7 @@ describe('MobileApp', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
     const manage = await screen.findByTestId('m-manage');
     expect(Array.from(manage.querySelectorAll('button')).map((b) => b.firstChild?.textContent)).toEqual([
-      'Permission settings', 'Connections', 'Personas', 'MCP servers', 'Workflow editor', 'Disk space', 'Server updates', 'Self-improvement',
+      'Permission settings', 'Connections', 'Personas', 'MCP servers', 'Workflow editor', 'Appearance', 'Disk space', 'Mesh', 'Server updates', 'Self-improvement',
     ]);
     fireEvent.click(screen.getByRole('button', { name: /^Connections/ }));
     expect(await screen.findByTestId('m-manage-connections')).toBeTruthy();
@@ -143,6 +177,22 @@ describe('MobileApp', () => {
       // Archived projects are left out; the dashboard's task that needs the user is counted on General.
       expect(cards.map((c) => c.querySelector('button')?.textContent)).toEqual(['General1 needs you', 'RPG engine/home/me/rpg']);
       expect(screen.getByRole('button', { name: 'Combat' })).toBeTruthy();
+
+      // Shown on request, and restored from its page.
+      fireEvent.click(screen.getByRole('button', { name: 'Show archived (1)' }));
+      fireEvent.click(screen.getByRole('button', { name: /^Old thing/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Restore' }));
+      await waitFor(() => expect(setProjectArchived).toHaveBeenCalledWith('old', false));
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+      // A new project opens on its page.
+      fireEvent.click(await screen.findByRole('button', { name: 'New project' }));
+      fireEvent.change(screen.getByLabelText('Name of the new project'), { target: { value: ' Atlas ' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      await screen.findByTestId('mobile-project');
+      expect(createProject).toHaveBeenCalledWith('Atlas', undefined, undefined);
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      await screen.findByTestId('mobile-projects');
 
       fireEvent.click(screen.getByRole('button', { name: /^RPG engine/ }));
       await screen.findByTestId('mobile-project');

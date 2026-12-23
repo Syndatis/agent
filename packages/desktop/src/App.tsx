@@ -25,6 +25,7 @@ import {
   type ConnectionConfig,
   type WorkspaceScope,
 } from './lib/api';
+import { loadAppearance, startAppearance } from './lib/appearance';
 import { initialViewFromLinks, readProjectLink, readSessionLink, updateDashboardLink, updateProjectLink, updateSessionLink } from './lib/session-links';
 import { isTauriMobile, resolveSurface } from './lib/surface';
 import MobileApp from './mobile/MobileApp';
@@ -51,7 +52,11 @@ type FirstRunState = 'checking' | 'needed' | 'ready';
 
 export function App() {
   // Decided once per load: the phone shell or the desktop one.
-  const [surface] = useState(resolveSurface);
+  const [surface] = useState(() => {
+    const resolved = resolveSurface();
+    startAppearance(resolved);
+    return resolved;
+  });
   const [firstRun, setFirstRun] = useState<FirstRunState>(() => {
     if (isTauriDesktop() || hasStoredServerUrl()) return 'ready';
     // The phone has no same-origin server to probe: the shell answers every
@@ -140,6 +145,15 @@ export function App() {
       cancelled = true;
     };
   }, [firstRun]);
+
+  // The title and colors belong to the instance: another window may have changed them.
+  useEffect(() => {
+    if (!authReady) return undefined;
+    void loadAppearance();
+    const onVisible = () => { if (document.visibilityState === 'visible') void loadAppearance(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [authReady]);
 
   const handleOpenSession = useCallback((sessionId: string) => {
     setActiveSessionId(sessionId);
