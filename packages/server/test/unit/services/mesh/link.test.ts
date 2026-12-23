@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
+import { hkdfSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createHttps } from 'node:https';
 import { type AddressInfo, connect as connectTcp, createServer as createTcp } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import tls from 'node:tls';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -84,6 +86,48 @@ describe('a mesh link', () => {
     out.send({ t: 'x' });
     await vi.waitFor(() => expect(frames).toEqual([{ t: 'x' }]));
     out.close('x');
+  });
+
+  // Node's HTTP server leaves its sockets half open, so a caller that hangs up is an 'end' without a 'close'.
+  it.each(['before TLS', 'before its hello', 'once connected'])('lets go of a caller that hangs up %s', async (stage) => {
+    const server = createServer();
+    const { accepted, port } = await listener(server);
+    let gone: Promise<unknown>;
+    if (stage === 'once connected') {
+      const ends: Array<() => void> = [];
+      const proxy = createTcp({ allowHalfOpen: true }, (from) => {
+        const to = connectTcp({ port, host: '127.0.0.1', allowHalfOpen: true });
+        from.on('data', (chunk) => to.write(chunk)).on('error', () => {});
+        to.on('data', (chunk) => from.write(chunk)).on('error', () => {});
+        ends.push(() => to.end());
+        cleanup.push(() => { from.destroy(); to.destroy(); });
+      });
+      await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+      cleanup.push(() => proxy.close());
+      await dialMesh(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, KEY, self('dialler'));
+      const link = await accepted[0];
+      gone = new Promise<void>((resolve) => link.listen(() => {}, () => resolve()));
+      ends[0]();
+    } else {
+      const raw = connectTcp({ port, host: '127.0.0.1', allowHalfOpen: true });
+      cleanup.push(() => raw.destroy());
+      raw.on('error', () => {}).write('GET /api/mesh/link HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: syndatis-mesh\r\n\r\n');
+      await new Promise((resolve) => raw.once('data', resolve));
+      if (stage === 'before TLS') raw.end();
+      else {
+        const psk = Buffer.from(hkdfSync('sha256', KEY, 'syndatis-mesh', 'psk v1', 32));
+        const secured = tls.connect({
+          socket: raw, ciphers: 'ECDHE-PSK-CHACHA20-POLY1305', minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2',
+          checkServerIdentity: () => undefined, pskCallback: () => ({ psk, identity: pskIdentity(KEY) }),
+        });
+        secured.on('error', () => {});
+        await new Promise((resolve) => secured.once('secureConnect', resolve));
+        secured.end();
+      }
+      gone = expect(accepted[0]).rejects.toThrow(/closed/);
+    }
+    await Promise.race([gone, new Promise((_, reject) => setTimeout(() => reject(new Error('still held')), 2_000))]);
+    await vi.waitFor(async () => expect(await new Promise((resolve) => server.getConnections((_, count) => resolve(count)))).toBe(0), { timeout: 2_000 });
   });
 
   it('refuses a wrong key on both sides', async () => {

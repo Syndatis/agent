@@ -389,6 +389,8 @@ export function acceptMesh(raw: Duplex, head: Buffer, keys: readonly string[], s
         return presented ? pskOf(presented) : null;
       },
     } as tls.TLSSocketOptions);
+    // The HTTP server's sockets stay half open: without this a caller that hangs up is held until a deadline.
+    secured.once('end', () => secured.destroy());
     const failed = (error: Error) => reject(error);
     secured.once('secure', () => {
       secured.off('error', failed);
