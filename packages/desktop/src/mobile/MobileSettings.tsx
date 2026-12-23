@@ -1,5 +1,5 @@
 /**
- * The phone's settings: where the server is and the key it takes, and a
+ * The phone's settings: the saved servers, which one is in use, and a
  * restart of it; dictation (always on the device: the app's own recogniser,
  * or — when the user opts in — the browser's on-device one); what the
  * desktop's editors manage (connections, personas, MCP servers, workflows,
@@ -9,15 +9,15 @@
 import React, { useEffect, useState } from 'react';
 
 import { useServerRestart } from '../components/ServerRestartButton';
-import { checkServer, describeLoginFailure, login, setApiKey, setServerUrl } from '../lib/api';
 import { errorText } from '../lib/error-text';
-import { readSetting, writeSetting } from '../lib/local-setting';
+import { readSetting } from '../lib/local-setting';
 import { hasWebRecognition, type SpeechAvailability, type SpeechBackend } from '../lib/speech';
 import { isTauri, rememberSurface } from '../lib/surface';
 
 import styles from './mobile.module.css';
 import { MANAGE_ENTRIES, type ManageKind } from './MobileManage';
 import now from './now.module.css';
+import { ServerPicker } from './ServerPicker';
 import { TabTitle } from './TabTitle';
 
 export const SPEECH_LANGUAGE_KEY = 'syndatis.mobile.speechLanguage';
@@ -61,10 +61,6 @@ export const MobileSettings: React.FC<{
   onManage?: (what: ManageKind) => void;
 }> = ({ serverUrl, speech, speechReady, speechLanguage, onSpeechLanguage, webDictation, onWebDictation, onSpeechPrepared, onServerChanged, onManage }) => {
   const restart = useServerRestart();
-  const [url, setUrl] = useState(serverUrl);
-  const [key, setKey] = useState('');
-  const [probe, setProbe] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [availability, setAvailability] = useState<SpeechAvailability | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadNote, setDownloadNote] = useState('');
@@ -75,49 +71,6 @@ export const MobileSettings: React.FC<{
     speech?.availability().then((a) => { if (alive) setAvailability(a); }).catch(() => { if (alive) setAvailability({ available: false }); });
     return () => { alive = false; };
   }, [speech, speechReady]);
-
-  const save = async () => {
-    const trimmed = url.trim().replace(/\/+$/, '');
-    if (!trimmed) {
-      setProbe('Server URL is required.');
-      return;
-    }
-    try {
-      new URL(trimmed);
-    } catch {
-      setProbe('Enter a full URL, e.g. http://192.0.2.10:4040');
-      return;
-    }
-    setBusy(true);
-    setProbe(null);
-    // Through Rust on the phone, like every other request: the webview may
-    // refuse a LAN address the app itself reaches.
-    const reachable = await checkServer(trimmed);
-    if (!reachable.ok) {
-      setProbe(reachable.reason);
-      setBusy(false);
-      return;
-    }
-    setServerUrl(trimmed);
-    const typed = key.trim();
-    if (typed) {
-      try {
-        await login(typed);
-      } catch (err) {
-        // Keep what worked: the previous address and key.
-        if (serverUrl) setServerUrl(serverUrl);
-        const stored = readSetting('syndatis.apiKey');
-        if (stored) setApiKey(stored);
-        setProbe(describeLoginFailure(err, trimmed));
-        setBusy(false);
-        return;
-      }
-      writeSetting('syndatis.apiKey', typed);
-    }
-    setBusy(false);
-    setProbe('Saved.');
-    onServerChanged();
-  };
 
   const download = async () => {
     if (!speech?.prepare) return;
@@ -144,28 +97,7 @@ export const MobileSettings: React.FC<{
         <div className={now.settings}>
           <section className={now.panel}>
             <h2>Server</h2>
-            <label className={styles.field}>
-              <span className={styles.label}>Server URL</span>
-              <input
-                className={styles.input}
-                type="url"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="http://192.0.2.10:4040"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                inputMode="url"
-              />
-            </label>
-            <label className={styles.field}>
-              <span className={styles.label}>API key (leave blank to keep the current one)</span>
-              <input className={styles.input} type="password" value={key} onChange={(e) => setKey(e.target.value)} />
-            </label>
-            {probe && <div className={styles.hint} role="status">{probe}</div>}
-            <button type="button" className={styles.primary} onClick={() => void save()} disabled={busy}>
-              {busy ? 'Checking…' : 'Save'}
-            </button>
+            <ServerPicker serverUrl={serverUrl} onSwitched={onServerChanged} />
             <button type="button" className={styles.secondary} onClick={() => void restart.restart()} disabled={restart.busy} data-testid="m-restart-server">
               {restart.busy ? 'Restarting the server…' : 'Restart the server'}
             </button>

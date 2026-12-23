@@ -97,3 +97,39 @@
 .primary:hover:not(:disabled) {
   background-color: var(--secondary-light);
 }
+
+.saved {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 40vh;
+  overflow-y: auto;
+  margin-bottom: 20px;
+}
+
+.savedServer {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 2px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.savedServer span {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.savedServer:disabled {
+  opacity: 0.6;
+}

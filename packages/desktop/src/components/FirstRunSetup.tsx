@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 
 import { checkServer, describeLoginFailure, login, setApiKey, setServerUrl } from '../lib/api';
+import { activateServer, readSavedServers, saveServer, serverLabel, tryServer, type SavedServer } from '../lib/saved-servers';
 
 import styles from './FirstRunSetup.module.css';
 
@@ -11,6 +12,8 @@ interface FirstRunSetupProps {
   defaultUrl?: string;
   /** Why the app is back here — a sign-in with the stored credentials failed. */
   error?: string;
+  /** Offer the servers saved on this device, and save the one connected to (the phone). */
+  savedServers?: boolean;
 }
 
 /**
@@ -23,12 +26,32 @@ interface FirstRunSetupProps {
  * accepted by `POST /api/sessions`. A blank key is tried too, since a
  * server may not require one; when it does, this screen says so.
  */
-export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaultUrl, error: initialError }) => {
+export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaultUrl, error: initialError, savedServers = false }) => {
   const [url, setUrl] = useState<string>(defaultUrl ?? '');
   const [key, setKey] = useState<string>('');
   const [error, setError] = useState<string>(initialError ?? '');
   const [status, setStatus] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
+
+  // Read once, before a new address replaces the one in use.
+  const [servers] = useState<SavedServer[]>(() => (savedServers ? readSavedServers().filter((s) => s.key) : []));
+
+  const handleChoose = async (server: SavedServer) => {
+    setBusy(true);
+    setError('');
+    setUrl(server.url);
+    setStatus(`Connecting to ${serverLabel(server)}…`);
+    const problem = await tryServer(server);
+    setStatus('');
+    setBusy(false);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    saveServer(servers, server);
+    activateServer(server);
+    onComplete();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,6 +97,9 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaul
         } catch {
           // non-fatal: the key still works for this run
         }
+        if (savedServers) {
+          saveServer(servers, { url: trimmed, key: presented, name: servers.find((s) => s.url === trimmed)?.name ?? '' });
+        }
       }
       onComplete();
     } finally {
@@ -99,6 +125,17 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaul
         {status && (
           <div className={styles.subtitle} role="status">
             {status}
+          </div>
+        )}
+
+        {servers.length > 0 && (
+          <div className={styles.saved} role="group" aria-label="Saved servers">
+            {servers.map((server) => (
+              <button key={server.url} type="button" className={styles.savedServer} disabled={busy} onClick={() => void handleChoose(server)}>
+                <strong>{serverLabel(server)}</strong>
+                <span>{server.url}</span>
+              </button>
+            ))}
           </div>
         )}
 

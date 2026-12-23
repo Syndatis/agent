@@ -456,6 +456,26 @@ export async function login(key: string): Promise<{ sessionId: string }> {
   return sharedClient.openAuthSession();
 }
 
+/**
+ * Check a key against the server at `base` without touching the server in
+ * use: the client's own address and key stay as they are. Throws an
+ * {@link ApiError} when the server refuses the key or does not answer.
+ */
+export async function verifyApiKey(base: string, key: string): Promise<void> {
+  const client = new SharedSyndatisClient(async (path, init = {}) => {
+    const headers = new Headers(init.headers ?? {});
+    headers.set('x-api-key', key);
+    try {
+      const doFetch = await resolveFetch();
+      return await doFetch(`${base}${path}`, { ...init, headers, credentials: 'include' });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new ApiError(`Failed to reach server at ${base}: ${detail}`, 0, { cause: detail });
+    }
+  });
+  await client.openAuthSession();
+}
+
 // ---- the server itself ----
 
 export function getServerHealth(signal?: AbortSignal) {

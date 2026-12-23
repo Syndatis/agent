@@ -629,6 +629,13 @@
 .manageRow:focus-visible { outline: 2px solid var(--m-brand); outline-offset: 2px; }
 .manageLabel { font-weight: 700; font-size: 14px; }
 .manageNote { font-size: 12px; color: var(--m-muted); }
+.manageRow[aria-current='true'] { border-color: var(--m-brand); }
+
+/* Settings > Server: the saved servers and the form that edits one. */
+.serverList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.serverItem { display: flex; align-items: stretch; gap: 8px; }
+.serverItem .manageRow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.serverForm { display: flex; flex-direction: column; gap: 10px; }
 
 /* What the Now tab says of the server itself: a low disk or a cleanup, an update there is or that runs. */
 .serverNote { appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 14px; border: 1px solid var(--error-border); border-radius: 14px; background: var(--error-bg); color: var(--error-text); font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }

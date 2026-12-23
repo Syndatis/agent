@@ -297,7 +297,8 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
           webDictation={webDictation}
           onWebDictation={changeWebDictation}
           onSpeechPrepared={() => setSpeechEpoch((n) => n + 1)}
-          onServerChanged={() => { setRefreshToken((t) => t + 1); void dashboard.refresh(); }}
+          // Everything on screen, streams included, belongs to the old server.
+          onServerChanged={() => window.location.reload()}
           onManage={(what) => open({ name: 'manage', what })}
         />
       )}

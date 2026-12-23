@@ -12,10 +12,14 @@ const loginSpy = vi.fn(async (_key: string) => ({ sessionId: 's' }));
 const setUrlSpy = vi.fn((_url: string) => undefined);
 const setKeySpy = vi.fn((_key: string) => undefined);
 
-vi.mock('../../src/lib/api', async () => {
+const verifySpy = vi.fn(async (_base: string, _key: string) => undefined);
+
+vi.mock('../../src/lib/api', async (importOriginal) => {
   const { ApiError } = await import('@syndatis-agent/api-client');
   return {
+    ...(await importOriginal<typeof import('../../src/lib/api')>()),
     ApiError,
+    verifyApiKey: (base: string, key: string) => verifySpy(base, key),
     checkServer: (base: string) => checkSpy(base),
     login: (key: string) => loginSpy(key),
     setServerUrl: (url: string) => setUrlSpy(url),
@@ -107,5 +111,35 @@ describe('FirstRunSetup', () => {
     await connect('http://192.0.2.10:4040');
     expect(loginSpy).toHaveBeenCalledWith('');
     expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers the saved servers on the phone and connects to the one chosen', async () => {
+    const done = vi.fn();
+    const saved = [{ url: 'http://a.example', key: 'a-key', name: 'A' }, { url: 'http://b.example', key: 'b-key', name: 'B' }];
+    localStorage.setItem('syndatis.savedServers', JSON.stringify(saved));
+    render(<FirstRunSetup savedServers onComplete={done} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^B/ }));
+    });
+    expect(verifySpy).toHaveBeenCalledWith('http://b.example', 'b-key');
+    expect(setUrlSpy).toHaveBeenCalledWith('http://b.example');
+    expect(localStorage.getItem('syndatis.apiKey')).toBe('b-key');
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves the server connected to beside the one it could not reach, on the phone only', async () => {
+    localStorage.setItem('syndatis.serverUrl', 'http://a.example');
+    localStorage.setItem('syndatis.apiKey', 'a-key');
+    const { unmount } = render(<FirstRunSetup onComplete={() => {}} />);
+    await connect('http://b.example', 'b-key');
+    expect(localStorage.getItem('syndatis.savedServers')).toBeNull();
+    unmount();
+    localStorage.setItem('syndatis.apiKey', 'a-key');
+    render(<FirstRunSetup savedServers onComplete={() => {}} />);
+    await connect('http://b.example', 'b-key');
+    expect(JSON.parse(localStorage.getItem('syndatis.savedServers') ?? '[]')).toEqual([
+      { url: 'http://a.example', key: 'a-key', name: '' },
+      { url: 'http://b.example', key: 'b-key', name: '' },
+    ]);
   });
 });

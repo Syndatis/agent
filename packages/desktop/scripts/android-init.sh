@@ -104,6 +104,24 @@ open(path, 'w', encoding='utf-8').write(new)
 PY
 fi
 
+# 2b'. No Android backup: the webview's storage holds the saved servers' API
+#      keys, which would otherwise be copied to the user's cloud account.
+if grep -q 'android:allowBackup' "$manifest"; then
+    echo "[android-init] AndroidManifest.xml already sets allowBackup, skipping"
+else
+    echo "[android-init] patching AndroidManifest.xml: allowBackup=false"
+    python3 - "$manifest" <<'PY'
+import re, sys
+path = sys.argv[1]
+src = open(path, encoding='utf-8').read()
+new = re.sub(r'(<application\b)', r'\1\n        android:allowBackup="false"', src, count=1)
+if new == src:
+    print('error: could not locate <application> tag in AndroidManifest.xml', file=sys.stderr)
+    sys.exit(1)
+open(path, 'w', encoding='utf-8').write(new)
+PY
+fi
+
 # 2c. Tauri 2.11.0 regression: PluginManager.onActivityCreate is never called
 #     (tauri#14484), which leaves the activity-result launchers it registers
 #     uninitialized — so every plugin permission request, the dictation

@@ -300,6 +300,7 @@ export function App() {
       <FirstRunSetup
         defaultUrl={defaultUrl}
         error={getLastLoginError() ?? undefined}
+        savedServers={surface === 'mobile'}
         onComplete={() => setFirstRun('ready')}
       />
     );
