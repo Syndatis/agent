@@ -1,10 +1,9 @@
 {
   "name": "security-auditor",
-  "description": "Comprehensive, internet-aware, memory-driven security audit. Pipeline: (1) a generalized architectural scan of the repository; (2) internet reconnaissance — known CVEs/advisories for this project and its dependencies, plus the vulnerability classes typical of this stack/packages; (3) a broad sweep that finds ALL candidate files; (4) a detailed per-file scan that extracts concrete vulnerability candidates; (5) per-candidate verification + reproduction with targeted internet cross-checks; (6) a final report built from the VERIFIED code findings. The internet phase is AUXILIARY — its CVEs/advisories only enter the report after being verified against the actual code (never relayed directly), and the per-file code scan ALWAYS runs and is the basis of the report. State flows between phases via the workflow-memory store ($memory / memory_set) rather than threading params.",
-  "version": "2.0.0",
-  "initialState": "discover",
+  "description": "Entry-point and trust-boundary security audit. Pipeline: (1) validate scope and build an explicit threat model (attacker classes, trust boundaries, non-boundaries); (2) discover and cluster concrete untrusted entry points (network, IPC, file parsers, outbound fetchers, privilege/auth boundaries) plus scoped dependency recon; (3) trace each entry point forward across files in parallel from untrusted input to sensitive sinks; (4) deterministically collate and deduplicate cross-boundary chains with zero LLM tokens; (5) verify each surviving chain in parallel with a skeptic-first boundary test; (6) deterministically aggregate verified findings on disk and write AUDIT.md, per-finding reports, and minimal local verification tests.",
+  "version": "3.0.0",
+  "initialState": "discover_threat_model",
   "delegates": [
-    "file-researcher",
     "internet-researcher"
   ],
   "inputParameters": [
@@ -19,10 +18,26 @@
     {
       "name": "cveScanner",
       "type": "string",
-      "description": "Path to the cvescan.py CLI used for CVE-informed cue retrieval. Empty disables it.",
+      "description": "Path to the cvescan.py CLI used for CVE-informed defect-shape cues on supported compiled/parser languages. Empty disables it.",
       "required": false,
       "defaultValue": "/devel/alt/security/.synagent/artifacts/cve-scanner/cvescan.py",
       "label": "CVE scanner path"
+    },
+    {
+      "name": "maxEntryPoints",
+      "type": "number",
+      "description": "Soft cap on ranked entry points and systemic clusters traced in parallel.",
+      "required": false,
+      "defaultValue": 40,
+      "label": "Max entry points"
+    },
+    {
+      "name": "includeHardening",
+      "type": "boolean",
+      "description": "Include same-boundary hardening and defense-in-depth clusters in a dedicated section of AUDIT.md without running per-item verification on them.",
+      "required": false,
+      "defaultValue": true,
+      "label": "Include hardening section"
     }
   ],
   "outputParameters": [
@@ -37,19 +52,29 @@
       "description": "Executive summary of the audit."
     },
     {
+      "name": "entryPointCount",
+      "type": "number",
+      "description": "Total untrusted entry points and systemic clusters traced."
+    },
+    {
       "name": "totalFindings",
       "type": "number",
-      "description": "Total candidates verified."
+      "description": "Total source-to-sink chains verified."
     },
     {
       "name": "confirmedCount",
       "type": "number",
-      "description": "Confirmed vulnerabilities."
+      "description": "Confirmed cross-boundary vulnerabilities."
     },
     {
       "name": "suspiciousCount",
       "type": "number",
-      "description": "Suspicious findings."
+      "description": "Suspicious cross-boundary findings requiring a runtime check."
+    },
+    {
+      "name": "hardeningCount",
+      "type": "number",
+      "description": "Same-boundary hardening or defense-in-depth items."
     },
     {
       "name": "falsePositiveCount",
@@ -59,24 +84,25 @@
     {
       "name": "sanitizedCount",
       "type": "number",
-      "description": "Sinks found but properly protected."
+      "description": "Sinks reached but blocked by an effective guard."
     },
     {
       "name": "knownVulnCount",
       "type": "number",
-      "description": "Known CVEs/advisories surfaced by the internet recon."
+      "description": "Known CVEs/advisories checked from scoped dependency/project recon."
     }
   ],
   "states": [
     {
-      "name": "discover",
+      "name": "discover_threat_model",
       "type": "SimpleTask",
-      "description": "Phase 1 — generalized architectural scan. Maps the project, its dependencies and public identity, and reads SECURITY.md. Everything is recorded to workflow-memory for the later phases.",
-      "prompt": "You are a security auditor beginning a comprehensive, internet-aware assessment of the project at ${projectDirectory}.\n\nSCOPE — the project is ONLY the directory ${projectDirectory}.\n\nSTEP 0 — RESOLVE AND VALIDATE THE SCOPE BEFORE READING ANYTHING. Use shell_exec: test -n \"${projectDirectory}\" && cd \"${projectDirectory}\" && pwd -P && test -d \"$(pwd -P)\". The scope is valid only when the value is an absolute path that exists and does not look like an unresolved template placeholder (no dollar-sign-followed-by-brace sequence; a raw placeholder appears in this prompt when the input was not supplied). If the value is empty, relative, missing, the command fails, or it still looks like a placeholder: do NOT read, list, glob or search any file. Call memory_set(\"scope_valid\", \"no\"), memory_set(\"scope_error\", \"<what was wrong and the value you saw>\"), memory_set(\"audit_report_path\", \"\"), memory_set(\"audit_summary\", \"Scope not resolved: <reason>. No files were scanned.\"), then call the next transition — the scope gate ends the run without scanning.\n\nWhen the path is valid, call memory_set(\"project_directory\", \"<absolute path>\") and memory_set(\"scope_valid\", \"yes\"), then continue. Every file you read, list, glob or search must lie inside that directory: call fs_glob with cwd set to it (pattern relative to it) and pass paths under it to fs_read / show_structure / symbol_contents. Never read, enumerate or record anything outside it — sibling checkouts, other projects and the workspace above ${projectDirectory} are out of scope, even when the session's working directory is higher up.\n\nThis run is MEMORY-DRIVEN: each phase writes structured results to the workflow-memory store and later phases read them back. Be precise — every downstream phase depends on what you record now.\n\nStep 1 — Security policy. Find and read SECURITY.md (at the root of ${projectDirectory}, or anywhere inside it). Capture the reporting policy, declared scope, and any known-issue notes.\n\nStep 2 — Architecture. Map the project: language(s), framework(s), build system, top-level modules/packages, entry points (servers, CLIs, message consumers, request handlers), and — importantly — the LOCAL ATTACK SURFACE: where untrusted/external input enters (network, files, CLI/env, IPC, DB) and where the most sensitive operations live (command/shell exec, queries, deserialization, template rendering, memory/buffer ops, path/file handling). Also note the directory layout and the key config files. Prefer the structural toolkit (show_structure / list_symbols) over raw reads when you only need a file's shape; reserve raw reads for the manifest / config files where the values matter.\n\nStep 3 — Dependencies & identity. From the manifests (package.json, pom.xml, build.gradle, Cargo.toml, requirements.txt, pyproject.toml, go.mod, Gemfile, composer.json, ...) extract the dependency list (name + version + ecosystem) — these drive the internet CVE checks in the next phase. Also capture the project's public IDENTITY where discoverable: repository URL / org, published package name(s), homepage. That lets the next phase look up advisories for THIS specific project.\n\nStep 4 — Save to memory with memory_set:\n- \"security_md\": the full SECURITY.md content, or \"NOT_FOUND\".\n- \"architecture\": a detailed architectural summary (language, framework, build system, modules, entry points, the local attack surface — untrusted-input entry points and sensitive sinks — directory layout, key config).\n- \"language\": the primary language.\n- \"framework\": the primary framework(s), or \"NONE\".\n- \"build_system\": the build system.\n- \"dependencies\": JSON.stringify of [{\"name\":..., \"version\":..., \"ecosystem\":\"npm|pypi|maven|cargo|go|rubygems|composer|...\"}].\n- \"project_identity\": JSON.stringify of {\"repo\":\"<url or NONE>\", \"org\":\"...\", \"packages\":[\"...\"], \"homepage\":\"...\"}.\n\nNote uncertainty rather than guessing confidently — the accuracy of the whole audit rests on this map. When ready, call the next transition.\n\nKnowledge base: before relying on how a library, tool or API behaves, ask the shared knowledge base: one or two `kb_query` questions, then `kb_get` for the hits you need.",
+      "description": "Phase 1 — validate scope, initialize .security-audit/work/, and map the architecture, trust boundaries, attacker classes, and explicit non-boundaries.",
+      "prompt": "You are starting an entry-point security audit of ${projectDirectory}.\n\nSCOPE — audit ONLY the directory ${projectDirectory}.\n\nSTEP 0 — RESOLVE AND VALIDATE SCOPE BEFORE READING ANYTHING.\nRun shell_exec: test -n \"${projectDirectory}\" && cd \"${projectDirectory}\" && pwd -P && test -d \"$(pwd -P)\"\nThe scope is valid only when the path is non-empty, absolute, exists on disk, and contains no unresolved template placeholder (no dollar-sign-brace sequence). If invalid, do NOT read, list, glob, or search any file: call memory_set(\"scope_valid\", \"no\"), memory_set(\"scope_error\", \"<reason>\"), memory_set(\"audit_report_path\", \"\"), memory_set(\"audit_summary\", \"Scope not resolved: <reason>. No files were audited.\"), then call the next transition.\n\nWhen valid:\n1. Call memory_set(\"project_directory\", \"<absolute path>\") and memory_set(\"scope_valid\", \"yes\").\n2. Prepare a clean persistent work directory inside the project (never use /tmp): run shell_exec:\n   mkdir -p \"<abs>/.security-audit/work\" \"<abs>/.security-audit/reproduction\" && rm -f \"<abs>/.security-audit/work\"/ep_*.json \"<abs>/.security-audit/work\"/finding_*.json \"<abs>/.security-audit/work/chains.json\" \"<abs>/.security-audit/work/findings_index.json\" \"<abs>/.security-audit/work/hardening_from_trace.json\" \"<abs>/.security-audit/work/ruled_out_from_trace.json\"\n3. Stay strictly inside <abs>. Pass cwd: \"<abs>\" to every fs_glob / fs_grep call and never inspect sibling repositories or parent directories.\n\nSTEP 1 — SECURITY POLICY AND DECLARED TRUST MODEL.\nRead SECURITY.md (if present) plus any top-level README, AGENTS.md, or security/architecture docs that state supported versions, intentional capabilities (for example: plugins run unsandboxed as the user by design), or out-of-scope actors.\n\nSTEP 2 — ARCHITECTURE AND EXPLICIT THREAT MODEL.\nMap the repository's languages, frameworks, runtime components, privilege levels (root/SUID/PAM/polkit/systemd/daemons vs. normal user vs. sandboxed clients vs. network peers), and directory layout. Prefer show_structure, list_symbols, and targeted shell_exec commands (find / rg) over reading large files whole.\n\nDefine the project's concrete THREAT MODEL:\n- attacker_classes: concrete untrusted actors that can supply input (for example: remote_unauthenticated, remote_user_assisted, local_unprivileged_user, sandboxed_client, physical_lock_screen, untrusted_file_supplier).\n- trust_boundaries: concrete privilege, isolation, or network crossings where untrusted input enters a higher-trust context (for example: \"remote_site -> local_network_via_fetcher\", \"local_unprivileged_user -> root_via_pam_or_sudoers\", \"untrusted_packet -> parser_memory\").\n- non_boundaries: actors or assumptions that do NOT cross a boundary here (for example: same-UID user editing their own config/env, a caller who already holds root/sudo, unsandboxed plugins by design, test fixtures, development-only paths). Naming these explicitly prevents downstream phases from wasting tokens on non-bugs.\n- cvescan_applicable: check with shell_exec whether ${cveScanner} exists AND whether this repository contains supported compiled/parser source (C, C++, PHP, or native binary/protocol parsers). Set \"yes\" only when both hold; set \"no\" for pure shell/QML/Lua/config repos.\n\nSTEP 3 — DEPENDENCIES AND PUBLIC IDENTITY.\nExtract pinned dependencies (name, version, ecosystem) from manifests if present, plus public repo URL, org, and package names.\n\nSTEP 4 — WRITE ARTIFACT AND COMPACT MEMORY.\nWrite the full structured threat model JSON to <abs>/.security-audit/work/threat_model.json.\nSave ONLY concise values to workflow memory (never dump large blobs):\n- memory_set(\"security_md_summary\", \"<1-3 sentences on SECURITY.md / declared trust policy, or NOT_FOUND>\")\n- memory_set(\"threat_model_summary\", \"<compact summary: stack, runtime privilege model, bulleted trust_boundaries, bulleted non_boundaries>\")\n- memory_set(\"language\", \"<primary language(s)>\")\n- memory_set(\"cvescan_applicable\", \"yes\" or \"no\")\n- memory_set(\"project_identity\", JSON.stringify({\"repo\":\"...\",\"org\":\"...\",\"packages\":[...],\"homepage\":\"...\"}))\n- memory_set(\"dependencies\", JSON.stringify([<up to 40 significant pinned deps>]))\n\nQuery the knowledge base (`kb_query`, then `kb_get`) if prior verified facts exist for this stack or project. When done, call the next transition.",
       "abilities": [
         "file:read",
         "file:structured_read",
         "file:search",
+        "file:write",
         "memory:write",
         "knowledge:read",
         "shell:exec"
@@ -85,7 +111,7 @@
         {
           "name": "next",
           "target": "scope_gate",
-          "description": "Done — advance to scope_gate."
+          "description": "Threat model recorded — advance to scope_gate."
         }
       ]
     },
@@ -93,7 +119,7 @@
       "name": "scope_gate",
       "type": "Decision",
       "mode": "auto",
-      "description": "Stop before scanning when discover could not resolve the audit scope to an existing absolute directory.",
+      "description": "Stop before scanning when discover_threat_model could not resolve the audit scope to an existing absolute directory.",
       "decisionProvider": {
         "type": "expression",
         "trusted": true,
@@ -102,79 +128,29 @@
       "transitions": [
         {
           "name": "proceed",
-          "target": "internet_recon",
-          "description": "Scope resolved to an absolute directory — audit it.",
+          "target": "discover_entrypoints",
+          "description": "Scope resolved — enumerate untrusted entry points.",
           "condition": "result === 'proceed'"
         },
         {
           "name": "stop",
           "target": "extract_outputs",
-          "description": "Scope unresolved — emit the error summary without scanning."
+          "description": "Scope unresolved — emit the error summary without auditing."
         }
       ]
     },
     {
-      "name": "internet_recon",
+      "name": "discover_entrypoints",
       "type": "SimpleTask",
-      "description": "Phase 2 — internet reconnaissance. Looks up known CVEs/advisories for THIS project and its dependencies, and researches the vulnerability classes typical of this stack/packages. Produces a focused checklist that steers the code scan.",
-      "prompt": "You are running the internet-reconnaissance phase of the audit. THIS PHASE IS AUXILIARY: the CVEs and patterns you gather are LEADS that STEER and are later VERIFIED against the actual source code — they are NOT findings, and nothing here may appear in the final report as a vulnerability of this project unless a later phase confirms it against the real code/version present in this repo. Never treat a known CVE as a vulnerability of this codebase on the strength of the advisory alone.\n\nGoal: build two memory artifacts that FOCUS the code scan — (a) what is already known to be vulnerable in THIS project and its dependencies, and (b) the vulnerability classes most likely to appear in this kind of code / these packages.\n\nProject context:\n$memory(\"architecture\")\nIdentity: $memory(\"project_identity\")\nDependencies: $memory(\"dependencies\")\n\nPart A — Known vulnerabilities for THIS project and its dependencies.\nUse internet:search / internet:fetch (and internet:browse when a site walls you out) to look up:\n1. If project_identity names a recognisable repository or published package, search for its CVEs, GitHub Security Advisories (GHSA), and past security issues. Consult NVD (nvd.nist.gov), OSV (osv.dev), the GitHub Advisory Database (github.com/advisories), Snyk (security.snyk.io), and the project's own security page / changelog. Query forms: \"<project> CVE\", \"<project> security advisory\", \"site:github.com/advisories <package>\".\n2. For each significant dependency (especially pinned versions), check OSV / Snyk / NVD for CVEs affecting that name@version. Prioritise dependencies that are network-facing, parse untrusted input, or handle auth/crypto.\nFor a high-profile target or a genuinely deep dive you MAY delegate to internet-researcher — delegate(workflow=\"internet-researcher\", inputs={query:\"known security vulnerabilities and CVEs in <project/package>\", length:\"detailed\"}) — but prefer fast, targeted lookups (OSV/NVD/GHSA) for individual packages and reserve the delegate for a broad sweep.\n\nPart B — Vulnerability playbook for this stack.\nResearch the vulnerability CLASSES and concrete weak patterns typical of:\n- this LANGUAGE (e.g. prototype pollution and ReDoS in JS/TS; pickle / yaml.load / SSTI in Python; deserialization and XXE in Java; memory-safety and format-string bugs in C/C++).\n- this FRAMEWORK (e.g. Express middleware ordering and SSRF; Django .extra()/.raw(); Spring SpEL and actuator exposure; Rails mass-assignment and unsafe YAML).\n- the major PACKAGES in use (known footguns / insecure-default APIs of those libraries).\nFor each, note the specific sink functions / code shapes a reviewer should grep for. These SUPPLEMENT the scan's own first-principles code reading — they are extra grep targets, not the scope of the scan.\n\nSave to memory:\n- \"known_vulns\": JSON.stringify([{\"id\":\"CVE-.../GHSA-...\",\"affects\":\"<project or dep@version>\",\"summary\":\"...\",\"severity\":\"...\",\"source_url\":\"...\",\"relevant_to_code\":\"how/where this might surface in THIS repo, or 'dependency-only'\",\"code_targets\":[\"<the specific file(s)/symbol(s)/manifest entry in THIS repo that the verification phase must read to CONFIRM or REFUTE this against the actual code/version present here>\"]}]). Every entry MUST include code_targets — they are how the next phases verify the advisory against the real code; if there is genuinely nothing in this repo to check, the item is dependency-only and you must mark it so. Use an empty array if nothing is found — and say so.\n- \"vuln_playbook\": JSON.stringify([{\"applies_to\":\"<language|framework|package>\",\"vuln_class\":\"...\",\"sink_patterns\":[\"function/API names or code shapes to look for\"],\"why\":\"...\"}]).\n- \"recon_summary\": one short prose paragraph on what the recon surfaced.\n\nRemember: this recon does NOT produce findings — it produces leads that the code scan and verification phases must prove against the actual source. Completeness over speed; when a source walls fetch out, use the browser or an archive (web.archive.org / archive.today). When ready, call the next transition.",
+      "description": "Phase 2 — enumerate and rank concrete untrusted entry points and systemic clusters (never every file), plus scoped auxiliary CVE recon.",
+      "prompt": "You are enumerating UNTRUSTED ENTRY POINTS for the project at $memory(\"project_directory\").\n\nThreat model:\n$memory(\"threat_model_summary\")\n\nProject identity: $memory(\"project_identity\")\nDependencies: $memory(\"dependencies\")\nCVE scanner applicable: $memory(\"cvescan_applicable\")\nSoft entry-point cap: ${maxEntryPoints}\n\nCORE PRINCIPLE — ENTRY POINTS, NOT FILES.\nDo NOT list every source file in the repository. Find the concrete places where untrusted or lower-privileged input enters the software across a trust boundary defined in threat_model.json. Skip tests, docs, build fixtures, and same-UID-only utilities unless they expose a real boundary.\n\nSTEP 1 — SYSTEMATIC ENTRY-POINT DISCOVERY.\nUse targeted shell_exec searches (rg / find — keep output bounded with head/wc so you never dump megabytes) and structural tools (find_symbol, show_structure) across the categories relevant to this project:\n1. Network, HTTP, RPC, WebSocket, Unix-socket, and IPC/D-Bus listeners, route registrations, and request/message parsers.\n2. External-content and file parsers: archive/image/media/font/document/config decoders, URL/HTML/XML/YAML/JSON/deserialization consumers, outbound HTTP/curl fetchers (SSRF), clipboard/EDID/external-device metadata readers.\n3. Privilege-crossing boundaries: SUID/capabilities, sudoers drop-ins, polkit actions/helpers, PAM configs/modules, udev/NetworkManager/systemd hooks, and root-run wrappers — record WHO can trigger each one and WHICH inputs cross from lower privilege.\n4. Authentication, authorization, session, lock-screen, and secret/key-staging boundaries.\n5. Native memory / FFI / binary-format parsers: if cvescan_applicable is \"yes\" and ${cveScanner} is set, run a fast batch `python3 ${cveScanner} stage1 <file>` on candidate parser files via shell_exec to spot high-density defect shapes (`length_arithmetic`, `missing_bounds_check`, `unbounded_copy`, `alloc_multiplication`, `off_by_one`) and attach those shapes to the corresponding entry point.\n\nSTEP 2 — CLUSTER REPEATED SYSTEMIC PATTERNS.\nWhen many scripts or handlers share the exact same boundary pattern (for example, 30 privileged wrappers reading inherited env vars, or 25 routes behind one auth middleware), group them into ONE entry point of kind \"systemic_cluster\" with 2–5 representative files plus the exact grep pattern/count of sibling files. Never create 30 near-identical entry points.\n\nSTEP 3 — SCOPED INTERNET RECON (AUXILIARY AND BOUNDED).\nCheck known advisories ONLY when project_identity names a real public project/package or dependencies list pinned third-party libraries that handle untrusted input or auth/crypto. Run targeted OSV/GHSA/NVD queries with internet:search / internet:fetch (use delegate(workflow=\"internet-researcher\", ...) ONLY for a major public project with extensive CVE history, never for small internal repos or routine shell tools).\n- Write the advisory list (or []) to $memory(\"project_directory\")/.security-audit/work/known_vulns.json.\n- For any advisory that maps to concrete files/versions in THIS repository, add an entry point with kind \"advisory_check\" and its concrete code_targets so the trace and verification phases confirm or refute it against the real code.\n\nSTEP 4 — RANK, CAP, AND SAVE TO DISK.\nRank entry points by attacker reachability and impact (remote unauthenticated -> remote user-assisted -> cross-UID local -> sandbox/auth boundary). Keep at most ${maxEntryPoints} highest-priority entry points/clusters.\nEach entry point object in $memory(\"project_directory\")/.security-audit/work/entrypoints.json MUST follow this JSON shape:\n{\n  \"id\": \"EP-01\",\n  \"name\": \"short descriptive name\",\n  \"kind\": \"network|ipc|file_parser|outbound_fetch|privilege_boundary|auth_boundary|memory_parser|systemic_cluster|advisory_check\",\n  \"boundary\": \"attacker_class -> target_privilege_or_asset\",\n  \"attacker_class\": \"...\",\n  \"entry_file\": \"<absolute path under project_directory>\",\n  \"entry_symbol\": \"<function/route/handler/unit or top-level>\",\n  \"untrusted_inputs\": [\"concrete input sources\"],\n  \"related_files\": [\"up to 6 sibling or downstream files\"],\n  \"expected_impact\": \"concrete capability/data/privilege gained if broken\",\n  \"cvescan_shapes\": []\n}\n\nWrite:\n- $memory(\"project_directory\")/.security-audit/work/entrypoints.json (valid JSON array)\n- $memory(\"project_directory\")/.security-audit/work/known_vulns.json (valid JSON array)\n\nSave compact keys to workflow memory:\n- memory_set(\"entry_point_count\", \"<n>\")\n- memory_set(\"known_vuln_count\", \"<m>\")\n- memory_set(\"entrypoints_summary\", \"<compact one-line-per-EP markdown list: EP-01 | kind | boundary | entry_file>\")\n\nDo NOT write the full JSON array to workflow memory. When saved, call the next transition.",
       "abilities": [
+        "file:read",
+        "file:structured_read",
+        "file:search",
+        "file:write",
         "internet:search",
         "internet:fetch",
-        "internet:browse",
-        "skill:delegate",
-        "memory:write"
-      ],
-      "transitions": [
-        {
-          "name": "next",
-          "target": "scan_files",
-          "description": "Done — advance to scan_files."
-        }
-      ]
-    },
-    {
-      "name": "scan_files",
-      "type": "SimpleTask",
-      "description": "Phase 3 — find ALL candidate files. A broad project-wide sweep that enumerates every file which could plausibly house a vulnerability, guided by the recon playbook. The wide net; per-file depth comes next.",
-      "prompt": "You are doing a BROAD, project-wide CODE scan to enumerate every file that could plausibly house a security vulnerability. This is the PRIMARY discovery phase of the audit — a first-principles read of the ACTUAL code — and it ALWAYS runs in full; it is never skipped or deferred. The deep per-file analysis happens in the next phase.\n\nCODE-FIRST, NOT CVE-FIRST. Find vulnerabilities from the CODE ITSELF — its real input sources, sinks and data flows — independent of what the internet recon surfaced. The internet playbook and known-CVE list (below) are a FLOOR (extra things you must not miss), never a CEILING (the only things worth looking at). A file with no playbook match and no known CVE is exactly as likely to hold the real bug; judge every file on its own code, not on whether it shows up in an advisory.\n\nProject context:\n$memory(\"architecture\")\n\nSCOPE — enumerate files ONLY under ${projectDirectory} (its absolute path is in memory as $memory(\"project_directory\")). Pass cwd: \"${projectDirectory}\" to every fs_glob call and keep each pattern relative to that directory (e.g. \"**/*.c\", \"conf/*\"); never glob the workspace root or a parent of ${projectDirectory}, and drop any hit outside it. Record each candidate's \"file\" as an ABSOLUTE path: \"${projectDirectory}/<relative path>\".\n\nYour task:\n1. Enumerate the WHOLE source tree UNDER ${projectDirectory}. Use file:search / globbing to list every source file across the project (all relevant extensions for the detected language(s)), plus config, templates and infra files — Dockerfiles, CI configs, nginx/apache configs, .env-style files, SQL, shell scripts. Do NOT skip test or config files; they harbour real issues (hardcoded secrets, unsafe fixtures, debug endpoints).\n2. Triage each file FROM ITS CODE. Use show_structure / list_symbols to see what a file contains without reading it whole; use find_symbol to locate sinks across the tree. A file is a CANDIDATE if it plausibly contains ANY path from untrusted/external input to a dangerous operation — among others: HTTP route/controller/middleware handling; form / file-upload; DB queries or raw SQL; command/shell execution; deserialization (JSON/pickle/yaml/unserialize); XML parsing; template rendering with data; auth/authz; session/token; crypto/secrets; logging of user data; redirects; URL fetching (SSRF); path construction; LDAP/XPath; regex over user input (ReDoS); prototype pollution; mass assignment; native/unsafe memory ops (buffer/length/pointer arithmetic, binary-format parsers); integer overflow in size math; or any other place external data drives a sensitive operation. This list is illustrative, not exhaustive — add whatever the code actually shows.\n3. THEN cross-reference the supplements — do NOT let them bound step 2:\n   - Playbook (per-stack sink patterns worth grepping for): $memory(\"vuln_playbook\")\n   - Known issues for this project / its deps: $memory(\"known_vulns\")\n   Use the playbook's sink_patterns as ADDITIONAL grep targets, and ensure every file named by a known_vulns code_target is in the list (cite the CVE/GHSA id in its reason). But the BULK of candidates must come from your own code reading in step 2 — not from these lists. If your candidate list looks like little more than the known-CVE files, you have under-scanned: go back and read more of the tree.\n4. For EACH candidate file record: {\"file\":\"<absolute path under ${projectDirectory}>\", \"reason\":\"why it is security-relevant — grounded in what the code does\", \"suspected_classes\":[\"<vuln classes to check, derived from the FILE'S OWN code; add playbook classes that fit, but never limit to them>\"], \"entry_points\":\"<the symbols/handlers that look reachable from untrusted input>\", \"origin\":\"scan\"}.\n\nSave to memory:\n- \"candidate_files\": JSON.stringify([...every candidate file...]).\n- \"candidate_file_count\": \"<n>\".\n\nBe exhaustive — it is cheaper to include a file and rule it out per-file than to miss one. Producing zero candidate files for a real project is a failure, not a valid outcome. When ready, call the next transition.",
-      "abilities": [
-        "file:read",
-        "file:structured_read",
-        "file:search",
-        "memory:write"
-      ],
-      "transitions": [
-        {
-          "name": "next",
-          "target": "scan_loop",
-          "description": "Done — advance to scan_loop."
-        }
-      ]
-    },
-    {
-      "name": "scan_loop",
-      "type": "Foreach",
-      "description": "Gateway for the per-file detailed-scan loop. Advances the iterator and dispatches to scan_file for each candidate file, or to collect_candidates once the list is exhausted. No prompt — the per-item work lives in scan_file.",
-      "collectionProvider": {
-        "type": "expression",
-        "expression": "(() => { const raw = memory['candidate_files'] || '[]'; const pick = (s) => { let d = 0, inStr = false, esc = false, st = -1; for (let i = 0; i < s.length; i++) { const ch = s[i]; if (inStr) { if (esc) esc = false; else if (ch === '\\\\') esc = true; else if (ch === '\"') inStr = false; } else if (ch === '\"') inStr = true; else if (ch === '[' || ch === '{') { if (st < 0) st = i; d++; } else if (ch === ']' || ch === '}') { d--; if (d === 0 && st >= 0) return s.slice(st, i + 1); } } return null; }; let v; try { v = JSON.parse(raw); } catch (e) { const one = pick(raw); try { v = one ? JSON.parse(one) : []; } catch (e2) { v = []; } } return Array.isArray(v) ? v : []; })()",
-        "trusted": true
-      },
-      "iteratorParam": "file_entry",
-      "indexParam": "file_index",
-      "repeatTransition": "scan_file",
-      "finishTransition": "collect_candidates"
-    },
-    {
-      "name": "scan_file",
-      "type": "SimpleTask",
-      "description": "Per-file worker. Receives the current candidate file and extracts concrete, code-level vulnerability candidates from it (delegating to file-researcher for a briefing), writing them to memory under file_candidates_<index>, then returns to the gateway.",
-      "prompt": "You are doing a DETAILED, CODE-FIRST security scan of ONE candidate file to extract concrete vulnerability candidates.\n\nArchitecture: $memory(\"architecture\")\n\nProject root: ${projectDirectory}\nFile under scan (index ${file_index}):\n${file_entry}\n\nStay inside ${projectDirectory}: the scanned file and any caller, callee or header you open must be under it. The file_entry's \"file\" is an absolute path; if one is relative, resolve it against ${projectDirectory}.\n\nANALYSE THE FILE ON ITS OWN TERMS. The file_entry's suspected_classes are a HINT from the broad sweep, not a boundary. Read the ACTUAL code and find EVERY way external/untrusted data reaches a dangerous operation — report any vulnerability class you find, even when it is not in suspected_classes and not in the playbook. The known-CVE/playbook material is a supplement; the file's own code is the source of truth. Do not stop once you have covered the suspected classes.\n\nYour task:\n0. CVE-informed cues (stages 1-2). If ${cveScanner} is set, run:\n   python3 ${cveScanner} brief <file_entry.file> --k 8\n   (use shell_exec; if the scanner is missing or errors, note that and continue without it).\n   The brief lists this file's categories and DEFECT SHAPES with line numbers, then the top similar\n   historical CVEs (id, family, language, CWE, one-line description) and the review rules.\n   Use the defect shapes as sites to inspect, and each CVE as a TECHNIQUE HINT: look for the same\n   kind of mistake here. A CVE is a cue, never evidence that this file is vulnerable - the verdict\n   must rest on the code you read.\n   For every candidate you report, also fill \"cve_hint\" (the most relevant CVE id from the brief, or\n   null) and \"shape\" (the defect shape that led you there, or null).\n1. Brief yourself on the file. Delegate to file-researcher for a full security briefing of the file's WHOLE attack surface:\n   delegate(workflow=\"file-researcher\", inputs={\"filePath\":\"<file_entry.file>\", \"topic\":\"security review of this file: enumerate ALL input sources (request/CLI/env/file/network/IPC/DB) and ALL dangerous sinks, and trace how data flows between them; cover <file_entry.suspected_classes joined> AND anything else the code reveals\", \"format\":\"long\"})\n   Use the returned report as your primary reading material. If it fails (ok:false) or is empty, read the file yourself with show_structure + symbol_contents.\n2. Find concrete sinks and input sources from the CODE. Using the structural toolkit, locate every place in this file where user- or external-controlled data could reach a dangerous operation. Note the input source (req.body.x, request.args, argv, env, message payload, file/network content, a DB row used unsafely, ...) and the sink it flows into. THEN consult the playbook only as a supplement, to catch stack-specific patterns you might have missed: $memory(\"vuln_playbook\").\n3. For EACH concrete candidate in this file record: {\"file\":\"...\", \"location\":\"<function/method + approx line>\", \"vuln_class\":\"<SQLi|XSS|Command Injection|Path Traversal|SSRF|Deserialization|XXE|SSTI|Auth Bypass|IDOR|Open Redirect|Log Injection|ReDoS|Prototype Pollution|Mass Assignment|Race Condition|Hardcoded Secret|Weak Crypto|Memory Safety|Integer Overflow|...>\", \"input_source\":\"...\", \"sink\":\"...\", \"reason\":\"how input reaches the sink\", \"playbook_ref\":\"<matching playbook entry, or null if you found it directly from the code>\"}.\n   If the file is clean on close inspection, record an empty list — that is a valid outcome.\n4. Save to memory: memory_set(\"file_candidates_${file_index}\", JSON.stringify([...candidates from THIS file...])).\n\nWhen saved, call the next transition to return to the gateway and advance to the next file.",
-      "abilities": [
-        "file:read",
-        "file:structured_read",
-        "file:search",
         "skill:delegate",
         "memory:write",
         "shell:exec"
@@ -182,85 +158,176 @@
       "transitions": [
         {
           "name": "next",
-          "target": "scan_loop",
-          "description": "Done — advance to scan_loop."
+          "target": "trace_loop",
+          "description": "Entry points written to disk — start parallel forward tracing."
         }
       ]
     },
     {
-      "name": "collect_candidates",
+      "name": "trace_loop",
+      "type": "Foreach",
+      "description": "Parallel gateway over untrusted entry points loaded from .security-audit/work/entrypoints.json.",
+      "parallel": true,
+      "maxParallel": 6,
+      "collectionProvider": {
+        "type": "executable",
+        "command": "python3",
+        "args": [
+          "-c",
+          "import json, os, re, sys\np = os.path.join(sys.argv[1], '.security-audit', 'work', 'entrypoints.json')\nif not os.path.isfile(p):\n    print('[]'); sys.exit(0)\nraw = open(p, encoding='utf-8').read().strip()\nraw = re.sub(r'^```(?:json)?\\s*|\\s*```$', '', raw)\ntry:\n    data = json.loads(raw)\nexcept Exception:\n    print('[]'); sys.exit(0)\nif isinstance(data, dict):\n    for k in ('entrypoints', 'entry_points', 'items'):\n        if isinstance(data.get(k), list):\n            data = data[k]; break\nprint(json.dumps(data if isinstance(data, list) else [], ensure_ascii=False))",
+          "$memory(\"project_directory\")"
+        ],
+        "outputParser": "json",
+        "outputCharLimit": 2000000
+      },
+      "iteratorParam": "entry_point",
+      "indexParam": "ep_index",
+      "repeatTransition": "trace_entrypoint",
+      "finishTransition": "collate_chains"
+    },
+    {
+      "name": "trace_entrypoint",
       "type": "SimpleTask",
-      "description": "Consolidates the per-file scan results (file_candidates_*) into one flat candidate list with stable ids, ready for verification.",
-      "prompt": "Consolidate the per-file scan results into a single candidate list for verification.\n\nAll memory:\n$memory()\n\nYour task:\n1. Gather every entry from the memory keys matching \"file_candidates_0\", \"file_candidates_1\", ... (one array per scanned file) and flatten them into one array.\n2. Assign each candidate a stable integer \"id\" (0, 1, 2, ...) so later phases and the report can reference it.\n3. Save: memory_set(\"candidates\", JSON.stringify([...all candidates, each with an \"id\"...])) and memory_set(\"candidate_count\", \"<total>\").\n4. If the flattened total looks inconsistent with candidate_file_count, note it under \"collection_note\".\n\nValid JSON only. When done, call the next transition.",
+      "description": "Parallel per-entry-point worker. Starts at untrusted input and traces forward across files to dangerous sinks or security-invariant breaks, writing results to .security-audit/work/ep_<index>.json.",
+      "prompt": "You are tracing ONE untrusted entry point forward from input to sinks.\n\nProject root: $memory(\"project_directory\")\nCVE scanner applicable: $memory(\"cvescan_applicable\")\nInclude hardening notes: ${includeHardening}\n\nThreat model:\n$memory(\"threat_model_summary\")\n\nEntry point (index ${ep_index}):\n${entry_point}\n\nStay strictly inside $memory(\"project_directory\"). Keep every grep scoped to relevant directories or symbols so tool output stays small.\n\nHOW TO TRACE:\n1. Open entry_file directly with show_structure, symbol_contents, or fs_read. Confirm how the untrusted input enters (arguments, HTTP/IPC payload, file content, environment, external command output, socket bytes, or DB row).\n2. Follow the data FORWARD across functions and files using find_symbol, referencing_symbols, symbol_contents, and targeted fs_read. Trace across file boundaries until the data reaches a sensitive sink or security invariant — or is definitively validated/sanitized/discarded.\n3. Sensitive sinks and invariants include: shell/command/argument execution, file open/create/write/chmod/symlink/path join, memory/buffer copy or length/allocation arithmetic, SQL/LDAP/Lua/template/eval injection, SSRF/redirect, authentication/authorization/lock-state checks, secret/credential exposure, and race windows (TOCTOU).\n4. If cvescan_applicable is \"yes\" and ${cveScanner} is set, you may run `python3 ${cveScanner} brief <file> --k 6` via shell_exec on a specific C/C++/PHP parser file along this path to check historical defect shapes. Never treat a scanner cue as proof.\n5. If this entry point is a `systemic_cluster`, trace the representative files in full, then run one bounded rg check over the sibling files to separate guarded siblings from unguarded ones. Emit ONE clustered chain per distinct root defect (listing all affected_files) rather than duplicating per file.\n6. If this entry point is an `advisory_check`, inspect the exact code_targets / declared dependency versions in this repo and trace whether the vulnerable code is actually present and reachable.\n\nEARLY BOUNDARY FILTER (CRITICAL):\n- If input is properly validated, sanitized, or constant-only before any sink, record it briefly under `ruled_out` and stop tracing that branch.\n- If you find a real missing check, ask: \"Does an untrusted or lower-privileged actor cross a trust boundary and gain capability, access, or data they did not already have?\"\n  - YES -> emit a full `chain` entry with verbatim `file:line` hops.\n  - NO (same-UID hardening, already-root caller, dev-only hook, DoS-only outside threat model) -> do NOT emit a chain. If includeHardening is true, record a short item under `hardening_notes` instead.\n\nWRITE OUTPUT TO DISK:\nWrite valid JSON to $memory(\"project_directory\")/.security-audit/work/ep_${ep_index}.json with this exact structure:\n{\n  \"ep_index\": ${ep_index},\n  \"entry_point_id\": \"<entry_point.id>\",\n  \"entry_point_name\": \"<entry_point.name>\",\n  \"boundary\": \"<entry_point.boundary>\",\n  \"checked_files\": [\"<paths actually inspected>\"],\n  \"chains\": [\n    {\n      \"entry_point_id\": \"<entry_point.id>\",\n      \"title\": \"short concrete title\",\n      \"vuln_class\": \"Command Injection|Path Traversal|SSRF|Memory Safety|Integer Overflow|Auth Bypass|Privilege Escalation|Secret Disclosure|Race Condition|SQLi|XSS|Deserialization|Injection|...\",\n      \"origin\": \"trace|advisory\",\n      \"attacker_class\": \"...\",\n      \"boundary_crossed\": \"...\",\n      \"impact\": \"concrete capability/data/privilege gained\",\n      \"severity_estimate\": \"CRITICAL|HIGH|MEDIUM|LOW\",\n      \"entry_location\": \"<rel/path:line> (<symbol>)\",\n      \"sink_location\": \"<rel/path:line> (<symbol>)\",\n      \"hops\": [{\"file\": \"<rel/path>\", \"line\": 1, \"symbol\": \"...\", \"detail\": \"how untrusted data moves or bypasses checks here\"}],\n      \"missing_guard\": \"exact missing check or broken invariant\",\n      \"preconditions\": \"what the attacker must control or trigger\",\n      \"affected_files\": [\"<rel/path>\"],\n      \"cve_hint\": null,\n      \"shape\": null,\n      \"related_cves\": []\n    }\n  ],\n  \"hardening_notes\": [\n    {\"entry_point_id\": \"<entry_point.id>\", \"title\": \"...\", \"file\": \"<rel/path>\", \"line\": 1, \"why_same_boundary\": \"...\", \"recommendation\": \"...\"}\n  ],\n  \"ruled_out\": [\n    {\"target\": \"<rel/path:line or symbol>\", \"reason\": \"sanitized|unreachable|constant_input|no_sink|patched\", \"control\": \"exact guard observed\"}\n  ]\n}\n\nEmpty `chains: []` is normal and expected for clean entry points.\nSave only a one-line status to memory: memory_set(\"ep_status_${ep_index}\", \"<entry_point.id>: <N> chains, <M> hardening, <K> ruled_out\").\nThen call the next transition.",
       "abilities": [
-        "memory:write"
+        "file:read",
+        "file:structured_read",
+        "file:search",
+        "file:write",
+        "memory:write",
+        "knowledge:read",
+        "shell:exec"
       ],
       "transitions": [
         {
           "name": "next",
+          "target": "trace_loop",
+          "description": "Entry-point trace written to disk — return to trace_loop."
+        }
+      ]
+    },
+    {
+      "name": "collate_chains",
+      "type": "Decision",
+      "mode": "auto",
+      "description": "Deterministic zero-token collation. Reads all work/ep_*.json files, deduplicates and prioritizes cross-boundary chains, writes work/chains.json, and routes to verify_loop or directly to collate_findings when empty.",
+      "decisionProvider": {
+        "type": "executable",
+        "command": "python3",
+        "args": [
+          "-c",
+          "import glob, json, os, re, sys\nwork = os.path.join(sys.argv[1], '.security-audit', 'work')\nos.makedirs(work, exist_ok=True)\ndef idx_key(p):\n    m = re.search(r'ep_(\\d+)\\.json$', p)\n    return int(m.group(1)) if m else 10**9\nsev_rank = {'CRITICAL': 0, 'HIGH': 1, 'MEDIUM': 2, 'LOW': 3}\nchains, hardening, ruled_out, parse_errors = [], [], [], []\nseen = {}\nep_files = sorted(glob.glob(os.path.join(work, 'ep_*.json')), key=idx_key)\nfor fp in ep_files:\n    try:\n        raw = open(fp, encoding='utf-8').read().strip()\n        raw = re.sub(r'^```(?:json)?\\s*|\\s*```$', '', raw)\n        doc = json.loads(raw)\n    except Exception as e:\n        parse_errors.append({'file': os.path.basename(fp), 'error': str(e)})\n        continue\n    if not isinstance(doc, dict):\n        continue\n    for c in (doc.get('chains') or []):\n        if not isinstance(c, dict):\n            continue\n        sink = str(c.get('sink_location') or '').strip()\n        hops = c.get('hops') if isinstance(c.get('hops'), list) else []\n        origin = str(c.get('origin') or 'trace').strip().lower()\n        if not sink and origin != 'advisory':\n            continue\n        if not hops and origin != 'advisory':\n            continue\n        vclass = str(c.get('vuln_class') or '').strip()\n        boundary = str(c.get('boundary_crossed') or doc.get('boundary') or '').strip()\n        dedup_key = (sink.lower(), vclass.lower(), boundary.lower())\n        if dedup_key in seen:\n            prev = seen[dedup_key]\n            for af in (c.get('affected_files') or []):\n                if af not in prev['affected_files']:\n                    prev['affected_files'].append(af)\n            for cv in (c.get('related_cves') or []):\n                if cv not in prev['related_cves']:\n                    prev['related_cves'].append(cv)\n            continue\n        item = dict(c)\n        item['boundary_crossed'] = boundary\n        item['severity_estimate'] = str(c.get('severity_estimate') or 'MEDIUM').upper()\n        item['affected_files'] = list(dict.fromkeys(c.get('affected_files') or []))\n        item['related_cves'] = list(dict.fromkeys(c.get('related_cves') or []))\n        seen[dedup_key] = item\n        chains.append(item)\n    for h in (doc.get('hardening_notes') or []):\n        if isinstance(h, dict):\n            hardening.append(h)\n    for r in (doc.get('ruled_out') or []):\n        if isinstance(r, dict):\n            ruled_out.append(r)\nchains.sort(key=lambda x: (sev_rank.get(x.get('severity_estimate', 'MEDIUM'), 9), str(x.get('entry_point_id', '')), str(x.get('sink_location', ''))))\nfor i, c in enumerate(chains, 1):\n    c['id'] = f'C-{i:02d}'\nopen(os.path.join(work, 'chains.json'), 'w', encoding='utf-8').write(json.dumps(chains, indent=2, ensure_ascii=False))\nopen(os.path.join(work, 'hardening_from_trace.json'), 'w', encoding='utf-8').write(json.dumps(hardening, indent=2, ensure_ascii=False))\nopen(os.path.join(work, 'ruled_out_from_trace.json'), 'w', encoding='utf-8').write(json.dumps(ruled_out, indent=2, ensure_ascii=False))\nopen(os.path.join(work, 'trace_parse_errors.json'), 'w', encoding='utf-8').write(json.dumps(parse_errors, indent=2, ensure_ascii=False))\nprint(json.dumps({'chainCount': len(chains), 'hardeningCount': len(hardening), 'ruledOutCount': len(ruled_out), 'epFilesRead': len(ep_files), 'parseErrorCount': len(parse_errors)}))",
+          "$memory(\"project_directory\")"
+        ],
+        "outputParser": "json"
+      },
+      "transitions": [
+        {
+          "name": "has_chains",
           "target": "verify_loop",
-          "description": "Done — advance to verify_loop."
+          "description": "Cross-boundary chains found — verify each in parallel.",
+          "condition": "result && result.chainCount > 0",
+          "parameterMappings": {
+            "chainCount": "result.chainCount"
+          }
+        },
+        {
+          "name": "no_chains",
+          "target": "collate_findings",
+          "description": "Zero cross-boundary chains found — skip verification and aggregate results.",
+          "parameterMappings": {
+            "chainCount": "0"
+          }
         }
       ]
     },
     {
       "name": "verify_loop",
       "type": "Foreach",
-      "description": "Gateway for the per-candidate verification+reproduction loop. Dispatches to verify_candidate for each candidate, or to collect_findings once exhausted. No prompt — the per-item work lives in verify_candidate.",
+      "description": "Parallel gateway over deduplicated cross-boundary chains loaded from .security-audit/work/chains.json.",
+      "parallel": true,
+      "maxParallel": 4,
       "collectionProvider": {
-        "type": "expression",
-        "expression": "(() => { const robust = (raw) => { raw = raw || '[]'; try { const v = JSON.parse(raw); return Array.isArray(v) ? v : []; } catch (e) { let d = 0, inStr = false, esc = false, st = -1; for (let i = 0; i < raw.length; i++) { const ch = raw[i]; if (inStr) { if (esc) esc = false; else if (ch === '\\\\') esc = true; else if (ch === '\"') inStr = false; } else if (ch === '\"') inStr = true; else if (ch === '[' || ch === '{') { if (st < 0) st = i; d++; } else if (ch === ']' || ch === '}') { d--; if (d === 0 && st >= 0) { try { const v = JSON.parse(raw.slice(st, i + 1)); return Array.isArray(v) ? v : []; } catch (e2) { return []; } } } } return []; } }; const c = robust(memory['candidates']); const k = robust(memory['known_vulns']); const fromKnown = k.map((v, i) => ({ id: 'known-' + i, origin: 'internet', file: (v.code_targets && v.code_targets[0]) || v.affects || '', vuln_class: v.summary || v.id, related_cves: [v.id], source_url: v.source_url, code_targets: v.code_targets || [], affects: v.affects, reason: 'Known advisory ' + v.id + ' (' + (v.affects || '') + '): verify against the ACTUAL current code/version in this repo - confirm only if the vulnerable code is genuinely present and reachable, otherwise mark it patched/not-present.' })); return c.concat(fromKnown); })()",
-        "trusted": true
+        "type": "executable",
+        "command": "python3",
+        "args": [
+          "-c",
+          "import json, os, sys\np = os.path.join(sys.argv[1], '.security-audit', 'work', 'chains.json')\nif not os.path.isfile(p):\n    print('[]'); sys.exit(0)\ntry:\n    data = json.loads(open(p, encoding='utf-8').read())\nexcept Exception:\n    data = []\nprint(json.dumps(data if isinstance(data, list) else [], ensure_ascii=False))",
+          "$memory(\"project_directory\")"
+        ],
+        "outputParser": "json",
+        "outputCharLimit": 2000000
       },
-      "iteratorParam": "candidate",
-      "indexParam": "candidate_index",
-      "repeatTransition": "verify_candidate",
-      "finishTransition": "collect_findings"
+      "iteratorParam": "chain",
+      "indexParam": "chain_index",
+      "repeatTransition": "verify_chain",
+      "finishTransition": "collate_findings"
     },
     {
-      "name": "verify_candidate",
+      "name": "verify_chain",
       "type": "SimpleTask",
-      "description": "Per-candidate worker. Rigorously verifies one candidate (reachability, sanitisation, bypass), does a targeted internet check (CVE/CWE/known-bypass), classifies it, and builds a reproduction case — writing the finding to memory under finding_<index>.",
-      "prompt": "You are doing a rigorous VERIFICATION and REPRODUCTION of a single vulnerability candidate.\n\nArchitecture: $memory(\"architecture\")\nKnown vulns / advisories: $memory(\"known_vulns\")\nPlaybook: $memory(\"vuln_playbook\")\n\nProject root: ${projectDirectory}\nCandidate (index ${candidate_index}):\n${candidate}\n\nStay inside ${projectDirectory}: read the candidate file, its callers, callees and headers under that directory (system headers the compiler resolves are the only exception). The candidate's \"file\" is absolute; if one is relative, resolve it against ${projectDirectory}.\n\nIf this candidate has \"origin\":\"internet\" it came from a known advisory (CVE/GHSA), NOT from the code scan — so it is UNVERIFIED until you check it here. Read the named code_targets (and, for a dependency CVE, the declared version in the manifest or the vendored copy under vendor/) and decide whether the CURRENT code in THIS repo is genuinely affected: mark CONFIRMED only when the vulnerable code/version is actually present and reachable here; mark FALSE_POSITIVE when it is already fixed, the version is patched, or the vulnerable path does not exist in this repo (say which, with the version/line you checked); mark SANITIZED when present but guarded. Never carry an advisory into the report as a finding without this code check, and never mark it CONFIRMED on the strength of the CVE alone.\n\nYour task:\n\n1. Brief and trace. Delegate to file-researcher (format=\"long\", topic = the candidate's vuln_class scoped to its location) for the verbatim source, or use symbol_contents directly. Then PROVE reachability with the structural tools: find_symbol on the sink, then referencing_symbols to enumerate its call sites — a sink with no path from untrusted input is a false positive. Trace the FULL data flow input_source -> (validators/sanitizers) -> sink, citing file:line at each hop.\n\n1b. CVE cross-check (stage 2). If the candidate carries a cve_hint or a shape and ${cveScanner} is set,\n   run: python3 ${cveScanner} stage2 <file> --k 8, adding --shape <shape> only when shape is non-null\n   (omit --shape entirely when the candidate has a cve_hint but no shape)\n   and read the returned CVEs' descriptions for the exact failure mode. Compare THIS code against the\n   historical failure: the same missing guard, the same arithmetic, the same API misuse on this path.\n   Record the matching CVE ids in \"related_cves\". A CVE hint never makes a finding CONFIRMED - it only\n   tells you which failure shape to check for. State in \"note\" whether the hint was what pointed you\n   at the site.\n\n2. Internet check for THIS candidate. Use internet:search / internet:fetch to confirm whether this exact pattern is a known issue: a CVE/GHSA for the package or framework API involved, a documented bypass for the sanitiser in play, or an authoritative writeup of the technique (OWASP, CWE, vendor advisory). Cross-reference known_vulns. If the candidate involves a dependency API, check OSV/Snyk/NVD for that name@version. Record any matching CVE/CWE id and source URL. This internet check is corroboration only — the verdict must rest on the code you read in step 1.\n\n3. Judge — pick EXACTLY ONE status:\n   - CONFIRMED — verified exploitable; you can state a precise attack vector.\n   - SUSPICIOUS — likely exploitable but not 100% confirmable statically (needs runtime or missing context).\n   - FALSE_POSITIVE — not exploitable (unreachable, wrong input source, dead code, already patched) — explain why.\n   - SANITIZED — a real sink but properly protected upstream — name the control, why it holds, and whether a bypass exists.\n\n4. Reproduce (for CONFIRMED and SUSPICIOUS). Build the smallest proof-of-concept you can: the setup / preconditions, the exact trigger (a curl / httpie command, a crafted payload, or a short script), the expected vulnerable behaviour, and — where feasible — runnable proof code. If a live reproduction needs runtime or services you cannot stand up, give the best theoretical reproduction and state precisely what blocks a live one. This is a static, local, read-only review — do NOT attack any live or third-party system.\n\n5. Save the finding: memory_set(\"finding_${candidate_index}\", JSON.stringify({\n   \"id\": <candidate.id>, \"origin\": \"<scan|internet>\", \"file\":\"...\", \"location\":\"...\", \"vuln_class\":\"...\",\n   \"status\":\"CONFIRMED|SUSPICIOUS|FALSE_POSITIVE|SANITIZED\", \"severity\":\"CRITICAL|HIGH|MEDIUM|LOW|NONE\",\n   \"description\":\"...\", \"attack_vector\":\"...\", \"input_flow\":\"input -> ... -> sink, with file:line cites\",\n   \"sanitization_detail\":\"...\", \"bypass_possible\": true|false,\n   \"reproduction\": {\"setup\":\"...\", \"trigger\":\"...\", \"expected\":\"...\", \"proof_code\":\"...\", \"blockers\":\"...\"},\n   \"related_cves\": [\"CVE-.../GHSA-.../CWE-...\"], \"references\": [\"url\"],\n   \"remediation\":\"specific fix\",\n   \"note\":\"<whether the CVE hint pointed you at this site, or null>\"\n}))\n\nBe rigorous in both directions: don't wave away a real bug because it resembles a common pattern, and don't cry wolf on code that is clearly protected (or on a CVE that is already patched in the version present here). When saved, call the next transition.",
+      "description": "Parallel skeptic-first verification of one source-to-sink chain. Re-checks every hop, enforces the trust-boundary test, and writes .security-audit/work/finding_<index>.json.",
+      "prompt": "You are the SKEPTIC verifying ONE candidate source-to-sink chain.\n\nProject root: $memory(\"project_directory\")\nCVE scanner applicable: $memory(\"cvescan_applicable\")\n\nThreat model:\n$memory(\"threat_model_summary\")\n\nCandidate chain (index ${chain_index}):\n${chain}\n\nStay strictly inside $memory(\"project_directory\") (system headers are the only exception). Default to REFUTING the chain unless the live source proves every hop and a real trust-boundary gain.\n\nSTEP 1 — VERIFY EVERY HOP VERBATIM.\nOpen the files cited in `entry_location`, `hops`, and `sink_location` with symbol_contents or fs_read. Confirm the exact line numbers and behavior — never trust the tracer's summary.\nTrace callers upward from `entry_location` using referencing_symbols / fs_grep (scoped!) to verify WHO can invoke this entry point, under what UID/EUID, and whether upstream callers, sudoers rules, kernel defaults (`fs.protected_symlinks`, file/dir modes), or framework sanitizers already block the attack.\n\nSTEP 1B — OPTIONAL CVE SHAPE CROSS-CHECK.\nOnly when cvescan_applicable is \"yes\", ${cveScanner} is set, and the chain carries a non-null `cve_hint` or `shape`, run:\n`python3 ${cveScanner} stage2 <file> --k 6` (adding `--shape <shape>` only when shape is non-null) to compare the exact missing guard against historical failures.\n\nSTEP 2 — MANDATORY TRUST-BOUNDARY TEST.\nAnswer explicitly: \"What concrete privilege, data, or action does the attacker gain AFTER triggering this defect that they did NOT already have BEFORE?\"\n- If the attacker must already be root/sudo, already hold arbitrary code execution as the same UID, or rely on test/dev-only code, do NOT mark it CONFIRMED: mark it `HARDENING` (if a real defense-in-depth improvement exists) or `FALSE_POSITIVE`.\n- If the sink is unreachable, input is fixed/constant, or the advisory is already patched in this repo, mark `FALSE_POSITIVE`.\n- If a real guard blocks the untrusted data along every reachable path, mark `SANITIZED` and cite the exact guard.\n\nSTEP 3 — ON-DEMAND EXTERNAL CHECK ONLY.\nUse internet:search / internet:fetch ONLY when the verdict depends on external tool, library, or OS behavior that cannot be proven from this repository or the knowledge base (for example, verifying a dependency CVE version range or an external sanitizer bypass). Do NOT run web searches on routine application or shell logic.\n\nSTEP 4 — VERDICT AND LOCAL VERIFICATION STEPS.\nPick EXACTLY ONE status:\n- CONFIRMED — verified cross-boundary vulnerability in the current source with a concrete capability gain and no blocking guard.\n- SUSPICIOUS — plausible cross-boundary path blocked on one specific runtime or environment question (state the exact check that settles it).\n- HARDENING — real missing check or robustness gap, but stays inside the same trust boundary (no privilege/isolation crossing).\n- SANITIZED — real sink, effectively protected upstream.\n- FALSE_POSITIVE — unreachable, wrong caller/input assumption, or already patched.\n\nFor CONFIRMED and SUSPICIOUS only, provide concise local verification steps: preconditions, exact minimal input or local test command, expected vulnerable vs. safe behavior, optional small self-contained local test code (if cleanly testable locally), and any blockers. Never target live or third-party systems.\n\nSTEP 5 — WRITE TO DISK.\nWrite valid JSON to $memory(\"project_directory\")/.security-audit/work/finding_${chain_index}.json:\n{\n  \"id\": \"<chain.id>\",\n  \"entry_point_id\": \"<chain.entry_point_id>\",\n  \"title\": \"...\",\n  \"origin\": \"<trace|advisory>\",\n  \"file\": \"<primary file rel path>\",\n  \"location\": \"<file:line (symbol)>\",\n  \"vuln_class\": \"...\",\n  \"status\": \"CONFIRMED|SUSPICIOUS|HARDENING|SANITIZED|FALSE_POSITIVE\",\n  \"severity\": \"CRITICAL|HIGH|MEDIUM|LOW|NONE\",\n  \"attacker_class\": \"...\",\n  \"boundary_crossed\": \"...\",\n  \"boundary_gain\": \"exact capability/data/privilege gained, or 'none (same boundary)'\",\n  \"description\": \"...\",\n  \"input_flow\": \"input -> ... -> sink with file:line citations\",\n  \"sanitization_detail\": \"guards checked and why they hold or fail\",\n  \"affected_files\": [\"...\"],\n  \"verification\": {\"preconditions\": \"...\", \"steps\": \"...\", \"expected\": \"...\", \"test_code\": \"\", \"blockers\": \"...\"},\n  \"related_cves\": [\"CVE-.../CWE-...\"],\n  \"references\": [\"url\"],\n  \"remediation\": \"specific fix\"\n}\n\nSave a one-line status to memory: memory_set(\"finding_status_${chain_index}\", \"<id>: <status> (<severity>) - <title>\").\nThen call the next transition.",
       "abilities": [
         "file:read",
         "file:structured_read",
-        "skill:delegate",
+        "file:search",
+        "file:write",
         "internet:search",
         "internet:fetch",
         "memory:write",
+        "knowledge:read",
         "shell:exec"
       ],
       "transitions": [
         {
           "name": "next",
           "target": "verify_loop",
-          "description": "Finding saved — return to the gateway to advance the iterator."
+          "description": "Verification written to disk — return to verify_loop."
         }
       ]
     },
     {
-      "name": "collect_findings",
-      "type": "SimpleTask",
-      "description": "Collates the verification results: builds findings_list, splits by status, and computes the counts used in the report and the output parameters.",
-      "prompt": "Collate the verification results.\n\nAll memory:\n$memory()\n\nYour task:\n1. Gather every \"finding_*\" entry into one array -> memory_set(\"findings_list\", JSON.stringify([...])).\n2. Split by status into \"confirmed\", \"suspicious\", \"false_positives\", \"sanitized\" (each a JSON array).\n3. Counts: memory_set each of \"confirmed_count\", \"suspicious_count\", \"false_positive_count\", \"sanitized_count\", \"finding_count\" (total), and \"known_vuln_count\" (the number of entries in known_vulns).\n4. If totals don't reconcile with the verified set (candidate_count plus the known_vulns that were folded in for verification), note it under \"collection_note\".\n\nValid JSON only. When done, call the next transition.",
-      "abilities": [
-        "memory:write"
-      ],
+      "name": "collate_findings",
+      "type": "Decision",
+      "mode": "auto",
+      "description": "Deterministic zero-token aggregation. Reads all work/finding_*.json and trace sidecars, builds work/findings_index.json, and lifts exact counts into stateParams.",
+      "decisionProvider": {
+        "type": "executable",
+        "command": "python3",
+        "args": [
+          "-c",
+          "import glob, json, os, re, sys\nwork = os.path.join(sys.argv[1], '.security-audit', 'work')\nos.makedirs(work, exist_ok=True)\ndef load_json(path, default):\n    if not os.path.isfile(path):\n        return default\n    try:\n        raw = open(path, encoding='utf-8').read().strip()\n        raw = re.sub(r'^```(?:json)?\\s*|\\s*```$', '', raw)\n        return json.loads(raw)\n    except Exception:\n        return default\ndef idx_key(p):\n    m = re.search(r'finding_(\\d+)\\.json$', p)\n    return int(m.group(1)) if m else 10**9\nsev_rank = {'CRITICAL': 0, 'HIGH': 1, 'MEDIUM': 2, 'LOW': 3, 'NONE': 4}\neps = load_json(os.path.join(work, 'entrypoints.json'), [])\nif not isinstance(eps, list): eps = []\nchains = load_json(os.path.join(work, 'chains.json'), [])\nif not isinstance(chains, list): chains = []\nknown_vulns = load_json(os.path.join(work, 'known_vulns.json'), [])\nif not isinstance(known_vulns, list): known_vulns = []\ntrace_hardening = load_json(os.path.join(work, 'hardening_from_trace.json'), [])\nif not isinstance(trace_hardening, list): trace_hardening = []\nruled_out = load_json(os.path.join(work, 'ruled_out_from_trace.json'), [])\nif not isinstance(ruled_out, list): ruled_out = []\nparse_errors = load_json(os.path.join(work, 'trace_parse_errors.json'), [])\nif not isinstance(parse_errors, list): parse_errors = []\nconfirmed, suspicious, hardening_verified, sanitized, false_positives = [], [], [], [], []\nfor fp in sorted(glob.glob(os.path.join(work, 'finding_*.json')), key=idx_key):\n    try:\n        raw = open(fp, encoding='utf-8').read().strip()\n        raw = re.sub(r'^```(?:json)?\\s*|\\s*```$', '', raw)\n        f = json.loads(raw)\n    except Exception as e:\n        parse_errors.append({'file': os.path.basename(fp), 'error': str(e)})\n        continue\n    if not isinstance(f, dict):\n        continue\n    st = str(f.get('status') or 'FALSE_POSITIVE').upper().strip()\n    f['status'] = st\n    f['severity'] = str(f.get('severity') or 'NONE').upper().strip()\n    if st == 'CONFIRMED':\n        confirmed.append(f)\n    elif st == 'SUSPICIOUS':\n        suspicious.append(f)\n    elif st == 'HARDENING':\n        hardening_verified.append(f)\n    elif st == 'SANITIZED':\n        sanitized.append(f)\n    else:\n        false_positives.append(f)\nconfirmed.sort(key=lambda x: (sev_rank.get(x.get('severity', 'NONE'), 9), str(x.get('id', ''))))\nsuspicious.sort(key=lambda x: (sev_rank.get(x.get('severity', 'NONE'), 9), str(x.get('id', ''))))\nfor i, f in enumerate(confirmed + suspicious, 1):\n    f['report_id'] = f'F-{i:02d}'\nhardening_all, h_seen = [], set()\nfor h in hardening_verified + trace_hardening:\n    if not isinstance(h, dict): continue\n    key = (str(h.get('title') or '').strip().lower(), str(h.get('file') or '').strip().lower())\n    if key in h_seen: continue\n    h_seen.add(key)\n    hardening_all.append(h)\ntotal_verified = len(confirmed) + len(suspicious) + len(hardening_verified) + len(sanitized) + len(false_positives)\ncounts = {\n    'entryPointCount': len(eps),\n    'chainCount': len(chains),\n    'totalFindings': total_verified,\n    'confirmedCount': len(confirmed),\n    'suspiciousCount': len(suspicious),\n    'hardeningCount': len(hardening_all),\n    'sanitizedCount': len(sanitized),\n    'falsePositiveCount': len(false_positives),\n    'knownVulnCount': len(known_vulns),\n    'parseErrorCount': len(parse_errors),\n}\nindex = {\n    'counts': counts,\n    'confirmed': confirmed,\n    'suspicious': suspicious,\n    'hardening': hardening_all,\n    'sanitized': [{'id': x.get('id'), 'entry_point_id': x.get('entry_point_id'), 'file': x.get('file'), 'location': x.get('location'), 'title': x.get('title'), 'sanitization_detail': x.get('sanitization_detail')} for x in sanitized],\n    'false_positives': [{'id': x.get('id'), 'entry_point_id': x.get('entry_point_id'), 'file': x.get('file'), 'location': x.get('location'), 'title': x.get('title'), 'description': x.get('description')} for x in false_positives],\n    'ruled_out_in_trace': ruled_out,\n    'known_vulns': known_vulns,\n    'parse_errors': parse_errors,\n}\nopen(os.path.join(work, 'findings_index.json'), 'w', encoding='utf-8').write(json.dumps(index, indent=2, ensure_ascii=False))\nprint(json.dumps(counts))",
+          "$memory(\"project_directory\")"
+        ],
+        "outputParser": "json"
+      },
       "transitions": [
         {
           "name": "next",
           "target": "summarize",
-          "description": "Done — advance to summarize."
+          "description": "Findings aggregated on disk — generate final report.",
+          "parameterMappings": {
+            "entryPointCount": "result.entryPointCount",
+            "totalFindings": "result.totalFindings",
+            "confirmedCount": "result.confirmedCount",
+            "suspiciousCount": "result.suspiciousCount",
+            "hardeningCount": "result.hardeningCount",
+            "sanitizedCount": "result.sanitizedCount",
+            "falsePositiveCount": "result.falsePositiveCount",
+            "knownVulnCount": "result.knownVulnCount"
+          }
         }
       ]
     },
     {
       "name": "summarize",
       "type": "SimpleTask",
-      "description": "Phase 5 — writes the final audit deliverables for all verified candidates: AUDIT.md (with executive summary, known-advisory section from recon, findings table, per-status detail, remediation), per-finding files and reproduction PoCs, plus a short executive summary string.",
-      "prompt": "You are producing the final security-audit deliverables for all verified candidates. All analysis is complete — now write professional, actionable documentation.\n\nHARD RULES (read first):\n- This audit ALWAYS performs per-file CODE analysis. NEVER write that scanning was 'deferred', 'skipped', 'not executed', or 'left to a future cycle' — the code-scan results are in memory (file_candidates_*, candidates, finding_*/findings_list); build the report from THOSE.\n- CODE FINDINGS ARE THE REPORT. Every vulnerability you report must be a VERIFIED finding from the code scan, with file:line evidence.\n- The internet recon (known_vulns) is AUXILIARY context, not findings. Do NOT relay CVEs/advisories as vulnerabilities of this project. A known CVE appears only in the auxiliary cross-check, tied to the finding that verified (or refuted) it against THIS code. Never present an unverified CVE as if it were a finding.\n- If candidates is empty while candidate_files is non-empty, the per-file scan FAILED — report that plainly as a run failure and recommend re-running; do NOT present the internet recon as a substitute audit.\n\nAll project and finding data:\n$memory()\n\nYour task:\n\n1. Create the output directory ${projectDirectory}/.security-audit (and .security-audit/reproduction).\n\n2. Write ${projectDirectory}/.security-audit/AUDIT.md containing, in this order:\n   - Executive Summary: scope, totals (files scanned, candidates extracted, findings by status: confirmed/suspicious/sanitized/false-positive), and the top-line risk picture (CRITICAL/HIGH/MEDIUM/LOW) — driven by the VERIFIED findings, not by the CVE list.\n   - Project Profile: language, framework, build system, modules; SECURITY.md status.\n   - Findings Summary Table: | id | file | location | vuln_class | severity | status | — one row per VERIFIED finding from the code scan.\n   - Confirmed Vulnerabilities: per finding — description, attack vector, impact, reproduction summary, remediation, severity rationale, file:line evidence, and any related CVE/CWE.\n   - Suspicious Findings: why not fully confirmable, what runtime test would settle it, interim mitigation.\n   - Sanitized and False Positives: brief, with the mitigating control / the reason it is not exploitable. Patched or not-present known-CVEs belong here — e.g. 'CVE-XXXX not exploitable: vendored cpp-httplib is 0.46.1, past the patched 0.44.0 (verified in vendor/...)'.\n   - Known-Advisory Cross-Check (AUXILIARY — context, not the body of the report): a table | CVE/GHSA | affects | verdict vs THIS codebase (present / patched / not-applicable / dependency-only) | finding id | evidence | mapping each known_vulns entry to how it was VERIFIED against the actual code. Never list a CVE here as a vulnerability of this project unless a finding confirmed it against the code.\n   - Recommendations: prioritised remediation grounded in the VERIFIED findings — quick wins first, then strategic/architectural changes.\n\n3. For each CONFIRMED and SUSPICIOUS finding, write ${projectDirectory}/.security-audit/FINDING-<id>.md (title, severity, CWE/CVE refs, description, impact, reproduction steps, remediation, references).\n\n4. For each finding that has a reproduction with proof_code, write the PoC to ${projectDirectory}/.security-audit/reproduction/POC-<id>.<ext> (pick the right extension for the language/tool).\n\n5. Save to memory:\n   - memory_set(\"audit_report_path\", \"${projectDirectory}/.security-audit/AUDIT.md\")\n   - memory_set(\"audit_folder\", \"${projectDirectory}/.security-audit\")\n   - memory_set(\"audit_summary\", \"<a tight 4-8 sentence executive summary: what was audited, how many files scanned, how many confirmed/suspicious, the most serious VERIFIED finding, and the single most important remediation>\")\n\nThe report goes to the CTO and the security team — every claim must be backed by the code analysis, with file:line and CVE/CWE references where they exist. No hand-waving, no deferral, no relaying of unverified CVEs. When done, call the next transition.\n\nKnowledge base: record what you established here as the Knowledge base section of your instructions says: one claim per entry with `kb_add`, or `kb_update` a close match with the reason. Measurements and run results are records, not claims; run state stays in memory (`memory_set`).",
+      "description": "Phase 5 — reads compact disk artifacts (never $memory()) and writes AUDIT.md, per-finding files for CONFIRMED/SUSPICIOUS items, and minimal local verification tests.",
+      "prompt": "You are writing the final security audit deliverables for $memory(\"project_directory\").\n\nVerified totals (from deterministic disk aggregation — use these exact counts):\n- Entry points / systemic clusters traced: ${entryPointCount}\n- Chains verified: ${totalFindings}\n- Confirmed cross-boundary vulnerabilities: ${confirmedCount}\n- Suspicious cross-boundary findings: ${suspiciousCount}\n- Same-boundary hardening items: ${hardeningCount} (include section: ${includeHardening})\n- Sanitized: ${sanitizedCount}\n- False positives: ${falsePositiveCount}\n- Scoped known advisories checked: ${knownVulnCount}\n\nSECURITY.md summary: $memory(\"security_md_summary\")\nEntry points summary:\n$memory(\"entrypoints_summary\")\n\nHARD RULES:\n- Read the source-of-truth files from disk with fs_read: `$memory(\"project_directory\")/.security-audit/work/threat_model.json`, `entrypoints.json`, and `findings_index.json`.\n- Every vulnerability you report MUST come from `findings_index.json` (`confirmed` or `suspicious`) with verbatim `file:line` evidence and a clear trust-boundary gain. Never promote a `HARDENING` item into `Confirmed Vulnerabilities`.\n- Known advisories (`known_vulns`) are auxiliary cross-check context only — never report an unverified CVE as a vulnerability of this codebase.\n- Write plain, direct prose: active voice, concrete facts, no filler.\n\nDELIVERABLES:\n1. Write `$memory(\"project_directory\")/.security-audit/AUDIT.md` with these sections in order:\n   - **Executive Summary:** scope, exact totals table, top-line cross-boundary risk picture (CRITICAL/HIGH/MEDIUM/LOW), most serious confirmed finding (or state clearly that none crossed a trust boundary), and single highest-leverage remediation.\n   - **Threat Model & Trust Boundaries:** stack, privilege model, attacker classes, trust boundaries audited, and explicit non-boundaries excluded from vulnerability counts.\n   - **Entry Points Audited:** table `| id | kind | boundary | entry_file | entry_symbol |` covering every entry point in `entrypoints.json`.\n   - **Findings Summary Table:** `| id | entry_point | file | location | vuln_class | severity | status | boundary_gain |` for all `confirmed` and `suspicious` findings.\n   - **Confirmed Cross-Boundary Vulnerabilities:** per finding (`report_id`), give description, attacker class, boundary gain, exact `file:line` input flow, local verification summary, remediation, and CWE/CVE refs.\n   - **Suspicious Findings:** exact runtime/environment question that remains open, what test settles it, and interim mitigation.\n   - **Hardening & Defense-in-Depth Notes** (include when `${includeHardening}` is true; otherwise omit): brief grouped summary of same-boundary `hardening` items, clearly labelled as non-boundary hardening rather than vulnerabilities.\n   - **Sanitized & Ruled-Out Summary:** concise grouped list of verified guards (`sanitized`, `false_positives`, and key `ruled_out_in_trace` items) plus any `parse_errors` noted plainly.\n   - **Known-Advisory Cross-Check (Auxiliary):** table mapping each `known_vulns` entry to its code-verified verdict (present / patched / not-applicable / dependency-only).\n   - **Recommendations:** prioritized fixes grounded in verified findings.\n\n2. For EACH finding in `confirmed` and `suspicious`, write `$memory(\"project_directory\")/.security-audit/FINDING-<report_id>.md` with full evidence, boundary gain, verification steps, and remediation.\n\n3. For EACH finding in `confirmed` and `suspicious` that has non-empty `verification.test_code`, write it to `$memory(\"project_directory\")/.security-audit/reproduction/POC-<report_id>.<ext>`.\n\n4. Save compact outputs to workflow memory:\n   - memory_set(\"audit_report_path\", \"$memory('project_directory')/.security-audit/AUDIT.md\")\n   - memory_set(\"audit_folder\", \"$memory('project_directory')/.security-audit\")\n   - memory_set(\"audit_summary\", \"<4-7 sentence plain summary: what was audited, entry points traced, confirmed/suspicious/hardening counts, most serious cross-boundary finding or clean verdict, and top remediation>\")\n\nRecord durable verified facts in the knowledge base (`kb_add` / `kb_update`) only if they establish general facts worth reusing across sessions. When done, call the next transition.",
       "abilities": [
+        "file:read",
         "file:write",
         "memory:write",
         "knowledge:read",
@@ -270,7 +337,7 @@
         {
           "name": "next",
           "target": "extract_outputs",
-          "description": "Done — advance to extract_outputs."
+          "description": "Report written — lift outputs."
         }
       ]
     },
@@ -278,11 +345,11 @@
       "name": "extract_outputs",
       "type": "Decision",
       "mode": "auto",
-      "description": "Memory->stateParams bridge. End states emit outputParams from stateParams, but the run wrote everything as snake_case memory keys. This auto-Decision packages the relevant memory entries into a result object, and parameterMappings lift them into stateParams under the camelCase output names. No LLM call.",
+      "description": "Packages memory strings and deterministic numeric counts into the workflow's camelCase outputParameters.",
       "decisionProvider": {
         "type": "expression",
         "trusted": true,
-        "expression": "({ auditReportPath: memory['audit_report_path'] || '', summary: memory['audit_summary'] || '', totalFindings: parseInt(memory['finding_count'] || '0', 10), confirmedCount: parseInt(memory['confirmed_count'] || '0', 10), suspiciousCount: parseInt(memory['suspicious_count'] || '0', 10), falsePositiveCount: parseInt(memory['false_positive_count'] || '0', 10), sanitizedCount: parseInt(memory['sanitized_count'] || '0', 10), knownVulnCount: parseInt(memory['known_vuln_count'] || '0', 10) })"
+        "expression": "({ auditReportPath: memory['audit_report_path'] || '', summary: memory['audit_summary'] || '', entryPointCount: Number(params.get('entryPointCount') ?? parseInt(memory['entry_point_count'] || '0', 10) ?? 0), totalFindings: Number(params.get('totalFindings') ?? 0), confirmedCount: Number(params.get('confirmedCount') ?? 0), suspiciousCount: Number(params.get('suspiciousCount') ?? 0), hardeningCount: Number(params.get('hardeningCount') ?? 0), falsePositiveCount: Number(params.get('falsePositiveCount') ?? 0), sanitizedCount: Number(params.get('sanitizedCount') ?? 0), knownVulnCount: Number(params.get('knownVulnCount') ?? parseInt(memory['known_vuln_count'] || '0', 10) ?? 0) })"
       },
       "transitions": [
         {
@@ -292,9 +359,11 @@
           "parameterMappings": {
             "auditReportPath": "result.auditReportPath",
             "summary": "result.summary",
+            "entryPointCount": "result.entryPointCount",
             "totalFindings": "result.totalFindings",
             "confirmedCount": "result.confirmedCount",
             "suspiciousCount": "result.suspiciousCount",
+            "hardeningCount": "result.hardeningCount",
             "falsePositiveCount": "result.falsePositiveCount",
             "sanitizedCount": "result.sanitizedCount",
             "knownVulnCount": "result.knownVulnCount"
@@ -305,13 +374,15 @@
     {
       "name": "end",
       "type": "End",
-      "description": "Terminal. Emits the report path, executive summary, and the finding/advisory counts.",
+      "description": "Terminal. Emits the report path, executive summary, entry-point count, and finding counts.",
       "outputParams": [
         "auditReportPath",
         "summary",
+        "entryPointCount",
         "totalFindings",
         "confirmedCount",
         "suspiciousCount",
+        "hardeningCount",
         "falsePositiveCount",
         "sanitizedCount",
         "knownVulnCount"
@@ -320,14 +391,15 @@
     }
   ],
   "defaultHistoryMode": "clear",
-  "maxIterations": 500,
+  "maxIterations": 1000,
   "tags": [
     "security",
     "audit",
     "vulnerability",
+    "entry-points",
+    "taint-analysis",
     "static-analysis",
-    "cve",
-    "internet"
+    "cve"
   ],
   "allowTrustedExpressions": true
 }
