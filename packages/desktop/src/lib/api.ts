@@ -51,6 +51,8 @@ import { isTauri as isTauriRuntime, isTauriDesktop } from './surface';
 export type { ConnectionConfig, PersonaConfig, StateGraphConfig };
 export { ApiError } from '@syndatis-agent/api-client';
 export type {
+  AreaDetail,
+  AreaSummary,
   ArtifactList,
   ArtifactScope,
   ArtifactSummary,
@@ -63,6 +65,10 @@ export type {
   DiskConfig,
   DiskReading,
   DiskStatus,
+  Job,
+  JobChanges,
+  JobHookCondition,
+  JobInput,
   FollowupParams,
   FollowupSummary,
   McpServerConfig,
@@ -80,6 +86,7 @@ export type {
   RecentWorkflowSummary,
   ReclaimKind,
   ReflectionSummary,
+  ResearchMapView,
   SelfImprovementRequest,
   ServerHealth,
   Task,
@@ -552,6 +559,28 @@ export const getDiskStatus = () => sharedClient.getDiskStatus();
 export const saveDiskSettings = (patch: DiskConfigPatch) => sharedClient.saveDiskSettings(patch);
 /** Start a disk cleanup now, of `device` or of the fullest disk. */
 export const startDiskCleanup = (device?: string) => sharedClient.startDiskCleanup(device);
+
+// ---- the research map ----
+
+export const researchMap = {
+  view: () => sharedClient.getResearchMap(),
+  regroup: () => sharedClient.regroupResearchMap(),
+  area: (id: string) => sharedClient.getResearchArea(id),
+  writeNote: (id: string) => sharedClient.writeResearchNote(id),
+  /** Resolves to the new chat's id. */
+  chat: async (areas: string[]) => (await sharedClient.startResearchChat(areas)).sessionId,
+};
+
+// ---- scheduled jobs ----
+
+export const jobs = {
+  list: () => sharedClient.listJobs(),
+  create: (...args: Parameters<typeof sharedClient.createJob>) => sharedClient.createJob(...args),
+  update: (...args: Parameters<typeof sharedClient.updateJob>) => sharedClient.updateJob(...args),
+  remove: (id: string) => sharedClient.deleteJob(id),
+  /** Fire it now; its schedule stays. */
+  run: (id: string) => sharedClient.runJob(id),
+};
 
 // ---- the mesh of connected instances ----
 

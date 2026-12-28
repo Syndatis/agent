@@ -17,6 +17,8 @@ export type {
   SessionType,
 } from '@syndatis-agent/session-view';
 
+import type { ResearchAreaSnapshot } from '../services/research/research-chat.js';
+
 /**
  * One workflow attached to a chat as an inline tool. `workflowId` is a
  * registry id (file under ~/.synagent/workflows/<id>.json). `pinnedParams`
@@ -31,6 +33,10 @@ export interface ChatWorkflowToolSpec {
 export interface CreateChatSessionParams {
   selfImprovementWorker?: boolean;
   coordinator?: boolean;
+  /** Open a main chat on these areas of the research map (services/research/research-chat.ts). */
+  researchAreas?: ResearchAreaSnapshot[];
+  /** Folders the chat may move to with fs_cwd besides its own. */
+  grantedDirectories?: string[];
   /** Open a reflection chat on this session (services/reflection.ts). */
   reflectionOf?: string;
   /** Open a followup chat from this session (services/followup.ts). */

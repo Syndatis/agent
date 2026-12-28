@@ -647,6 +647,122 @@ export interface ArtifactFiles {
   truncated?: boolean;
 }
 
+// ---- the research map ----
+
+/** One area of the user's research (server `services/research/ResearchMap.ts`). */
+export interface AreaSummary {
+  id: string;
+  name: string;
+  description: string;
+  /** Its share of the largest area's sessions plus its share of the largest one's topics. */
+  score: number;
+  topics: number;
+  entries: number;
+  sessions: number;
+  projects: Array<{ id: string; name: string }>;
+  topTopics: string[];
+  updatedAt: string;
+  /** `behind`: enough was filed since that it is worth writing again. */
+  note?: { at: string; behind: boolean };
+  writingNote: boolean;
+}
+
+export interface AreaEdge {
+  from: string;
+  to: string;
+  /** How they relate; absent when they only share projects. */
+  how?: string;
+  overlap: number;
+}
+
+export interface ResearchMapView {
+  /** `projects`: no model has grouped it yet, so each area is a project. */
+  source: 'model' | 'projects';
+  generatedAt?: string;
+  connection?: string;
+  grouping: boolean;
+  error?: string;
+  knowledge: { available: boolean; error?: string };
+  /** Largest first. */
+  areas: AreaSummary[];
+  edges: AreaEdge[];
+  unplaced: { topics: number; sessions: number };
+}
+
+export interface AreaDetail extends AreaSummary {
+  topicList: Array<{ name: string; entries: number; updatedAt: string }>;
+  sessionList: Array<{ id: string; title: string; kind: string; projectId: string; projectName: string; updatedAt: string }>;
+  directories: string[];
+  related: Array<{ id: string; name: string; how?: string }>;
+  noteText?: string;
+  noteConnection?: string;
+  noteError?: string;
+}
+
+// ---- scheduled jobs ----
+
+/** When a job acts (core `services/jobs.ts`). */
+export type JobTrigger =
+  | { kind: 'at'; at: string }
+  | { kind: 'every'; minutes: number }
+  | { kind: 'cron'; schedule: string }
+  | { kind: 'hook'; minutes: number; command: string; cwd: string; when: JobHookCondition; timeoutSeconds: number };
+
+export type JobHookCondition = 'success' | 'failure' | 'change';
+
+export type JobAction =
+  | { kind: 'message'; sessionId: string; prompt: string }
+  | { kind: 'chat'; prompt: string; connectionId?: string; projectDirectory?: string };
+
+export interface JobRun {
+  at: string;
+  outcome: 'fired' | 'skipped' | 'error';
+  note?: string;
+  sessionId?: string;
+}
+
+export interface Job {
+  id: string;
+  name: string;
+  projectId: string;
+  taskId: string;
+  trigger: JobTrigger;
+  action: JobAction;
+  repeat: boolean;
+  maxRuns?: number;
+  status: 'active' | 'paused' | 'finished';
+  statusNote?: string;
+  createdAt: string;
+  createdBy?: string;
+  nextAt?: string;
+  fireCount: number;
+  lastCheck?: { at: string; exitCode: number | null; met: boolean; output: string; error?: string };
+  runs: JobRun[];
+}
+
+/** What a client sends to create one: the check's folder and time limit have defaults. */
+export interface JobInput {
+  name: string;
+  trigger: Exclude<JobTrigger, { kind: 'hook' }> | { kind: 'hook'; minutes: number; command: string; cwd?: string; when?: JobHookCondition; timeoutSeconds?: number };
+  action: JobAction;
+  repeat?: boolean;
+  maxRuns?: number;
+  projectId?: string;
+  taskId?: string;
+}
+
+export interface JobChanges {
+  name?: string;
+  prompt?: string;
+  status?: 'active' | 'paused';
+}
+
+export interface JobList {
+  jobs: Job[];
+  /** False when another server of this installation fires them, or the schedule is off. */
+  running: boolean;
+}
+
 // ---- disk space ----
 
 /** What a disk cleanup may remove (core `services/disk-space.ts`). What sessions keep (`.synagent/artifacts` and the rest) is never on the list. */

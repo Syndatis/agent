@@ -1116,19 +1116,24 @@ export class ChatHistoryStore {
    * back: a window over `SELECT *` copied every transcript into its sorter
    * (650 MB here, six seconds a request).
    */
-  async listActivity(limit = 2000, projectId?: string): Promise<WorkspaceActivity[]> {
-    const rows = await this.assertReady().all<Array<WorkspaceActivity>>(
+  async listActivity(limit = 2000, projectId?: string, topLevel = false): Promise<WorkspaceActivity[]> {
+    const rows = await this.assertReady().all<Array<WorkspaceActivity & { untitled: number }>>(
       `WITH ranked AS (
          SELECT id, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS rank,
            MIN(created_at) OVER (PARTITION BY session_id) AS first_created
          FROM chat_history ${!projectId ? '' : projectId === 'general' ? `WHERE project_id IS NULL OR project_id = ?` : `WHERE project_id = ?`}
-       ) SELECT ${HEAD_COLUMNS}, r.first_created AS createdAt,
+       ) SELECT ${HEAD_COLUMNS}, r.first_created AS createdAt, c.title IS NULL AS untitled,
            COALESCE((SELECT summary FROM chat_summaries s WHERE s.session_id = c.session_id), '') AS summary
          FROM ranked r JOIN chat_history c ON c.id = r.id
-         WHERE r.rank = 1 ORDER BY c.updated_at DESC, c.id DESC LIMIT ?`,
+         WHERE r.rank = 1${topLevel ? ` AND json_extract(c.agent_config, '$.parentSessionId') IS NULL` : ''}
+         ORDER BY c.updated_at DESC, c.id DESC LIMIT ?`,
       ...(projectId ? [projectId] : []), Math.min(Math.max(1, limit), 2000),
     );
-    return rows.map((row) => ({ ...row, updatedAt: storedTimeIso(row.updatedAt), createdAt: storedTimeIso(row.createdAt) }));
+    // The research map reads titles as subjects, and a model's name is none.
+    return rows.map(({ untitled, ...row }) => ({
+      ...row, ...(topLevel && untitled ? { title: 'Untitled chat' } : {}),
+      updatedAt: storedTimeIso(row.updatedAt), createdAt: storedTimeIso(row.createdAt),
+    }));
   }
 
   async close(): Promise<void> {

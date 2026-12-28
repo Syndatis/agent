@@ -112,6 +112,18 @@ export class NativePermissions {
       this.changed();
     });
   }
+  /**
+   * Why the active pack denies a call, or null. Asks nobody and runs no review:
+   * for a command that was authorized once and runs again unattended (a job's
+   * check), so a rule the user adds later still stops it.
+   */
+  async denial(call: ToolInvocation): Promise<string | null> {
+    let settings: PermissionSettings;
+    try { settings = await this.load(); }
+    catch (err) { return (err as Error).message; }
+    const rule = checkRules(settings.packs.find(p => p.id === settings.activePackId)!, call);
+    return rule.allowed ? null : rule.reason ?? 'The active permission pack denies it.';
+  }
   async authorize(call: ToolInvocation, session: {
     id: string; title: string; userMessages: () => string[];
     notice?: (message: string) => void;

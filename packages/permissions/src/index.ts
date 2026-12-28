@@ -65,6 +65,8 @@ const SHELL_AND_DELEGATION_TOOLS = [
   // Writing to another session is delegation by another name: a pack that
   // blocks delegation blocks it too.
   'session_send_message',
+  // Runs a command on a schedule, and wakes or starts other sessions.
+  'job_create', 'job_update',
   // A command on another instance.
   'mesh_run',
 ];

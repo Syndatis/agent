@@ -13,10 +13,11 @@ import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-direct
 import { ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_LIST_TOOL_NAME, ARTIFACT_READ_TOOL_NAMES, ARTIFACT_WRITE_TOOL_NAME, createArtifactsTools } from '@syndatis-agent/core/plugins/builtin/artifacts/index';
 import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME, DELIVERABLE_PUBLISH_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool, HARDWARE_QUEUE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
+import { createJobsTools, JOB_CREATE_TOOL_NAME, JOB_LIST_TOOL_NAME, JOB_UPDATE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/jobs/index';
 import { createKnowledgeBasePlugin, KNOWLEDGE_PROTOCOL } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { createMeshTools, MESH_READ_TOOL_NAMES, MESH_RUN_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/mesh/index';
 import { createSessionMessagingTools, SESSION_SEND_MESSAGE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/session-messaging/index';
-import { getMeshProvider, getWorkspaceRegistry, runWithWorkspaceScope, type WorkspaceScope } from '@syndatis-agent/core/services';
+import { getJobsProvider, getMeshProvider, getWorkspaceRegistry, runWithWorkspaceScope, type WorkspaceScope } from '@syndatis-agent/core/services';
 import { createHostedTodoTools, runWithTodoRun, TODO_TOOL_NAMES, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 import { isLoopbackHost } from '@syndatis-agent/permissions';
@@ -39,7 +40,7 @@ export const CODING_SKILL_INSTRUCTIONS = `The ${KNOWLEDGE_MCP_NAME} MCP server o
 const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read',
-  DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list', LIST_PERSONAS_TOOL_NAME,
+  DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list', LIST_PERSONAS_TOOL_NAME, JOB_LIST_TOOL_NAME,
   ...FOLLOWUP_TOOL_NAMES, ...MESH_READ_TOOL_NAMES,
 ]);
 /**
@@ -51,7 +52,7 @@ const READ_TOOLS = new Set([
 const NATIVE_WRITE_TOOLS = new Set([
   DELIVERABLE_PUBLISH_TOOL_NAME, ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_WRITE_TOOL_NAME,
   // Not a file write, but the same gate: a pack that blocks delegation blocks this too.
-  SESSION_SEND_MESSAGE_TOOL_NAME,
+  SESSION_SEND_MESSAGE_TOOL_NAME, JOB_CREATE_TOOL_NAME, JOB_UPDATE_TOOL_NAME,
   // Runs a command, though on another instance.
   MESH_RUN_TOOL_NAME,
 ]);
@@ -77,7 +78,7 @@ const NARROWING: Record<string, string> = {
   guideline_search: 'Give narrower keywords or lower `limit`.',
 };
 /** Writes that only add: nothing already on file is replaced or taken out of circulation. */
-const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add', 'skill_add', 'skill_use', ARTIFACT_CREATE_TOOL_NAME, 'todo_add']);
+const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add', 'skill_add', 'skill_use', ARTIFACT_CREATE_TOOL_NAME, JOB_CREATE_TOOL_NAME, 'todo_add']);
 /**
  * One acquire's longest wait through the bridge. Codex gives up on an MCP call
  * after 60 s by default; a waiter the queue kept after that would be granted
@@ -216,6 +217,8 @@ export class KnowledgeMcpBridge {
       ...(isAgentProvider(grant.context.provider) ? createPersonaTools({ readOnly: grant.context.readOnly }) : []),
       // ...and writes to another session by id, as a native chat does with session_send_message.
       ...(grant.context.readOnly ? [] : createSessionMessagingTools()),
+      // ...and sets timers and condition hooks that write to it later.
+      ...(getJobsProvider() ? createJobsTools({ write: !grant.context.readOnly }) : []),
       // Other instances, once this server is connected to one.
       ...(getMeshProvider()?.active() ? createMeshTools({ write: !grant.context.readOnly }) : []),
       // ...and reads the previous session's status and full event log when this is a followup chat.

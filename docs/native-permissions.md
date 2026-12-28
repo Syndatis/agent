@@ -26,7 +26,7 @@ A pack contains `id`, `name`, `description`, and `rules`. Rules contain `tool`, 
 
 Patterns match the whole string. `*` matches any text, including newlines; `?` matches one character. Other characters are literal. Argument keys are dotted paths; all argument patterns must match. Missing or non-string arguments do not match a string pattern. A matching deny wins over every allow and ask, regardless of order. A call no rule matches is allowed. An allow rule cannot override a deny, but a call that matches an allow rule (and no deny or ask) skips decision review. A call that matches an ask rule (and no deny) waits for the user to choose Allow once or Deny, in either mode; the decision model does not review it, and the rule's `reason` is what the question says.
 
-The predefined packs are Unrestricted, No shell or delegation, and No native file writes or shell. Their descriptions state their limits. Both restrictive packs ask before `fs_cwd` moves an agent to a new folder (see below); Unrestricted lets it. **No shell or delegation** denies `shell_exec`, every `run_*` tool (including the workflow harness's `run_and_report`), the harness `build` and `lint`, `delegate`, `workspace_launch`, `workspace_send`, `workspace_resume` and `mcp_attach`. **No native file writes or shell** denies all of those plus `fs_write`, `fs_edit`, `replace_symbol`, the notes writers (`notes_append`, `notes_set_section`), `deliverable_publish`, `artifact_create`, `artifact_write`, the rule writers (`global_rule_set`, `project_rule_set`), `disk_reclaim` and the harness's `record_entry` and `record_ids`. `session_send_message` counts as delegation: the no-shell pack denies it, since writing to
+The predefined packs are Unrestricted, No shell or delegation, and No native file writes or shell. Their descriptions state their limits. Both restrictive packs ask before `fs_cwd` moves an agent to a new folder (see below); Unrestricted lets it. **No shell or delegation** denies `shell_exec`, every `run_*` tool (including the workflow harness's `run_and_report`), the harness `build` and `lint`, `delegate`, `workspace_launch`, `workspace_send`, `workspace_resume`, `mcp_attach`, `job_create` and `job_update`. **No native file writes or shell** denies all of those plus `fs_write`, `fs_edit`, `replace_symbol`, the notes writers (`notes_append`, `notes_set_section`), `deliverable_publish`, `artifact_create`, `artifact_write`, the rule writers (`global_rule_set`, `project_rule_set`), `disk_reclaim` and the harness's `record_entry` and `record_ids`. `session_send_message` counts as delegation: the no-shell pack denies it, since writing to
 another session is asking one to act.
 
 These packs block named native tools; they do not infer the effects of an arbitrary MCP tool. The
@@ -62,6 +62,10 @@ The assistant is a native text chat with no shell, MCP or workflow sources attac
 ## Commands from connected instances
 
 A command another instance runs here over the [mesh](mesh.md) passes the same gate as a `shell_exec` call, so your deny, ask and allow rules and the decision review apply. While **Commands from others** is set to ask (the default), every one of them that no rule denies waits for you, whatever the pack allows. Such an approval is titled "Mesh: <instance>" and has no session to open.
+
+## Commands checked by scheduled jobs
+
+A [job](jobs.md)'s check command passes the gate as a `shell_exec` call when an agent creates the job. After that it runs unattended: before each check the server reads the rules again, and a deny pauses the job. An ask rule and the decision review apply at creation only. Both restrictive packs deny `job_create`.
 
 ## API
 

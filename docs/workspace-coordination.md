@@ -493,6 +493,19 @@ loopback. Non-loopback URLs require HTTPS, and the server checks Host and Origin
 References: [Claude Agent SDK MCP](https://code.claude.com/docs/en/agent-sdk/mcp),
 [Codex MCP configuration](https://developers.openai.com/codex/mcp).
 
+## Main chats
+
+A project's chat (opened from the project, or **General chat**) and the
+dashboard's coordinator do the work themselves. Both have the file, shell, code
+navigation, git, web, knowledge-base and TODO tools, `run_subagent`,
+`run_subagents` and `run_coding_agent`, and [scheduled jobs](jobs.md). Their
+prompt tells them to delegate only for parallel questions, long pieces of work or
+an independent review (`services/main-chat.ts`). The server adds the tools when
+the chat is loaded, so older project chats get them too.
+
+`run_adhoc_workflow` refuses a definition whose only work is one state that runs
+a command, when the caller has `shell_exec` itself.
+
 ## Coordinator tools
 
 The `coordinator: true` chat creation flag is saved, so the tools come back

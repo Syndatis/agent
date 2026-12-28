@@ -14,7 +14,7 @@ const DENIED_IN_READ_ONLY_RUNS = new Set([
   'global_rule_set', 'project_rule_set',
   'run_subagent', 'run_subagents', 'run_coding_agent', 'run_adhoc_workflow',
   'hardware_queue',
-  'session_send_message',
+  'session_send_message', 'job_create', 'job_update',
   'mesh_knowledge_fetch', 'mesh_run', 'mesh_job',
 ]);
 

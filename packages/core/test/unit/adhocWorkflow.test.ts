@@ -40,7 +40,7 @@ vi.mock('../../src/agents/persona-subagent.js', () => ({
 
 const { spawnWorkflowOnExecutor } = await import('../../src/agents/workflow-spawn.js');
 const { runPersonaSubagent } = await import('../../src/agents/persona-subagent.js');
-const { createAdhocWorkflowTool, runReport, validatorSubject } = await import('../../src/agents/adhoc-workflow-tool.js');
+const { createAdhocWorkflowTool, runReport, singleCommandRefusal, validatorSubject } = await import('../../src/agents/adhoc-workflow-tool.js');
 
 const spawnMock = spawnWorkflowOnExecutor as unknown as ReturnType<typeof vi.fn>;
 const personaMock = runPersonaSubagent as unknown as ReturnType<typeof vi.fn>;
@@ -64,6 +64,31 @@ function valid(): StateGraphConfig {
     ],
   };
 }
+
+describe('singleCommandRefusal', () => {
+  const shell = { getTool: (name: string) => (name === 'shell_exec' ? { name } : undefined) } as never;
+  const oneState = (over: Record<string, unknown>): StateGraphConfig => {
+    const config = valid();
+    Object.assign(config.states[0], over);
+    return config;
+  };
+
+  test('refuses one state that runs commands when the caller has a shell', () => {
+    expect(singleCommandRefusal(oneState({ abilities: ['shell:exec', 'file:read'] }), shell)).toMatch(/shell_exec yourself/);
+    expect(singleCommandRefusal(oneState({
+      type: 'Decision', mode: 'auto', decisionProvider: { type: 'harness', tool: 'run_and_report', args: { command: 'ls' } },
+    }), shell)).toMatch(/shell_exec yourself/);
+  });
+
+  test('lets through a caller without a shell, a state on another connection, and real workflows', () => {
+    expect(singleCommandRefusal(oneState({ abilities: ['shell:exec'] }), undefined)).toBeNull();
+    expect(singleCommandRefusal(oneState({ abilities: ['shell:exec'], connectionId: 'other' }), shell)).toBeNull();
+    expect(singleCommandRefusal(oneState({ abilities: ['file:read'] }), shell)).toBeNull();
+    const two = oneState({ abilities: ['shell:exec'] });
+    two.states.push({ ...two.states[0], name: 'second' } as never);
+    expect(singleCommandRefusal(two, shell)).toBeNull();
+  });
+});
 
 describe('validateTermination', () => {
   test('accepts a graph whose every path reaches an End', () => {

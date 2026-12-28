@@ -44,6 +44,7 @@ import { runWithWorkingDirectory } from '../lib/working-directory.js';
 import { ARTIFACT_READ_TOOL_NAMES, createArtifactsTools } from '../plugins/builtin/artifacts/index.js';
 import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME } from '../plugins/builtin/deliverables/index.js';
 import { createHardwareQueueTool } from '../plugins/builtin/hardware-queue/index.js';
+import { createJobsTools } from '../plugins/builtin/jobs/index.js';
 import { appendKnowledgeContext, describeKnowledgeScope } from '../plugins/builtin/knowledge-base/index.js';
 import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
 import { createMeshTools } from '../plugins/builtin/mesh/index.js';
@@ -52,6 +53,7 @@ import { allowedInReadOnlyRun, readOnlyRunTools } from '../plugins/builtin/read-
 import { createRulesTools } from '../plugins/builtin/rules/index.js';
 import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
 import { AgentConnectionError, ConnectionInactiveError, ConnectionService } from '../services/ConnectionService.js';
+import { getJobsProvider } from '../services/jobs.js';
 import { getMeshProvider } from '../services/mesh.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
 import { appendRules } from '../services/rules.js';
@@ -836,6 +838,12 @@ export async function runPersonaSubagent(
 
     // Other instances, once this server is connected to one.
     for (const tool of getMeshProvider()?.active() ? forRun(createMeshTools()) : []) {
+      if (tool.readOnly || !allowedNativeTools || allowedNativeTools.has(tool.name)) addUnlessShadowed(target, wrap(tool));
+    }
+
+    // Timers and hooks fire into the chat this run works for, not into the run:
+    // a run may look at them, and set one up when it may write.
+    for (const tool of getJobsProvider() ? forRun(createJobsTools()) : []) {
       if (tool.readOnly || !allowedNativeTools || allowedNativeTools.has(tool.name)) addUnlessShadowed(target, wrap(tool));
     }
 

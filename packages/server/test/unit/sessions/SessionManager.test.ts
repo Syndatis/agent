@@ -3,6 +3,7 @@ import { RoundRobinHardwareQueue, setHardwareQueueProvider } from '@syndatis-age
 import { type MeshProvider, setMeshProvider } from '@syndatis-agent/core/services/mesh';
 
 import { COORDINATOR_PROMPT } from '../../../src/services/coordinator-tools.js';
+import { MAIN_CHAT_PROMPT } from '../../../src/services/main-chat.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
 import { SelfImprovementSession } from '../../../src/sessions/SelfImprovementSession.js';
 import { endedMidTurn, SessionManager } from '../../../src/sessions/SessionManager.js';
@@ -438,6 +439,27 @@ describe('SessionManager', () => {
       expect(executor.setSystemPrompt).not.toHaveBeenCalledWith('Old launch policy');
       expect(exMsgs).toEqual(saved);
       expect(executor.addTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'workspace_launch' }));
+    });
+
+    test('a project chat saved without a shell gets the main chat tools and prompt on resume', async () => {
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => []);
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm' });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const store = { ...eventStore(),
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c', allowAllSubagents: true, nativePlugins: ['knowledge-base', 'file-system'] },
+          messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }],
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+      const attach = vi.spyOn(SessionManager.prototype as any, 'attachToolSources');
+      await new SessionManager(wm, store).getOrResumeSession('sess_scoped');
+      expect(attach.mock.calls[0][2]).toEqual(expect.arrayContaining(['shell-exec', 'web-access', 'git-read']));
+      attach.mockRestore();
+      expect(executor.setSystemPrompt).toHaveBeenCalledWith(MAIN_CHAT_PROMPT);
     });
 
     test('rebuilds tool calls in the executor wire shape (tool_calls + tool messages)', async () => {

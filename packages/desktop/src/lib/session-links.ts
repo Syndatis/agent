@@ -22,8 +22,9 @@ export function readSessionLink(): string | null {
   return isSessionId(id) ? id : null;
 }
 
-export function initialViewFromLinks(sessionId = readSessionLink()): 'session' | 'dashboard' {
-  return sessionId ? 'session' : 'dashboard';
+export function initialViewFromLinks(sessionId = readSessionLink()): 'session' | 'dashboard' | 'map' {
+  if (sessionId) return 'session';
+  return new URLSearchParams(window.location.search).get('view') === 'map' ? 'map' : 'dashboard';
 }
 
 export function updateSessionLink(sessionId: string | null): void {
@@ -63,10 +64,11 @@ export function readDashboardLink(): boolean {
   return new URLSearchParams(window.location.search).get('view') === 'dashboard';
 }
 
-export function updateDashboardLink(): void {
+/** The dashboard, or the research map (`?view=map`). */
+export function updateDashboardLink(view: 'dashboard' | 'map' = 'dashboard'): void {
   const url = new URL(window.location.href);
   url.searchParams.delete('session');
-  url.searchParams.set('view', 'dashboard');
+  url.searchParams.set('view', view);
   try { window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`); }
   catch { /* Some embedded webviews do not expose browser history. */ }
 }

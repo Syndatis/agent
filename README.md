@@ -38,6 +38,11 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
   message is queued or steered into the running turn, and the receiver's transcript
   names the sender. A reflection chat opened on a session reads its log, waits for
   it to finish and, when you ask, nudges it.
+- **Scheduled jobs.** A timer, or a hook that checks a command's result every few
+  minutes, writes to a session or starts a chat ([docs/jobs.md](docs/jobs.md)).
+- **Research map.** A picture of the areas you work on, sized by sessions and topics,
+  with a written note on each; tick several and start a chat that has their context
+  and folders ([docs/research-map.md](docs/research-map.md)).
 - **Connected instances.** Link several Syndatis Agent servers into an encrypted
   mesh: ask each other's knowledge bases, compare hardware and load, and run
   commands on another machine through its approvals and hardware queue
@@ -356,6 +361,8 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
   coordinator, coding agents and reflection chats
 - [Sessions messaging each other](docs/cross-session-messaging.md)
 - [Hardware workload lifetime](docs/hardware-queue.md)
+- [Scheduled jobs](docs/jobs.md): timers and condition hooks
+- [Research map](docs/research-map.md): the areas you work on, and chats across them
 - [The mesh](docs/mesh.md): connecting several instances
 - [Server deployment](docs/server.md) and [self-restart](docs/server-self-improvement.md)
 - [Native coding profile](docs/native-coding-profile.md)

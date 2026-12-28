@@ -8,8 +8,12 @@ import { CodingSession } from '../sessions/CodingSession.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { getExecutorModels } from './ExecutorModels.js';
+import { WORK_DIRECTLY } from './main-chat.js';
 
-export const COORDINATOR_PROMPT = `You coordinate the user's workspace across projects and tasks.
+export const COORDINATOR_PROMPT = `You are the user's main chat across all their projects and tasks. You answer and do things yourself, and you start, follow and steer separate sessions when the work calls for one.
+${WORK_DIRECTLY}
+You work in a directory of your own: name a project's folder by its absolute path (workspace_overview lists each project's default directory), and move there with fs_cwd for longer work in it.
+Launch a separate session (workspace_launch) when the user asks for one, or for a long job that should go on by itself and be found again under its project. Anything smaller, do here.
 Use workspace_overview for current status and workspace_session for evidence before describing progress.
 A completed session is a finished run, not proof that the project or task is done. Distinguish reported results from verified facts.
 Use workspace_knowledge to query global knowledge plus the explicitly selected project's/task's knowledge before launching work.

@@ -30,7 +30,13 @@ import type {
   DeliverablesList,
   DiskCleanupRecord,
   DiskConfigPatch,
+  AreaDetail,
   DiskStatus,
+  ResearchMapView,
+  Job,
+  JobChanges,
+  JobInput,
+  JobList,
   MeshAnswer,
   MeshExecutionMode,
   MeshJob,
@@ -985,6 +991,54 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
 
   async proposePalettes(request: PaletteRequest, signal?: AbortSignal): Promise<PaletteProposals> {
     return this.request('/api/appearance/propose', { method: 'POST', body: json(request), ...(signal ? { signal } : {}) });
+  }
+
+  // ---- the research map ----
+
+  async getResearchMap(): Promise<ResearchMapView> {
+    return this.request('/api/research-map');
+  }
+
+  /** Have the default model draw the areas afresh; the answer comes at once, the map later. */
+  async regroupResearchMap(): Promise<ResearchMapView> {
+    return this.request('/api/research-map/regroup', { method: 'POST', body: '{}' });
+  }
+
+  async getResearchArea(id: string): Promise<AreaDetail> {
+    return this.request(`/api/research-map/areas/${encodeURIComponent(id)}`);
+  }
+
+  /** Have the default model write the area's note, in the background. */
+  async writeResearchNote(id: string): Promise<AreaDetail> {
+    return this.request(`/api/research-map/areas/${encodeURIComponent(id)}/note`, { method: 'POST', body: '{}' });
+  }
+
+  /** Open a chat that knows these areas and may work in their folders. */
+  async startResearchChat(areas: string[], connectionId?: string): Promise<{ sessionId: string }> {
+    return this.request('/api/research-map/chat', { method: 'POST', body: json({ areas, ...(connectionId ? { connectionId } : {}) }) });
+  }
+
+  // ---- scheduled jobs ----
+
+  async listJobs(): Promise<JobList> {
+    return this.request('/api/jobs');
+  }
+
+  async createJob(input: JobInput): Promise<Job> {
+    return this.request('/api/jobs', { method: 'POST', body: json(input) });
+  }
+
+  async updateJob(id: string, changes: JobChanges): Promise<Job> {
+    return this.request(`/api/jobs/${encodeURIComponent(id)}`, { method: 'PATCH', body: json(changes) });
+  }
+
+  async deleteJob(id: string): Promise<{ ok: true }> {
+    return this.request(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Fire it now; its schedule stays. */
+  async runJob(id: string): Promise<Job> {
+    return this.request(`/api/jobs/${encodeURIComponent(id)}/run`, { method: 'POST', body: '{}' });
   }
 
   // ---- disk space ----

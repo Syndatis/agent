@@ -34,13 +34,15 @@ const PermissionSettings = lazy(() => import('./components/PermissionSettings'))
 const ConnectionEditor = lazy(() => import('./components/ConnectionEditor'));
 const MCPServerEditor = lazy(() => import('./components/MCPServerEditor'));
 const PersonaEditorWrapper = lazy(() => import('./components/PersonaEditorWrapper'));
+const ResearchMap = lazy(() => import('./components/ResearchMap'));
 const TaskDashboard = lazy(() => import('./components/TaskDashboard'));
 const WorkflowEditor = lazy(() => import('./components/WorkflowEditor'));
 
 // ViewMode: which root view the main panel is showing. 'session' is the
 // unified AgentSessionView; 'launcher' is the creation wizard; 'workspace'
-// is a project's overview (or all projects'); 'dashboard' is every task's.
-type ViewMode = 'launcher' | 'session' | 'workspace' | 'dashboard';
+// is a project's overview (or all projects'); 'dashboard' is every task's;
+// 'map' is the research map.
+type ViewMode = 'launcher' | 'session' | 'workspace' | 'dashboard' | 'map';
 
 // FirstRunState describes whether the webapp still needs the user to
 // provide a server URL. 'checking' is the brief async probe window;
@@ -89,7 +91,7 @@ export function App() {
   useEffect(() => {
     if (surface !== 'desktop') return;
     if (viewMode === 'workspace') updateProjectLink(workspaceProjectId || null);
-    else if (viewMode === 'dashboard') updateDashboardLink();
+    else if (viewMode === 'dashboard' || viewMode === 'map') updateDashboardLink(viewMode);
     else updateSessionLink(viewMode === 'session' ? activeSessionId : null);
   }, [surface, viewMode, activeSessionId, workspaceProjectId]);
   const [showWorkflowEditor, setShowWorkflowEditor] = useState(false);
@@ -238,12 +240,11 @@ export function App() {
           projectDirectory: root,
           projectId: scope.projectId,
           taskId: scope.taskId,
-          // A CLI chat is given none of the native tools: they would be ignored, and only earn a notice saying so.
+          // A CLI chat brings its own tools.
           ...(agent ? {} : {
-            nativePlugins: ['knowledge-base', 'file-system', 'code-structure', 'subagents'],
-            // A general/scoped chat is an orchestrator: let it delegate to any
-            // persona. Without this the subagents plugin loads but fails closed
-            // (no persona → empty allow-list → nothing spawnable).
+            // The project's main chat: the server gives it the full tool set
+            // and its prompt (services/main-chat.ts), and any persona to
+            // delegate to.
             allowAllSubagents: true,
           }),
         });
@@ -319,6 +320,7 @@ export function App() {
           <Sidebar
             onOpenOverview={handleOpenOverview}
             onOpenDashboard={() => setViewMode('dashboard')}
+            onOpenMap={() => setViewMode('map')}
             onSelfImprovement={() => setShowSelfImprovement(true)}
             openSessionId={viewMode === 'session' ? activeSessionId ?? undefined : undefined}
             onScopedChat={(scope) => void startScopedChat(scope)}
@@ -338,6 +340,7 @@ export function App() {
         <div className="MainContentContainer">
           <Suspense fallback={<div role="status">Loading view…</div>}>
           {viewMode === 'dashboard' && <TaskDashboard onOpenSession={handleOpenSession} onOpenProject={handleOpenProject} onSelfImprovement={() => setShowSelfImprovement(true)} />}
+          {viewMode === 'map' && <ResearchMap onOpenSession={(id) => { setChatListVersion((version) => version + 1); handleOpenSession(id); }} />}
           {showSelfImprovement && <SelfImprovementForm onClose={() => setShowSelfImprovement(false)} onCreated={(id) => {
             setShowSelfImprovement(false); setChatListVersion((version) => version + 1); handleOpenSession(id);
           }} />}

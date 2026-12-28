@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { configureCommandScope } from "@syndatis-agent/core/lib/command-scope";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, ConnectionService, FileService, getWorkspaceRegistry, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setMeshProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, ConnectionService, FileService, getWorkspaceRegistry, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setJobsProvider, setMeshProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import { recoverHardwareScopes } from "@syndatis-agent/core/services/hardware-workload";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
@@ -28,9 +28,11 @@ import { setPersonaDelegator } from "../services/coding/persona-delegation.js";
 import { DeliverableLinker } from "../services/DeliverableLinks.js";
 import { DiskWatch, sessionManagerDiskRuns } from "../services/DiskWatch.js";
 import { setFollowupHost } from "../services/followup.js";
+import { JobScheduler } from "../services/JobScheduler.js";
 import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
 import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
 import { MeshService } from "../services/mesh/MeshService.js";
+import { ResearchMap } from "../services/research/ResearchMap.js";
 import { resumeAfterRestart } from "../services/restart-resume.js";
 import { ServerRestart, adoptRestartSupervisor, adoptSystemdInvocation, awaitRestartHandoff } from "../services/ServerRestart.js";
 import { SessionHistoryService } from "../services/SessionHistoryService.js";
@@ -116,6 +118,8 @@ let _sessionManager: SessionManager | undefined;
 let _handlerLoader: AgentHandlerLoader | undefined;
 let _consolidation: KnowledgeConsolidation | undefined;
 let _diskWatch: DiskWatch | undefined;
+let _jobs: JobScheduler | undefined;
+let _research: ResearchMap | undefined;
 let _updateWatch: UpdateWatch | undefined;
 let _todoService: TodoService | undefined;
 let _mesh: MeshService | undefined;
@@ -318,6 +322,15 @@ export const initializeServer = async (
   const disk = new DiskWatch({ runs: sessionManagerDiskRuns(sessionManager) });
   disk.start();
   _diskWatch = disk;
+  // Timers and condition hooks (~/.synagent/jobs.json). They fire once the
+  // server listens; SYNDATIS_JOBS_DISABLED=1 keeps them from firing on their own.
+  const jobs = new JobScheduler({ sessions: sessionManager });
+  setJobsProvider(jobs);
+  _jobs = jobs;
+  // The map of what the knowledge base and the sessions are about
+  // (~/.synagent/research-map.json). It asks a model only when a client does.
+  const research = new ResearchMap({ sessions: sessionManager, history: () => sessionManager.overview.topLevelSessions() });
+  _research = research;
   // New commits upstream, and when the user turned it on, an update, rebuild and
   // restart once no session is running (~/.synagent/updates.json;
   // SYNDATIS_UPDATE_WATCH_DISABLED=1 turns the schedule off).
@@ -338,7 +351,7 @@ export const initializeServer = async (
   }
 
   _sessionManager = sessionManager;
-  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk, updates, todos, mesh: _mesh });
+  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk, updates, todos, mesh: _mesh, jobs, research });
 
  app.post("/api/sessions", async (req, res, next) => {
     try {
@@ -422,6 +435,7 @@ if (process.env.NODE_ENV !== "test") {
     });
     _mesh?.attach(server);
     server.once('listening', () => {
+      _jobs?.start();
       void _mesh?.start().catch((err) => console.warn('[mesh] could not start:', err));
       process.send?.('listening');
       restartController.startWatching();
@@ -500,6 +514,8 @@ export const closeServer = async () => {
     console.error("Error stopping knowledge consolidation:", err);
   }
   _diskWatch?.stop();
+  _jobs?.stop();
+  _research?.stop();
   // Its jobs hold hardware grants and processes, its connections hold the port open.
   await _mesh?.stop().catch((err) => console.error("Error stopping the mesh:", err));
   _updateWatch?.stop();

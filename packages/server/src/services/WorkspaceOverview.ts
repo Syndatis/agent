@@ -1,3 +1,5 @@
+import { basename } from 'node:path';
+
 import { GENERAL_PROJECT_ID, getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import { isCodingProvider, type WorkspaceActivity } from '@syndatis-agent/session-view';
 
@@ -6,7 +8,8 @@ import type { SessionSnapshot } from '../sessions/types.js';
 
 import type { ChatHistoryStore } from './ChatHistoryStore.js';
 import type { SessionStore } from './SessionStore.js';
-import { storedTimeMs } from './sqlite-time.js';
+import { storedTimeIso, storedTimeMs } from './sqlite-time.js';
+import { MAINTENANCE_WORKFLOWS } from './TaskDashboard.js';
 
 /** A live workflow session's execution id (a run started this boot has a session id of its own). */
 export function executionIdOf(snapshot: Pick<SessionSnapshot, 'type' | 'metadata'>): string | undefined {
@@ -40,6 +43,17 @@ export function liveActivity(session: SessionSnapshot, lastText: string | undefi
 
 export class WorkspaceOverview {
   constructor(private manager: SessionManager, private history?: ChatHistoryStore, private workflows?: SessionStore) {}
+
+  /** Every chat and workflow run nobody spawned, for the research map. No live state: a title and a summary are enough there. */
+  async topLevelSessions(): Promise<WorkspaceActivity[]> {
+    const [chats, workflows] = await Promise.all([
+      this.history?.listActivity(2000, undefined, true) ?? [], this.workflows?.listRecentWorkflows(200) ?? [],
+    ]);
+    return [...chats, ...workflows.filter((run) => !run.parentSessionId && !MAINTENANCE_WORKFLOWS.has(basename(run.workflowPath, '.json'))).map((run): WorkspaceActivity => ({
+      id: run.executionId, kind: 'workflow', title: run.title ?? run.workflowPath, projectId: run.projectId ?? GENERAL_PROJECT_ID, taskId: run.taskId ?? '',
+      status: run.status, updatedAt: storedTimeIso(run.updatedAt ?? run.startTime), createdAt: storedTimeIso(run.startTime), summary: '',
+    }))];
+  }
 
   async get(projectId?: string, taskId?: string) {
     const registry = getWorkspaceRegistry();

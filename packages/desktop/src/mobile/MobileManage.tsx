@@ -1,7 +1,7 @@
 /**
  * The desktop's editors and panels on a phone, one screen each, opened from
  * Settings: connections (with the defaults and activation), personas, MCP
- * servers, workflows, the appearance, disk space, the mesh, server updates, and
+ * servers, workflows, the appearance, scheduled jobs, disk space, the mesh, server updates, and
  * the self-improvement run. Each is the desktop component itself, whose grids
  * fold to one column on a narrow screen, so the phone and the desktop never
  * drift apart; what is a dialog there fills the screen here.
@@ -20,11 +20,13 @@ const PersonaEditorWrapper = lazy(() => import('../components/PersonaEditorWrapp
 const MCPServerEditor = lazy(() => import('../components/MCPServerEditor'));
 const WorkflowEditor = lazy(() => import('../components/WorkflowEditor'));
 const DiskSpacePanel = lazy(() => import('../components/DiskSpacePanel'));
+const ResearchMap = lazy(() => import('../components/ResearchMap'));
+const JobsPanel = lazy(() => import('../components/JobsPanel'));
 const MeshPanel = lazy(() => import('../components/MeshPanel'));
 const UpdatesPanel = lazy(() => import('../components/UpdatesPanel'));
 const SelfImprovementForm = lazy(() => import('../components/SelfImprovementForm'));
 
-export type ManageKind = 'permissions' | 'connections' | 'personas' | 'mcp' | 'workflows' | 'appearance' | 'disk' | 'mesh' | 'updates' | 'self-improvement';
+export type ManageKind = 'permissions' | 'connections' | 'personas' | 'mcp' | 'workflows' | 'appearance' | 'map' | 'jobs' | 'disk' | 'mesh' | 'updates' | 'self-improvement';
 
 export const MANAGE_ENTRIES: ReadonlyArray<{ id: ManageKind; label: string; note: string }> = [
   { id: 'permissions', label: 'Permission settings', note: 'Native tool rules, decision review and risk thresholds' },
@@ -33,6 +35,8 @@ export const MANAGE_ENTRIES: ReadonlyArray<{ id: ManageKind; label: string; note
   { id: 'mcp', label: 'MCP servers', note: 'Tool servers and the abilities they provide' },
   { id: 'workflows', label: 'Workflow editor', note: 'Write or change a workflow with a model' },
   { id: 'appearance', label: 'Appearance', note: 'Title and colors of this server, compact mode of this phone' },
+  { id: 'map', label: 'Research map', note: 'The areas you work on, a note on each, and a chat across several' },
+  { id: 'jobs', label: 'Scheduled jobs', note: 'Timers and condition hooks that start or wake a chat' },
   { id: 'disk', label: 'Disk space', note: 'Free space, cleanups and their settings' },
   { id: 'mesh', label: 'Mesh', note: 'Other instances: their knowledge, hardware and commands' },
   { id: 'updates', label: 'Server updates', note: 'New upstream commits; update, rebuild and restart' },
@@ -66,6 +70,8 @@ export const MobileManage: React.FC<{
           {what === 'mcp' && <MCPServerEditor onClose={onClose} initialMode="list" onDirtyChange={setDirty} />}
           {what === 'workflows' && <WorkflowEditor onClose={onClose} />}
           {what === 'appearance' && <AppearancePanel onClose={onClose} variant="screen" />}
+          {what === 'map' && <ResearchMap variant="screen" onOpenSession={onOpenSession} />}
+          {what === 'jobs' && <JobsPanel variant="screen" onClose={onClose} onOpenSession={onOpenSession} />}
           {what === 'disk' && <DiskSpacePanel variant="screen" onClose={onClose} onOpenSession={onOpenSession} />}
           {what === 'mesh' && <MeshPanel variant="screen" onClose={onClose} />}
           {what === 'updates' && <UpdatesPanel variant="screen" onClose={onClose} />}

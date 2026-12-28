@@ -1,0 +1,16 @@
+.job { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: var(--fs-sm); }
+.job[data-status='finished'] { background: var(--bg-secondary); }
+.head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.head strong { overflow-wrap: anywhere; }
+.scope { color: var(--text-muted); font-size: var(--fs-xs); }
+.badge { margin-left: auto; padding: 0.1em 0.6em; border: 1px solid var(--border-color); border-radius: 1em; font-size: var(--fs-xs); color: var(--text-secondary); }
+.line { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.line code { font-family: var(--font-mono); }
+.line summary { cursor: pointer; }
+.prompt { white-space: pre-wrap; }
+.buttons { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+.buttons button, .more { padding: 3px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: var(--fs-xs); font-weight: 600; cursor: pointer; }
+.buttons button:disabled { opacity: 0.5; cursor: not-allowed; }
+.more { align-self: flex-start; }
+.mono { font-family: var(--font-mono) !important; }
+.form input:is([type='text'], [type='datetime-local']) { padding: 6px 9px; background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); font: inherit; font-size: var(--fs-base); font-weight: 400; }

@@ -54,6 +54,7 @@ import {
 } from '../services/AdhocWorkflowService.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { WorkflowService } from '../services/WorkflowService.js';
+import { matchesAbility } from '../types/ability.js';
 import type { ConnectionConfig } from '../types/connection.js';
 import type { StateGraphConfig } from '../types/state-machine.js';
 
@@ -193,6 +194,27 @@ async function hostExecutionRefusal(config: StateGraphConfig, executor: LLMExecu
   return null;
 }
 
+/**
+ * Why a definition is not worth a workflow, or null: its only working state
+ * runs commands on the caller's own model, and the caller has a shell. Chats
+ * wrapped single commands this way, paying for a validator review and a second
+ * model loop each time.
+ */
+export function singleCommandRefusal(config: StateGraphConfig, executor: Pick<LLMExecutor, 'getTool'> | undefined): string | null {
+  if (!executor?.getTool?.('shell_exec')) return null;
+  const working = config.states.filter((state) => state.type !== 'End');
+  if (working.length !== 1 || !['SimpleTask', 'Operation', 'Decision'].includes(working[0].type)) return null;
+  const state = working[0] as unknown as Record<string, unknown>;
+  if (typeof state.connectionId === 'string' && state.connectionId.trim()) return null;
+  const abilities = Array.isArray(state.abilities) ? state.abilities : [];
+  const runsCommands = abilities.some((a) => typeof a === 'string' && matchesAbility('shell:exec', a))
+    || stateProviders(state).some(providerRunsCommand);
+  return runsCommands
+    ? `This workflow is one state ("${String(state.name)}") that runs commands, and you have shell_exec yourself: call it directly. `
+      + 'Use a workflow for a loop, a fan-out or several stages, or run_subagent to keep a long job out of your context.'
+    : null;
+}
+
 /** The checks a definition must pass before it runs, before and after the validator repairs it. */
 async function guardRails(config: StateGraphConfig, ctx: AdhocWorkflowToolContext): Promise<string | null> {
   if (containsHumanInTheLoop(config) && !ctx.answerAsHuman) {
@@ -218,7 +240,8 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
       `present). Call with action "${SHOW_WORKFLOW_DOCS}" (no definition) for the full documentation — ` +
       'every state type\'s fields, transitions, providers, the abilities, connections and workflows ' +
       'available here, and a worked example; read it before writing anything beyond SimpleTask → End. ' +
-      'To run several personas side by side, use run_subagents instead.',
+      'To run several personas side by side, use run_subagents instead. To run a command, call shell_exec: ' +
+      'a workflow whose only state runs commands is refused when you have a shell.',
     parameters: [
       {
         name: 'action',
@@ -294,7 +317,7 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
         let config = staticResult.config;
 
         // ---- 3. guard rails ---------------------------------------------------
-        const refusal = await guardRails(config, ctx);
+        const refusal = singleCommandRefusal(config, ctx.executor) ?? await guardRails(config, ctx);
         if (refusal) return fail(refusal, { stage: 'static-validation' });
 
         // ---- 4. validator persona --------------------------------------------

@@ -1,5 +1,6 @@
 /**
- * The registry of projects and tasks, kept in `~/.synagent/workspace.json`.
+ * The registry of projects and tasks, kept in `~/.synagent/workspace.json`
+ * (`SYNDATIS_WORKSPACE_FILE` overrides it, as the tests do).
  *
  * Small, user-authored data (tens of rows), read on nearly every session
  * operation and edited by hand often enough that a text file people can open
@@ -56,7 +57,7 @@ export function slugify(name: string, field = 'name'): string {
 export class WorkspaceRegistry {
   private readonly file: JsonFileStore<WorkspaceSnapshot>;
 
-  constructor(filePath: string = path.join(FileService.getSynagentDir(), 'workspace.json')) {
+  constructor(filePath: string = process.env.SYNDATIS_WORKSPACE_FILE ?? path.join(FileService.getSynagentDir(), 'workspace.json')) {
     this.file = new JsonFileStore(filePath, { normalise, clone, action: 'changing projects or tasks' });
   }
 

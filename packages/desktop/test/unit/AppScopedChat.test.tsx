@@ -82,13 +82,12 @@ async function pick(project: string, connection: string) {
   fireEvent.click(await screen.findByRole('button', { name: connection }));
 }
 
-it("creates the chat on a picked text connection, in the project's directory, with the native tools", async () => {
+it("creates the chat on a picked text connection, in the project's directory, leaving its tools to the server", async () => {
   render(<App />);
   await pick('Open project', 'Local (openai-compatible)');
   await waitFor(() => expect(createAgentSession).toHaveBeenCalledOnce());
   expect(created()).toMatchObject({
-    type: 'chat', connectionId: 'local', projectDirectory: '/repos/demo', projectId: 'demo', taskId: 'demo:default',
-    nativePlugins: ['knowledge-base', 'file-system', 'code-structure', 'subagents'], allowAllSubagents: true,
+    type: 'chat', connectionId: 'local', projectDirectory: '/repos/demo', projectId: 'demo', taskId: 'demo:default', allowAllSubagents: true,
   });
   expect((await screen.findByTestId('session')).textContent).toBe('created');
 });

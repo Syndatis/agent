@@ -15,10 +15,12 @@ import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { createArtifactsTools } from '@syndatis-agent/core/plugins/builtin/artifacts/index';
 import { createDeliverablesTools } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
+import { createJobsTools } from '@syndatis-agent/core/plugins/builtin/jobs/index';
 import { createMeshTools } from '@syndatis-agent/core/plugins/builtin/mesh/index';
 import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
 import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, settleWithin, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
+import { getJobsProvider } from '@syndatis-agent/core/services/jobs';
 import { getMeshProvider } from '@syndatis-agent/core/services/mesh';
 import { assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork } from '@syndatis-agent/core/services/todo/index';
 import { describeAgentProvider, isAgentProvider, isConnectionActive, isLLMProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
@@ -38,7 +40,9 @@ import { applyExecutionSettings, executionSettings, validateCodingSettings } fro
 import { getExecutorModels } from '../services/ExecutorModels.js';
 import { createFollowupTools, describePreviousConnection, followupPrompt, HANDOFF_NOTE_PROMPT, parseFollowupTarget, type FollowupTarget } from '../services/followup.js';
 import { GoalDriver } from '../services/goal-driver.js';
+import { isMainChat, MAIN_CHAT_PROMPT, mainChatPlugins, withMainChatDefaults } from '../services/main-chat.js';
 import { createReflectionTools, reflectedState, reflectionPrompt, type ReflectionTarget } from '../services/reflection.js';
+import { createResearchTools, researchAreasOf } from '../services/research/research-chat.js';
 import { improvementFollowUp, improvementScope, validateSelfImprovement, type SelfImprovementRequest } from '../services/self-improvement.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import { TaskDashboard } from '../services/TaskDashboard.js';
@@ -128,7 +132,11 @@ export class SessionManager {
   }
 
   async createChatSession(params: CreateChatSessionParams): Promise<string> {
-    if (params.coordinator === true) params = { ...params, systemPrompt: COORDINATOR_PROMPT, nativePlugins: ['knowledge-base'] };
+    if (params.coordinator === true) {
+      params = { ...params, systemPrompt: COORDINATOR_PROMPT, nativePlugins: mainChatPlugins(undefined), allowAllSubagents: true };
+    }
+    // A followup keeps its own prompt; its tools are settled with the source's below.
+    if (!params.followupOf) params = withMainChatDefaults(params);
     // A reflection chat on another session (services/reflection.ts): filed
     // and working where that session is, on a text connection.
     let reflection: ReflectionTarget | undefined;
@@ -315,6 +323,8 @@ export class SessionManager {
       coordinator: params.coordinator === true,
       ...(reflection ? { reflectionOf: reflection } : {}),
       ...(followup ? { followupOf: followup } : {}),
+      ...(params.researchAreas?.length ? { researchAreas: params.researchAreas } : {}),
+      ...(params.grantedDirectories?.length ? { grantedDirectories: params.grantedDirectories } : {}),
       connectionId: connection.id,
       personaId: params.personaId,
       provider: connection.provider,
@@ -346,6 +356,7 @@ export class SessionManager {
     if (params.coordinator === true) this.attachCoordinator(executor);
     if (reflection) this.attachReflection(executor, reflection.id);
     if (followup) this.attachFollowup(executor, followup.id);
+    this.attachResearch(executor, agentConfig);
     const sse = new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES);
     // The user's own grouping, and the knowledge scope of every tool call in
     // this chat. Unknown or absent ids resolve to General / Default rather
@@ -458,6 +469,10 @@ export class SessionManager {
     // Other instances: their hardware, their knowledge, commands on them.
     // Only once this server is connected to one.
     for (const tool of getMeshProvider()?.active() ? createMeshTools() : []) {
+      if (!executor.getTool(tool.name)) executor.addTool(wrap(tool));
+    }
+    // Timers and condition hooks, so a chat ends its turn instead of polling.
+    for (const tool of getJobsProvider() ? createJobsTools() : []) {
       if (!executor.getTool(tool.name)) executor.addTool(wrap(tool));
     }
     // Files for the user: a report the chat writes should reach them as a
@@ -605,8 +620,12 @@ export class SessionManager {
     const mcpServers = Array.isArray(cfg.mcpServers) ? (cfg.mcpServers as string[]) : [];
     // A chat saved before the messaging plugin existed gets it too: the tool
     // belongs to the session, and a resumed chat is the same session.
+    const ownPlugins = Array.isArray(cfg.nativePlugins) ? (cfg.nativePlugins as string[]) : [];
+    // A main chat saved before it had a shell gets the tools a new one has.
+    const coordinator = cfg.coordinator === true;
+    const mainChat = isMainChat(cfg);
     const nativePlugins = [...new Set([
-      ...(Array.isArray(cfg.nativePlugins) ? (cfg.nativePlugins as string[]) : []),
+      ...(coordinator || mainChat ? mainChatPlugins(ownPlugins) : ownPlugins),
       'session-messaging',
     ])];
     const workflows = Array.isArray(cfg.workflows)
@@ -619,7 +638,7 @@ export class SessionManager {
     const allowedSubagents = persona?.allowedSubagents ?? [];
     // Persisted opt-in to unrestricted delegation (a scoped/general orchestrator
     // chat). Absent on rows created before the field, and on persona chats.
-    const allowAllSubagents = cfg.allowAllSubagents === true;
+    const allowAllSubagents = coordinator || cfg.allowAllSubagents === true;
     // Older rows predate the field; treat absence as the default (on).
     const descriptiveMode = cfg.descriptiveMode !== false;
     const workflowRunner = new ChatWorkflowRunner(this.workflowManager, connection);
@@ -641,6 +660,7 @@ export class SessionManager {
     if (reflection) this.attachReflection(executor, reflection.id);
     const followup = parseFollowupTarget(cfg.followupOf);
     if (followup) this.attachFollowup(executor, followup.id);
+    this.attachResearch(executor, cfg);
 
     // A transcript that ENDS with a user message means the assistant
     // turn never happened (the session died between the user-persist and
@@ -671,7 +691,7 @@ export class SessionManager {
     const systemPrompt = cfg.coordinator === true ? COORDINATOR_PROMPT
       : reflection ? reflectionPrompt(reflection)
       : followup ? followupPrompt(followup)
-      : history.systemPrompt ?? (typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined);
+      : history.systemPrompt || (typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : '') || (mainChat ? MAIN_CHAT_PROMPT : undefined);
     if (cfg.coordinator === true) cfg.systemPrompt = systemPrompt;
     if (systemPrompt) executor.setSystemPrompt(systemPrompt);
     const exMsgs = executor.getMessages();
@@ -1621,6 +1641,12 @@ export class SessionManager {
     executor.setAutoPerformTool(true);
   }
 
+  /** A chat opened on areas of the research map reads their knowledge across projects. */
+  private attachResearch(executor: LLMExecutor, config: Record<string, unknown>): void {
+    const areas = researchAreasOf(config);
+    for (const tool of areas ? createResearchTools(areas) : []) executor.addTool(tool);
+  }
+
   /** Gather previous connection details and (optionally) ask the previous model for a handoff note. */
   private async buildFollowupTarget(
     source: Session,
@@ -2324,13 +2350,14 @@ function reflectionOf(cfg: Record<string, unknown>): ReflectionTarget | undefine
 
 /** Whether a chat request needs an executor of ours, which a CLI connection cannot give. */
 function needsExecutorChat(params: CreateChatSessionParams): boolean {
-  return params.coordinator === true || !!params.reflectionOf || !!params.personaId || params.selfImprovementWorker === true || (params.workflows?.length ?? 0) > 0;
+  return params.coordinator === true || !!params.reflectionOf || !!params.researchAreas?.length || !!params.personaId || params.selfImprovementWorker === true || (params.workflows?.length ?? 0) > 0;
 }
 
 /** What such a request asks for, for the notice and the refusal. */
 function executorChatNeed(params: CreateChatSessionParams): string {
   if (params.coordinator === true) return 'a coordinator chat';
   if (params.reflectionOf) return 'a reflection chat';
+  if (params.researchAreas?.length) return 'a chat on research areas';
   if (params.personaId) return 'a persona';
   if (params.selfImprovementWorker === true) return 'a self-improvement worker';
   return 'workflow tools';

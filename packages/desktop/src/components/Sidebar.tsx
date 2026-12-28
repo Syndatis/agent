@@ -1,6 +1,7 @@
 import Add from '@mui/icons-material/Add';
 import AddComment from '@mui/icons-material/AddComment';
 import AutoAwesome from '@mui/icons-material/AutoAwesome';
+import BubbleChart from '@mui/icons-material/BubbleChart';
 import Build from '@mui/icons-material/Build';
 import ChevronRight from '@mui/icons-material/ChevronRight';
 import Dashboard from '@mui/icons-material/Dashboard';
@@ -12,6 +13,7 @@ import Hub from '@mui/icons-material/Hub';
 import Palette from '@mui/icons-material/Palette';
 import People from '@mui/icons-material/People';
 import PlayArrow from '@mui/icons-material/PlayArrow';
+import Schedule from '@mui/icons-material/Schedule';
 import Schema from '@mui/icons-material/Schema';
 import Security from '@mui/icons-material/Security';
 import SettingsEthernet from '@mui/icons-material/SettingsEthernet';
@@ -49,6 +51,7 @@ import AppearancePanel from './AppearancePanel';
 import CompletionBell from './CompletionBell';
 import DiskSpaceAlert from './DiskSpaceAlert';
 import DiskSpacePanel from './DiskSpacePanel';
+import JobsPanel from './JobsPanel';
 import MeshPanel from './MeshPanel';
 import { ReflectionMark } from './Reflection';
 import ServerRestartButton from './ServerRestartButton';
@@ -68,6 +71,8 @@ export interface SidebarProps {
   onOpenOverview?: (projectId?: string) => void;
   /** Open the dashboard: every task across the projects, its timeline, and the dashboard's chat. */
   onOpenDashboard?: () => void;
+  /** Open the research map: the areas worked on, and a chat across several. */
+  onOpenMap?: () => void;
   onSelfImprovement?: () => void;
   /** Open a new chat pre-filed under a scope (general / project / project+task). */
   onScopedChat?: (scope: WorkspaceScope) => void;
@@ -95,6 +100,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   openSessionId,
   onOpenOverview,
   onOpenDashboard,
+  onOpenMap,
   onSelfImprovement,
   onScopedChat,
   activeProjectId,
@@ -125,6 +131,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(true);
   const [titlingId, setTitlingId] = useState<string | null>(null);
   const [diskOpen, setDiskOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
   const [meshOpen, setMeshOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
@@ -244,8 +251,10 @@ const Sidebar: React.FC<SidebarProps> = ({
   const navCommands: Command[] = [
     // A project's overview is its row in Projects below; this is every task's.
     { key: 'dashboard', icon: <Dashboard fontSize="small" />, label: 'Dashboard', onClick: () => onOpenDashboard?.() },
+    { key: 'map', icon: <BubbleChart fontSize="small" />, label: 'Research map', onClick: () => onOpenMap?.() },
     { key: 'general-chat', icon: <Forum fontSize="small" />, label: 'General chat', onClick: () => onScopedChat?.({ projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) }) },
     { key: 'workflow-runner', icon: <PlayArrow fontSize="small" />, label: 'Run Workflow', onClick: () => onOpenWorkflowRunner?.() },
+    { key: 'jobs', icon: <Schedule fontSize="small" />, label: 'Scheduled jobs', onClick: () => setJobsOpen(true) },
     { key: 'self-improvement', icon: <AutoAwesome fontSize="small" />, label: 'Self-improvement', onClick: () => onSelfImprovement?.() },
   ];
   // Configuration: an icon toolbar pinned to the foot of the rail, named by tooltips.
@@ -367,6 +376,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       {appearanceOpen && <AppearancePanel onClose={() => setAppearanceOpen(false)} />}
       {meshOpen && <MeshPanel onClose={() => setMeshOpen(false)} />}
       {updatesOpen && <UpdatesPanel onClose={() => setUpdatesOpen(false)} />}
+      {jobsOpen && <JobsPanel onClose={() => setJobsOpen(false)} onOpenSession={onLoadChat ? (id) => { setJobsOpen(false); onLoadChat(id); } : undefined} />}
       {diskOpen && <DiskSpacePanel onClose={() => setDiskOpen(false)} onOpenSession={onLoadChat ? (id) => { setDiskOpen(false); onLoadChat(id); } : undefined} />}
 
       <nav className={styles.navList} aria-label="Commands">

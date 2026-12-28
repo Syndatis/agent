@@ -511,6 +511,10 @@ describe('ChatHistoryStore — the workspace overview\'s summaries', () => {
     expect((await store.listActivity(2000, 'alpha')).map((a) => a.id)).toEqual(['a']);
     expect((await store.listActivity(2000, 'general')).map((a) => a.id)).toEqual(['c']);
     expect((await store.listActivity()).map((a) => a.id).sort()).toEqual(['a', 'b', 'c']);
+    // The research map reads titles as subjects: a model's name is none.
+    await store.write({ sessionId: 'd', agentConfig: {}, modelName: 'some-model', messages: [] });
+    expect((await store.listActivity(2000, undefined, true)).find((a) => a.id === 'd')?.title).toBe('Untitled chat');
+    expect((await store.listActivity()).find((a) => a.id === 'd')?.title).toBe('some-model');
     await store.close();
   });
 

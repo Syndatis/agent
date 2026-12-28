@@ -145,7 +145,8 @@ On a phone-sized layout in a desktop browser, append `?surface=mobile` to the UR
   path (`SYNDATIS_RULES_FILE`, `SYNDATIS_TODO_DB`, `SYNDATIS_ARTIFACTS_DIR`,
   `SYNDATIS_HISTORY_DIR`, `SYNDATIS_DISK_CONFIG_FILE`, `SYNDATIS_KB_DB_PATH`,
   `SYNDATIS_APPEARANCE_FILE`, `SYNDATIS_MESH_FILE`,
-  `SYNDATIS_HARDWARE_USAGE_FILE`, …)
+  `SYNDATIS_HARDWARE_USAGE_FILE`, `SYNDATIS_WORKSPACE_FILE`, `SYNDATIS_JOBS_FILE`,
+  `SYNDATIS_RESEARCH_MAP_FILE`, …)
   and point `SYNDATIS_KB_COMMAND` at nothing, so tests do not write the user's
   stores and never start the knowledge engine. Vibe tests get a temporary
   `VIBE_HOME` with `VIBE_TOKEN_STORE=file` and `VIBE_TEST_DISABLE_KEYRING=1`, so
@@ -245,7 +246,7 @@ write).
 - **Native plugins** (`core/src/plugins/builtin/`): file system, shell, code
   structure, web access, knowledge base, TODO, rules, deliverables, artifacts,
   subagents, ad-hoc workflows, hardware queue, disk cleanup, project notes,
-  session messaging.
+  session messaging, scheduled jobs.
   Each tool says whether it is `readOnly`. The working directory is a mutable
   frame (`lib/working-directory.ts`): `fs_cwd` moves an agent, and a session
   moves freely among folders it started in or was granted
@@ -294,6 +295,15 @@ inside it; see `docs/cross-session-messaging.md`. A **reflection chat**
 (`POST /api/agent-sessions/:id/reflect`, `services/reflection.ts`) is a native
 chat opened on another session: its `reflect_*` tools read that session's state
 and log, nudge it, and wait for it to come to rest (`reflect_wait`).
+
+A project's chat and the dashboard's coordinator are **main chats**
+(`services/main-chat.ts`): the server gives them the file, shell, git, web and
+delegation tools and a prompt to work directly. **Scheduled jobs**
+(`services/JobScheduler.ts`, `docs/jobs.md`) are timers and command-checking
+hooks that write to a session or start a main chat. The **research map**
+(`services/research/`, `docs/research-map.md`) groups the knowledge base's topics
+and the sessions into areas, keeps a model-written note on each, and opens chats
+on several of them.
 
 ### Coding-agent sessions: Claude Code, Codex, Antigravity, Mistral Agents
 
@@ -481,7 +491,7 @@ webview.
 Everything per user lives in `~/.synagent/`: `connections/<id>.json`,
 `personas/`, `prompts/`, `workflows/`, `mcp.json`, `.env` (default connection
 ids, provider keys), `permissions.json`, `rules.json`, `workspace.json`,
-`appearance.json`, `mesh.json`, `todos.sqlite`, `api_keys.sqlite`, `chat_history.db`, `artifacts/`,
+`appearance.json`, `mesh.json`, `jobs.json`, `research-map.json`, `todos.sqlite`, `api_keys.sqlite`, `chat_history.db`, `artifacts/`,
 `knowledge/`, `logs/`. `FileService` (`core/src/services/FileService.ts`) owns
 the paths. Inside a working directory, `.synagent/` holds that directory's
 working data (history archives, deliverables, notes, reports, scratch).
@@ -533,6 +543,7 @@ working data (history archives, deliverables, notes, reports, scratch).
   and reflection chats
 - `docs/cross-session-messaging.md`: sessions writing to one another
 - `docs/hardware-queue.md`: hardware grants for detached workloads
+- `docs/jobs.md`, `docs/research-map.md`: scheduled jobs; the map of research areas
 - `docs/mesh.md`: connecting instances: knowledge, hardware, remote commands
 - `docs/server.md`, `docs/server-self-improvement.md`: deployment, restarts and
   updates from the upstream repository

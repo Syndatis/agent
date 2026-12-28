@@ -4,9 +4,11 @@ import { ARTIFACTS_ROUTE, type ArtifactLinker } from '../services/ArtifactLinks.
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DELIVERABLES_ROUTE, type DeliverableLinker } from '../services/DeliverableLinks.js';
 import type { DiskWatch } from '../services/DiskWatch.js';
+import type { JobScheduler } from '../services/JobScheduler.js';
 import type { KnowledgeConsolidation } from '../services/KnowledgeConsolidation.js';
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_PATH } from '../services/KnowledgeMcpBridge.js';
 import type { MeshService } from '../services/mesh/MeshService.js';
+import type { ResearchMap } from '../services/research/ResearchMap.js';
 import { ScopeDeletionJournal } from '../services/scope-deletion.js';
 import type { ServerRestart } from '../services/ServerRestart.js';
 import type { SessionStore } from '../services/SessionStore.js';
@@ -25,6 +27,7 @@ import { createDeliverablesRouter } from './deliverablesRoutes.js';
 import { createDiskRouter } from './diskRoutes.js';
 import { createExecutorRouter } from './executorRoutes.js';
 import { createHardwareQueueRouter } from './hardwareQueueRoutes.js';
+import { createJobsRouter } from './jobsRoutes.js';
 import { createKnowledgeRouter } from './knowledgeRoutes.js';
 import { createMcpServersRouter } from './mcpServersRoutes.js';
 import { createMeshRouter } from './meshRoutes.js';
@@ -34,6 +37,7 @@ import { createPersonasRouter } from './personasRoutes.js';
 import { createPluginsRouter } from './pluginsRoutes.js';
 import { createProjectFilesRouter } from './projectFilesRoutes.js';
 import { createPromptsRouter } from './promptsRoutes.js';
+import { createResearchMapRouter } from './researchMapRoutes.js';
 import { createSelfImprovementRouter } from './selfImprovementRoutes.js';
 import { createSessionsRouter } from './sessionsRoutes.js';
 import { createStreamTicketsRouter } from './streamTickets.js';
@@ -62,6 +66,10 @@ export interface MountRoutesOptions {
   updates?: UpdateWatch;
   /** The TODO store and its invalidations; without it /api/todos is not mounted. */
   todos?: TodoService;
+  /** The research map; without it /api/research-map is not mounted. */
+  research?: ResearchMap;
+  /** Scheduled jobs; without them /api/jobs is not mounted. */
+  jobs?: JobScheduler;
   /** Connections to other instances; without it /api/mesh is not mounted. */
   mesh?: MeshService;
 }
@@ -90,6 +98,8 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   if (options.artifacts) app.use(ARTIFACTS_ROUTE, createArtifactsRouter(options.artifacts));
   app.use('/api/appearance', createAppearanceRouter());
   if (options.disk) app.use('/api/disk', createDiskRouter(options.disk));
+  if (options.research) app.use('/api/research-map', createResearchMapRouter(options.research));
+  if (options.jobs) app.use('/api/jobs', createJobsRouter(options.jobs));
   if (options.updates) app.use('/api/updates', createUpdatesRouter(options.updates));
   if (options.todos) app.use('/api/todos', createTodosRouter(options.todos));
   if (options.mesh) app.use('/api/mesh', createMeshRouter(options.mesh));
