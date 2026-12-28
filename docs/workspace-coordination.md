@@ -501,7 +501,9 @@ navigation, git, web, knowledge-base and TODO tools, `run_subagent`,
 `run_subagents` and `run_coding_agent`, and [scheduled jobs](jobs.md). Their
 prompt tells them to delegate only for parallel questions, long pieces of work or
 an independent review (`services/main-chat.ts`). The server adds the tools when
-the chat is loaded, so older project chats get them too.
+the chat is loaded, so older project chats get them too. On the phone, a new chat
+with no persona is a main chat, and that is what the launcher starts on until you
+pick one.
 
 `run_adhoc_workflow` refuses a definition whose only work is one state that runs
 a command, when the caller has `shell_exec` itself.

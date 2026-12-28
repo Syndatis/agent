@@ -37,8 +37,8 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
 }));
 
 // Imported after vi.mock above so the launcher picks up the mocks.
-import { ApiError, getConnections, getDefaultConnectionId, listWorkflows } from '../../src/lib/api';
-import { directorySuggestions, MobileLauncher, refusesDirectory } from '../../src/mobile/MobileLauncher';
+import { ApiError, getConnections, getDefaultConnectionId, getPersonas, listWorkflows } from '../../src/lib/api';
+import { defaultPersonaId, directorySuggestions, MAIN_CHAT, MobileLauncher, refusesDirectory } from '../../src/mobile/MobileLauncher';
 
 const DIR_KEY = 'syndatis.mobile.projectDir';
 const directory = () => screen.getByTestId('mobile-directory') as HTMLInputElement;
@@ -128,14 +128,31 @@ describe('refusesDirectory', () => {
 });
 
 describe('the persona a new chat starts on', () => {
-  it('is the last one used, else the Orchestrator, never the internal validator', async () => {
-    const { defaultPersonaId } = await import('../../src/mobile/MobileLauncher');
+  it('is the last one used, else none: the main chat', () => {
     const ps = [{ id: 'adhoc-workflow-runner' }, { id: 'coder-plus-plus' }, { id: 'orchestrator' }];
-    expect(defaultPersonaId(ps, null)).toBe('orchestrator');
     expect(defaultPersonaId(ps, 'coder-plus-plus')).toBe('coder-plus-plus');
-    expect(defaultPersonaId(ps, 'gone')).toBe('orchestrator');
-    expect(defaultPersonaId([{ id: 'adhoc-workflow-runner' }, { id: 'planner' }])).toBe('planner');
-    expect(defaultPersonaId([])).toBe('');
+    expect(defaultPersonaId(ps, null)).toBe(MAIN_CHAT);
+    expect(defaultPersonaId(ps, 'gone')).toBe(MAIN_CHAT);
+  });
+
+  it('starts a main chat unless a persona is picked, and remembers which', async () => {
+    vi.mocked(getConnections).mockResolvedValue([{ id: 'c1', name: 'Local', provider: 'openai-compatible' }] as never);
+    vi.mocked(getPersonas).mockResolvedValue([{ id: 'planner', name: 'Planner' }] as never);
+    const start = async () => {
+      render(<MobileLauncher initialScope={{ projectId: 'agent', taskId: 'agent:default' }} onCreated={() => {}} onCancel={() => {}} />);
+      await screen.findByRole('option', { name: 'Planner' });
+    };
+    await start();
+    fireEvent.click(screen.getByTestId('mobile-start'));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat', connectionId: 'c1', projectDirectory: '/work/agent', allowAllSubagents: true })));
+    expect(create.mock.calls[0][0]).not.toHaveProperty('personaId');
+    fireEvent.change(screen.getByLabelText('Persona'), { target: { value: 'planner' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ personaId: 'planner' })));
+    expect(create.mock.lastCall![0]).not.toHaveProperty('allowAllSubagents');
+    cleanup();
+    await start();
+    expect((screen.getByLabelText('Persona') as HTMLSelectElement).value).toBe('planner');
   });
 });
 

@@ -2,7 +2,8 @@
 
 The map shows the major areas of what you work on, drawn from the knowledge
 base's topics and from top-level sessions. Open **Research map** in the desktop
-sidebar (`?view=map`), or Settings > Manage on the phone.
+sidebar (`?view=map`), or on the phone the map button on the Projects tab (also
+under Settings > Manage).
 
 - **Size and order.** An area's score is its share of the largest area's
   sessions plus its share of the largest one's topics. Bigger circles score

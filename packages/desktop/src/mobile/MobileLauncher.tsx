@@ -95,19 +95,12 @@ export function refusesDirectory(err: unknown, directory: string): boolean {
 }
 
 const PERSONA_KEY = 'syndatis.mobile.personaId';
-/** Personas that run inside the system (the ad-hoc workflow validator), never a chat's default. */
-const INTERNAL_PERSONAS = new Set(['adhoc-workflow-runner']);
+/** No persona: the project's main chat, with every tool (the server's main-chat.ts). */
+export const MAIN_CHAT = '';
 
-/**
- * The persona a new chat starts on: the last one the user started a chat
- * with, else the Orchestrator, else the first that is not internal (the
- * first in the list is the ad-hoc workflow validator).
- */
+/** What a new chat starts on: what the user last started one with, else the main chat, as on the desktop. */
 export function defaultPersonaId(personas: Array<{ id: string }>, remembered?: string | null): string {
-  const ids = personas.map((p) => p.id);
-  if (remembered && ids.includes(remembered)) return remembered;
-  if (ids.includes('orchestrator')) return 'orchestrator';
-  return ids.find((id) => !INTERNAL_PERSONAS.has(id)) ?? ids[0] ?? '';
+  return remembered && personas.some((p) => p.id === remembered) ? remembered : MAIN_CHAT;
 }
 
 function rememberedPersona(): string | null {
@@ -143,7 +136,7 @@ export const MobileLauncher: React.FC<{
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [connectionId, setConnectionId] = useState('');
   const [personas, setPersonas] = useState<PersonaConfig[]>([]);
-  const [personaId, setPersonaId] = useState('');
+  const [personaId, setPersonaId] = useState(MAIN_CHAT);
   const [directory, setDirectory] = useState('');
   // What the field was filled with, not typed: a project change replaces it.
   const filledDirectory = useRef('');
@@ -253,15 +246,14 @@ export const MobileLauncher: React.FC<{
         id = await createAgentSession({ type: 'coding', provider: executor, ...execution, access, projectDirectory: dir, projectId, taskId, title: title.trim() || undefined });
       } else if (mode === 'chat') {
         if (!connectionId) throw new Error('Pick a connection.');
-        if (!personaId) throw new Error('Pick a persona.');
         if (!dir) throw new Error('Enter the project directory on the server.');
         sentDirectory = dir;
-        // The server fills in the persona's prompt, MCP servers, plugins and workflows.
+        // The server fills in the persona's (or the main chat's) prompt, tools and the rest.
         id = await createAgentSession({
           type: 'chat',
           ...execution,
           connectionId,
-          personaId,
+          ...(personaId === MAIN_CHAT ? { allowAllSubagents: true } : { personaId }),
           title: title.trim() || undefined,
           projectDirectory: dir,
           projectId,
@@ -407,6 +399,7 @@ export const MobileLauncher: React.FC<{
               <label className={styles.field}>
                 <span className={styles.label}>Persona</span>
                 <select className={styles.select} value={personaId} onChange={(e) => setPersonaId(e.target.value)}>
+                  <option value={MAIN_CHAT}>None: a main chat with every tool</option>
                   {personas.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name || p.id}

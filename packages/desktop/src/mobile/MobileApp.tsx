@@ -51,6 +51,11 @@ function isOpened(state: unknown): state is Opened {
   return !!state && typeof state === 'object' && OPENED_NAMES.has(String((state as { name?: unknown }).name));
 }
 
+/** The entry of something laid over a screen (useBackClose). */
+function isOverlay(state: unknown): boolean {
+  return !!state && typeof state === 'object' && (state as { overlay?: unknown }).overlay === true;
+}
+
 const REASONING_KEY = 'syndatis.mobile.showReasoning';
 function openedFromLinks(): Opened | null {
   const id = readSessionLink();
@@ -150,7 +155,10 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
   }, [refreshTabs]);
   const open = useCallback((next: Opened) => {
     try {
-      window.history.pushState(next, '');
+      // What was laid over this screen (useBackClose) closes as it goes: its
+      // entry becomes the new screen's, so back returns to this screen itself.
+      if (isOverlay(window.history.state)) window.history.replaceState(next, '');
+      else window.history.pushState(next, '');
     } catch {
       // history may be unavailable in some webviews; navigation still works
     }
@@ -168,7 +176,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
   // A screen's back button is the back gesture when the screen has an entry
   // of its own; a screen opened from a link has none and closes to the tabs.
   const close = useCallback(() => {
-    if (isOpened(window.history.state)) {
+    if (isOpened(window.history.state) || isOverlay(window.history.state)) {
       try {
         window.history.back();
         return;
@@ -229,7 +237,12 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
           <MobileLauncher initialScope={opened.scope} initialConnectionId={opened.connectionId} onCreated={(id) => replace({ name: 'session', id })} onCancel={close} />
         )}
         {opened.name === 'manage' && (
-          <MobileManage what={opened.what} onClose={close} onOpenSession={(id) => replace({ name: 'session', id })} />
+          <MobileManage
+            what={opened.what}
+            onClose={close}
+            // A run just created takes the form's place; back from a session opened on the map or the jobs returns there.
+            onOpenSession={opened.what === 'map' || opened.what === 'jobs' ? openSession : (id) => replace({ name: 'session', id })}
+          />
         )}
       </div>
     );
@@ -245,6 +258,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
           onNew={() => open({ name: 'new' })}
           onOpenDisk={() => open({ name: 'manage', what: 'disk' })}
           onOpenUpdates={() => open({ name: 'manage', what: 'updates' })}
+          onOpenJobs={() => open({ name: 'manage', what: 'jobs' })}
           speech={usableSpeech}
           speechLanguage={speechLanguage || undefined}
         />
@@ -254,6 +268,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
           live={dashboard.data}
           onOpenProject={openProject}
           onNew={() => open({ name: 'new' })}
+          onOpenMap={() => open({ name: 'manage', what: 'map' })}
           refreshToken={refreshToken}
         />
       )}

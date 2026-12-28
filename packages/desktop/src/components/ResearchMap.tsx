@@ -11,9 +11,10 @@ import remarkGfm from 'remark-gfm';
 
 import 'reactflow/dist/style.css';
 
-import { researchMap, type AreaDetail, type AreaSummary, type ResearchMapView } from '../lib/api';
+import { ApiError, researchMap, type AreaDetail, type AreaSummary, type ResearchMapView } from '../lib/api';
 import { errorText } from '../lib/error-text';
 import { layoutAreas, radiusOf } from '../lib/research-layout';
+import { useBackClose } from '../mobile/useBackClose';
 
 import { MessageLink } from './Message';
 import styles from './ResearchMap.module.css';
@@ -85,6 +86,7 @@ export default function ResearchMap({ onOpenSession, variant = 'page' }: Researc
   const asked = useRef(false);
   const openRef = useRef<string | null>(null);
   openRef.current = openId;
+  const closeRef = useRef(() => {});
 
   const load = useCallback(async () => {
     try {
@@ -105,8 +107,11 @@ export default function ResearchMap({ onOpenSession, variant = 'page' }: Researc
       if (openRef.current === id) setDetail(next);
       return next;
     } catch (err) {
-      // Regrouped under it: its area is no longer on the map.
-      if (openRef.current === id) { setOpenId(null); setDetail(undefined); setError(errorText(err)); }
+      if (openRef.current !== id) return undefined;
+      if (err instanceof ApiError && err.status === 404) {
+        closeRef.current();
+        setError('The areas were drawn afresh, and the one you had open is no longer among them.');
+      } else setError(errorText(err));
       return undefined;
     }
   }, []);
@@ -152,11 +157,13 @@ export default function ResearchMap({ onOpenSession, variant = 'page' }: Researc
     });
   }, [loadDetail, writeNote, grouped]);
 
-  const close = () => {
+  // On the phone, back leaves the open area before it leaves the map.
+  const close = useBackClose(variant === 'screen' && openId !== null, () => {
     setOpenId(null);
     setDetail(undefined);
     flow.current?.fitView({ padding: 0.08, duration: 500 });
-  };
+  });
+  closeRef.current = close;
   const pick = useCallback((id: string) => setPicked((current) => (current.includes(id) ? current.filter((other) => other !== id) : [...current, id])), []);
 
   const areas = useMemo(() => view?.areas ?? [], [view]);

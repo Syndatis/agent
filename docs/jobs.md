@@ -12,7 +12,7 @@ are two kinds:
 ## Setting one up
 
 Open **Scheduled jobs** in the desktop sidebar, or Settings > Manage on the
-phone. The panel lists every project's jobs with their next time, last check and
+phone, whose Now tab also lists the next jobs due and those in trouble. The panel lists every project's jobs with their next time, last check and
 runs, and can pause, resume, run or delete them.
 
 Agents have three tools: `job_create`, `job_list` and `job_update` (which also

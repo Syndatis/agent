@@ -20,4 +20,5 @@ export const PlayIcon = () => <Icon d="M7 5l12 7-12 7z" fill />;
 export const SparkIcon = () => <Icon d={['M12 3v4', 'M12 17v4', 'M3 12h4', 'M17 12h4', 'M6 6l2.5 2.5', 'M15.5 15.5L18 18', 'M18 6l-2.5 2.5', 'M8.5 15.5L6 18']} />;
 export const BackIcon = () => <Icon d="M15 18l-6-6 6-6" />;
 export const FolderIcon = () => <Icon d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />;
+export const MapIcon = () => <Icon d={['M8 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10z', 'M18 12a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M15 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z']} />;
 export const AttachIcon = () => <Icon d="M21 11.5l-8.5 8.5a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8" />;

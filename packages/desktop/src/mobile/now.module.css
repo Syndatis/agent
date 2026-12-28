@@ -562,6 +562,7 @@
 }
 .finishedRow { display: flex; align-items: center; gap: 4px; border-left: 3px solid var(--m-ok); }
 .finishedRow + .finishedRow { border-top: 1px solid var(--m-line); }
+.finishedRow[data-kind='job'] { border-left-color: var(--m-brand); }
 .finishedRow[data-error] { border-left-color: var(--m-err); }
 .finishedMain {
   appearance: none;

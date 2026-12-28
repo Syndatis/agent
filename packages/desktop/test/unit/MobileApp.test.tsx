@@ -39,6 +39,8 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   })),
   createProject: vi.fn(async (name: string) => ({ id: 'new', name })),
   setProjectArchived: vi.fn(async () => undefined),
+  jobs: { list: vi.fn(async () => ({ jobs: [], running: true })) },
+  researchMap: { view: vi.fn(), area: vi.fn(), regroup: vi.fn(), writeNote: vi.fn(), chat: vi.fn() },
   getUpdateStatus: vi.fn(async () => ({
     enabled: true, config: { watch: true, autoUpdate: false, checkMinutes: 30, repository: 'example/agent', branch: 'main' },
     running: 'a', checkout: 'a', upstream: 'c', behind: 2, commits: [], waitingFor: 0,
@@ -56,7 +58,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
 }));
 
 // Imported after vi.mock above so the shell picks up the mocks.
-import { createProject, getDashboard, getProjectOverview, listProjects, setProjectArchived, type ProjectWithTasks } from '../../src/lib/api';
+import { createProject, getDashboard, getProjectOverview, jobs, listProjects, researchMap, setProjectArchived, type ProjectWithTasks } from '../../src/lib/api';
 import { acceptAppearance, getAppearanceState } from '../../src/lib/appearance';
 import { noSpeech } from '../../src/lib/speech';
 import { notificationStorageKey } from '../../src/lib/useCompletionNotifications';
@@ -121,6 +123,48 @@ describe('MobileApp', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(await screen.findByTestId('mobile-now')).toBeTruthy();
+  });
+
+  it('lists the scheduled jobs on Now, those in trouble first, and opens them', async () => {
+    const job = { projectId: 'general', taskId: 'general:default', status: 'active', repeat: true, createdAt: '', fireCount: 0, trigger: { kind: 'every', minutes: 60 }, action: { kind: 'chat', prompt: 'p' }, runs: [] };
+    vi.mocked(jobs.list).mockResolvedValue({ running: true, jobs: [
+      { ...job, id: 'later', name: 'Later', nextAt: '2026-12-30T10:00:00Z' }, { ...job, id: 'soon', name: 'Soon', nextAt: '2026-12-29T10:00:00Z' },
+      { ...job, id: 'done', name: 'Done', status: 'finished', statusNote: 'It ran its course.' }, { ...job, id: 'held', name: 'Held', status: 'paused' },
+      { ...job, id: 'broken', name: 'Broken', status: 'paused', statusNote: 'Its session is gone.' },
+    ] } as never);
+    render(<MobileApp detectSpeech={async () => noSpeech} />);
+    const section = await screen.findByTestId('m-jobs');
+    expect(Array.from(section.querySelectorAll('button')).slice(1).map((b) => b.firstChild?.textContent)).toEqual(['Broken', 'Soon', 'Later']);
+    expect(section.textContent).toContain('Paused: Its session is gone.');
+    fireEvent.click(screen.getByRole('button', { name: /^Soon/ }));
+    expect(await screen.findByTestId('m-manage-jobs')).toBeTruthy();
+    expect(await screen.findByRole('article', { name: 'Held' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByTestId('mobile-now')).toBeTruthy();
+  });
+
+  it('opens the research map from Projects; back leaves an open area, then the map, and a session returns to it', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const area = { id: 'a1', name: 'GPU kernels', description: '', score: 2, topics: 1, entries: 1, sessions: 1, projects: [], topTopics: [], updatedAt: '', writingNote: false };
+    vi.mocked(researchMap.view).mockResolvedValue({ source: 'model', grouping: false, knowledge: { available: true }, areas: [area], edges: [], unplaced: { topics: 0, sessions: 0 } });
+    vi.mocked(researchMap.area).mockResolvedValue({ ...area, noteText: 'What it is about.', topicList: [], directories: [], related: [], sessionList: [{ id: 's_gpu', title: 'Tune the kernel', kind: 'chat', projectId: 'general', projectName: 'General', updatedAt: '' }] });
+    render(<MobileApp detectSpeech={async () => noSpeech} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Projects/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Research map' }));
+    const inList = () => screen.findByRole('checkbox', { name: 'Select GPU kernels in the list' });
+    const openArea = async () => { fireEvent.click((await inList()).parentElement!.querySelector('button')!); await screen.findByText('What it is about.'); };
+    await inList();
+    await openArea();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await inList()).toBeTruthy();
+    await openArea();
+    fireEvent.click(screen.getByRole('button', { name: 'Tune the kernel' }));
+    await waitFor(() => expect(screen.queryByTestId('m-manage-map')).toBeNull());
+    act(() => window.history.back());
+    expect(await screen.findByTestId('m-manage-map')).toBeTruthy();
+    await inList();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByTestId('mobile-projects')).toBeTruthy();
   });
 
   it('says new commits on Now and opens the updates screen from there', async () => {

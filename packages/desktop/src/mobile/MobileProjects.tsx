@@ -30,7 +30,7 @@ import { errorText } from '../lib/error-text';
 import { buildSessionTree, countDescendants } from '../lib/session-tree';
 import { defaultTaskId, visibleProjects, visibleTasks } from '../lib/workspace-scope';
 
-import { BackIcon, PlusIcon, RefreshIcon } from './icons';
+import { BackIcon, MapIcon, PlusIcon, RefreshIcon } from './icons';
 import styles from './mobile.module.css';
 import { timeValue, when } from './MobileSessions';
 import now from './now.module.css';
@@ -168,8 +168,10 @@ export const MobileProjects: React.FC<{
   live?: Live;
   onOpenProject: (projectId: string, taskId?: string) => void;
   onNew: () => void;
+  /** Open the research map: the areas worked on across the projects. */
+  onOpenMap?: () => void;
   refreshToken?: number;
-}> = ({ live, onOpenProject, onNew, refreshToken }) => {
+}> = ({ live, onOpenProject, onNew, onOpenMap, refreshToken }) => {
   const [projects, setProjects] = useState<ProjectWithTasks[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -196,6 +198,7 @@ export const MobileProjects: React.FC<{
     <div className={now.app} data-testid="mobile-projects">
       <header className={now.bar}>
         <TabTitle>Projects</TabTitle>
+        {onOpenMap && <button type="button" className={now.barButton} onClick={onOpenMap} aria-label="Research map"><MapIcon /></button>}
         <button type="button" className={now.barButton} onClick={() => setTick((t) => t + 1)} aria-label="Refresh"><RefreshIcon /></button>
         <button type="button" className={now.barButton} onClick={onNew} aria-label="New session"><PlusIcon /></button>
       </header>

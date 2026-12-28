@@ -4,8 +4,8 @@
  * cards; a card per task with its state, its goal, what it last
  * said and what runs under it, and Status / Pause / Resume within thumb's
  * reach; the sessions that finished since the user last looked; what runs
- * published for the user (deliverables and artifacts); then the timeline of
- * the day, by project. A disk running low, and commits the server could update
+ * published for the user (deliverables and artifacts); the scheduled jobs due
+ * next; then the timeline of the day, by project. A disk running low, and commits the server could update
  * to, are said at the top.
  */
 import { goalStateLabel, type DashboardTask, type TaskStatusReport } from '@syndatis-agent/session-view';
@@ -29,6 +29,7 @@ import { PauseIcon, PlayIcon, PlusIcon, RefreshIcon, SparkIcon } from './icons';
 import { MicButton } from './MicButton';
 import { ApprovalCards, needYouCount } from './MobileApprovals';
 import styles from './now.module.css';
+import { NowJobs } from './NowJobs';
 import { Sheet } from './Sheet';
 import { useBackClose } from './useBackClose';
 
@@ -44,6 +45,8 @@ export interface MobileNowProps {
   onOpenDisk?: () => void;
   /** Open the server-updates screen. Without it, new commits are not mentioned. */
   onOpenUpdates?: () => void;
+  /** Open the scheduled jobs. Without it, they are not mentioned. */
+  onOpenJobs?: () => void;
 }
 
 /** Finished sessions listed before "Show all". */
@@ -52,7 +55,7 @@ export const FINISHED_SHOWN = 3;
 /** Bring a section into view (a link would add a history entry, and Android's back would walk them). */
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage, completions, onOpenDisk, onOpenUpdates }) => {
+export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage, completions, onOpenDisk, onOpenUpdates, onOpenJobs }) => {
   const { data, error, hours, setHours, refresh, busy, actionError, reports } = dashboard;
   const { appearance } = useAppearance();
   const disk = diskAlert(useDiskStatus());
@@ -65,6 +68,7 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
   const [note, setNote] = useState('');
   const [interim, setInterim] = useState('');
   const [allFinished, setAllFinished] = useState(false);
+  const [refreshes, setRefreshes] = useState(0);
 
   const running = data?.running ?? [];
   const needs = running.filter((t) => t.state === 'needs-input');
@@ -162,7 +166,7 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
             <span className={styles.eyebrow}>{appearance.title}</span>
             <h1 className={styles.heroTitle}>Now</h1>
           </div>
-          <button type="button" className={styles.round} onClick={() => void refresh()} aria-label="Refresh"><RefreshIcon /></button>
+          <button type="button" className={styles.round} onClick={() => { setRefreshes((n) => n + 1); void refresh(); }} aria-label="Refresh"><RefreshIcon /></button>
           <button type="button" className={`${styles.round} ${styles.roundBrand}`} onClick={onNew} aria-label="New session"><PlusIcon /></button>
         </div>
         <div className={styles.stats}>
@@ -248,6 +252,8 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
             {paused.map(card)}
           </section>
         )}
+
+        {onOpenJobs && <NowJobs onOpen={onOpenJobs} refreshToken={refreshes} />}
 
         <section className={`${styles.section} ${styles.deliverables}`}>
           <RecentDeliverables title="Deliverables" limit={8} projectName={projectName} />

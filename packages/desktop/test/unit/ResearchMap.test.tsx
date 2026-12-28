@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({ view: vi.fn(), regroup: vi.fn(), area: vi.fn(), 
 vi.mock('../../src/lib/api', async (original) => ({ ...(await original<object>()), researchMap: api }));
 
 import ResearchMap from '../../src/components/ResearchMap';
+import { ApiError } from '../../src/lib/api';
 import { layoutAreas, radiusOf } from '../../src/lib/research-layout';
 
 const area = (id: string, over = {}) => ({
@@ -52,6 +53,21 @@ describe('ResearchMap', () => {
     expect(api.writeNote).toHaveBeenCalledExactlyOnceWith('alpha');
     fireEvent.click(screen.getByRole('button', { name: 'Old session' }));
     expect(onOpen).toHaveBeenCalledWith('s1');
+  });
+
+  it('closes an area that a regrouping took off the map, its back step included, and keeps one it only failed to reach', async () => {
+    render(<ResearchMap variant="screen" onOpenSession={() => {}} />);
+    const alpha = async () => within(await screen.findByRole('list')).getByRole('button', { name: /ALPHA/ });
+    api.area.mockRejectedValueOnce(new ApiError('Failed to reach server', 0));
+    fireEvent.click(await alpha());
+    expect((await screen.findByRole('alert')).textContent).toContain('Failed to reach server');
+    fireEvent.click(screen.getByRole('button', { name: 'All areas' }));
+    const before = await alpha();
+    api.area.mockRejectedValueOnce(new ApiError("No area 'alpha' on the map.", 404));
+    fireEvent.click(before);
+    expect((await screen.findByRole('alert')).textContent).toContain('drawn afresh');
+    await alpha();
+    expect(window.history.state?.overlay).toBeUndefined();
   });
 
   it('starts one chat on every area ticked', async () => {
