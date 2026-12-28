@@ -285,7 +285,8 @@ and read `/api/agent-sessions/:id/stream` (SSE).
 - The server saves and unloads idle sessions after 30 minutes and rebuilds them
   on next use.
 - Chats can carry a **goal** that reminds the model until it reports the goal
-  met or unreachable; on Claude Code and Codex the goal is the CLI's own.
+  met or unreachable; on Claude Code and Codex the goal is the CLI's own, on
+  Mistral Agents the server keeps it, and Antigravity has none.
 
 Sessions can write to one another: `session_send_message` (ability
 `session:message`) delivers a message to another session by id through the same

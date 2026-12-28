@@ -1,7 +1,8 @@
 /**
- * The goal of a Claude Code or Codex chat. It is the CLI's own, not the
- * server's (chat-goal.ts): the server sets it, reads back what became of it,
- * and for Codex sends the continuation its TUI would.
+ * The goal of a Claude Code, Codex or Mistral Agents chat. On Claude Code and
+ * Codex it is the CLI's own, not the server's (chat-goal.ts): the server sets
+ * it, reads back what became of it, and for Codex sends the continuation its
+ * TUI would.
  *
  * Claude Code (2.1.322, the build the Agent SDK bundles): `/goal <condition>`
  * sent as a message sets a stop check and starts a turn toward it. After each
@@ -23,6 +24,14 @@
  * get, clear), and a goal turned on starts a run that loads the thread
  * (CodingSession.startGoalRun). A `/goal` typed into a Codex chat is read here
  * (parseGoalCommand): the app-server does not parse slash commands.
+ *
+ * Mistral Agents (Vibe 3.2.7): the server keeps the goal, as on a native chat.
+ * Vibe has a goal of its own, but `vibe-acp` offers no way to set, resume or
+ * clear it (only the model's create_goal and update_goal reach it), and Vibe
+ * suspends it whenever its session closes, which is after each of our runs.
+ * So a goal turned on starts a run told about it (`vibeGoalMessage`), the run
+ * ends it with goal_met / goal_unreachable over the knowledge bridge, and the
+ * GoalDriver starts the next run while it is on.
  */
 import { open } from 'node:fs/promises';
 import os from 'node:os';
@@ -31,6 +40,9 @@ import path from 'node:path';
 import type { ChatGoal, GoalState } from '@syndatis-agent/session-view';
 
 import { CodexAppServer } from '../services/agent/codex-app-server.js';
+import { KNOWLEDGE_MCP_NAME } from '../services/KnowledgeMcpBridge.js';
+
+import { goalPromptBlock, goalReminder } from './chat-goal.js';
 
 /** The message that sets (or replaces) a Claude Code goal, or asks Codex's model for one. */
 export const goalCommand = (text: string): string => `/goal ${text}`;
@@ -44,10 +56,10 @@ export function isGoalCommand(content: string): boolean {
 }
 
 /**
- * A `/goal` command typed into a Codex chat, as the change it asks for:
+ * A `/goal` command typed into a Codex or Mistral Agents chat, as the change it asks for:
  * `/goal clear` (or off, stop) clears it, `/goal pause` and `/goal resume`
- * change its state, anything else sets the text. Codex's TUI reads these
- * itself; through the app-server the server has to.
+ * change its state, anything else sets the text. Neither CLI reads them over
+ * the protocol the server drives it with.
  */
 export function parseGoalCommand(content: string): { state: 'on' | 'paused' | 'off'; text?: string } {
   const rest = content.trim().replace(/^\/goal/, '').trim();
@@ -55,6 +67,16 @@ export function parseGoalCommand(content: string): { state: 'on' | 'paused' | 'o
   if (/^pause$/i.test(rest)) return { state: 'paused' };
   if (!rest || /^resume$/i.test(rest)) return { state: 'on' };
   return { state: 'on', text: rest };
+}
+
+// ---- Mistral Agents ----------------------------------------------------------
+
+/** What Vibe is sent to take up a goal (`reminder`: to carry on with it). It has no system prompt of ours, so each one says it all. */
+export function vibeGoalMessage(goal: ChatGoal, reminder: boolean): string {
+  return [
+    reminder ? goalReminder(goal) : `${goalPromptBlock(goal)}\n\nStart working toward it now.`,
+    `goal_met and goal_unreachable are tools of the ${KNOWLEDGE_MCP_NAME} MCP server. This goal is not Vibe's own: do not use create_goal, get_goal or update_goal for it, they do not see it.`,
+  ].join('\n\n');
 }
 
 // ---- Claude Code -------------------------------------------------------------

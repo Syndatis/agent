@@ -143,7 +143,8 @@ quota per model group, read through `agy`'s own `/usage`), and for Claude Code,
 Codex and Mistral Agents a sign-in. Antigravity signs in with `agy` in a terminal
 on the server; Mistral Agents' Sign in opens Mistral's page in your browser
 (delegated auth through `vibe-acp`) and takes no API key.
-A chat's goal pill is there for native, Claude Code and Codex chats only.
+A chat's goal pill is there for native, Claude Code, Codex and Mistral Agents chats,
+not for Antigravity.
 The server never sends saved secrets back: a connection's key field stays empty
 with "Saved key kept. Type a new key to replace it.", and an MCP server's saved
 environment and header values show as `(saved value, unchanged)`. The server

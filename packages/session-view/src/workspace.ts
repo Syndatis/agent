@@ -203,18 +203,18 @@ export interface ChatGoal {
   idleReminders: number;
   /** Turns in a row that failed while the goal was on. */
   failedTurns: number;
-  /** The CLI whose own `/goal` carries it, on a Claude Code or Codex chat. Absent on a native chat. */
+  /** The CLI whose own `/goal` carries it, on a Claude Code or Codex chat. Absent where the server keeps the goal (native, Mistral Agents). */
   agent?: CodingProvider;
 }
 
-/** The coding agents with a goal of their own: Claude Code's `/goal` and Codex's thread goal. */
-export const GOAL_AGENTS = ['claude-code', 'codex'] as const;
+/** The coding agents whose chats take a goal: Claude Code's `/goal`, Codex's thread goal, and one the server keeps for Mistral Agents. */
+export const GOAL_AGENTS = ['claude-code', 'codex', 'mistral-agents'] as const;
 export type GoalAgent = (typeof GOAL_AGENTS)[number];
 
 /**
- * Whether a coding agent has a goal. Antigravity and Mistral Agents have none,
- * and a reminder loop of ours would be a second driver on a vendor's agent, so
- * their chats offer no goal at all.
+ * Whether a coding agent's chat takes a goal. Antigravity has none, and a
+ * reminder loop of ours would be a second driver on a vendor's agent, so its
+ * chats offer no goal at all.
  */
 export function codingAgentHasGoal(agent: unknown): agent is GoalAgent {
   return typeof agent === 'string' && (GOAL_AGENTS as readonly string[]).includes(agent);
@@ -228,8 +228,8 @@ export type GoalMove = 'start' | 'edit' | GoalState | 'off';
  * edit, pause, realized, abort; paused → resume (on), edit, abort; ended →
  * back on. Claude Code's `/goal` is only set and cleared: the CLI ends it
  * itself once a check of the condition passes. Codex's thread goal can be
- * paused, resumed and marked complete, but has no abort. Every goal can be
- * cleared.
+ * paused, resumed and marked complete, but has no abort. Mistral Agents' is
+ * the server's and moves as a native chat's. Every goal can be cleared.
  */
 export function goalMoves(goal: Pick<ChatGoal, 'state'> | null, agent?: CodingProvider): GoalMove[] {
   if (agent && !codingAgentHasGoal(agent)) return [];
@@ -255,6 +255,9 @@ export function goalDescription(agent?: CodingProvider): string {
   if (agent === 'codex') {
     return "Set as Codex's own thread goal: while it is on, Codex starts its next turn by itself whenever one ends, and marks the goal complete or blocked itself. Pause, resume and clear take effect at once, even mid-turn.";
   }
+  if (agent === 'mistral-agents') {
+    return 'Kept by Syndatis, since Vibe offers no way to set its own from outside: while the goal is on, Vibe is sent back to work whenever it stops, and ends the goal with goal_met, or goal_unreachable for a hard blocker. A goal set or changed mid-turn is taken up once that turn ends.';
+  }
   return 'While the goal is on, the chat is reminded of it whenever it stops, and makes its own decisions rather than asking you. It ends the goal with goal_met, or goal_unreachable for a hard blocker.';
 }
 
@@ -269,7 +272,7 @@ export function isCodingProvider(provider: unknown): provider is CodingProvider 
 }
 
 /**
- * The CLI whose `/goal` a chat's goal goes through, from its snapshot metadata;
+ * The coding agent whose goal a chat's goal is, from its snapshot metadata;
  * undefined for a native chat and for an agent with no goal (use
  * `isCodingProvider` on `externalProvider` to find the agent itself).
  */

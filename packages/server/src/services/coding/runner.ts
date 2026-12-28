@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 
 import { query, type HookCallback, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 import type { SubagentNotice } from '@syndatis-agent/core/lib/subagent-host';
 import { CLAUDE_CODE_GUIDANCE_FILES, renderProjectGuidance } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
@@ -54,6 +55,8 @@ export interface CodingRun extends CodingSessionParams {
   todo?: TodoRun;
   /** Codex: the run is started to pursue this goal (set on the loaded thread), with no message of its own. */
   goal?: CodexGoalStart;
+  /** The tools that end a goal the server keeps (Mistral Agents), served over the bridge while it is on. */
+  goalTools?: Tool[];
   /** Images attached to `prompt`; `input` carries them with its first message. Read by a runner that takes `prompt` alone. */
   images?: SessionAttachment[];
   /** Previous session metadata when this coding chat is a followup. */
@@ -337,6 +340,7 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
       readOnly: run.access !== 'workspace-write',
       ...(run.todo ? { todo: run.todo } : {}),
       ...(run.followupOf ? { followupOf: run.followupOf } : {}),
+      ...(run.goalTools ? { goalTools: run.goalTools } : {}),
     }, signal);
     // The user's global and project rules go ahead of everything else we add:
     // into Claude Code's system prompt, and at the head of Codex's input — the

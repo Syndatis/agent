@@ -193,7 +193,7 @@ export const REPL_HELP = `Commands:
   /goal [text]                 show the goal, or set it (/goal set <text> for a goal that is one word)
   /goal pause|resume|off|done|abort
                                (Claude Code: its own /goal, set and off only; Codex: its thread goal, no abort;
-                                Antigravity and Mistral Agents: no goal)
+                                Antigravity: no goal)
   /compact                    compact the chat's context now
   /connection [id|name [note]] list connections, or move the chat to one
   /model [id|default [effort]] the model (a coding agent: its catalog)

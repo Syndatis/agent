@@ -23,6 +23,13 @@ export function refusesRetry(error: unknown): boolean {
   return (error instanceof AcpError && NO_RETRY_CODES.has(error.code)) || NO_RETRY.test(error instanceof Error ? error.message : String(error));
 }
 
+/** A run the agent refused for its quota, plan or sign-in: nothing should ask it again until the user does. */
+export class AgentRefusal extends Error {}
+/** The error a run ends with, worded for the user, keeping whether the agent refused it. */
+export function runFailure(error: unknown, text: string): Error {
+  return refusesRetry(error) ? new AgentRefusal(text) : new Error(text);
+}
+
 /** `target` resolved through symlinks as far as it exists, so a link out of the directory shows as outside. */
 function realish(target: string): string {
   try { return realpathSync(target); } catch {

@@ -1682,7 +1682,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         {(session.type !== 'chat' || !!session.metadata?.externalProvider) && (
           <span className={`${styles.statusBadge} ${statusBadgeClass}`}>{effectiveStatus}</span>
         )}
-        {/* A top-level chat: native, or on Claude Code / Codex, whose goal is the CLI's own /goal. Antigravity and Mistral Agents have none. */}
+        {/* A top-level chat: native, or on Claude Code / Codex (the CLI's own /goal) or Mistral Agents (the server's). Antigravity has none. */}
         {!dashboardChat && session.type === 'chat' && !session.metadata?.parentSessionId && chatHasGoal(session.metadata) && (
           <GoalControl sessionId={session.id} goal={effectiveGoal} onChange={setGoalSet} agent={goalAgentOf(session.metadata)} />
         )}

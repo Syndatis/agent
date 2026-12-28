@@ -134,6 +134,14 @@ const text = (input: Record<string, unknown>, key: string): string =>
 /** The two tools a chat has while its goal is on. `report` ends the goal and returns it. */
 export function goalTools(report: (state: 'realized' | 'aborted', outcome: string) => Promise<ChatGoal | null>): Tool[] {
   const answer = (content: unknown, endsTurn: boolean) => ({ content: JSON.stringify(content), endsTurn });
+  /** End the goal; a report that cannot be taken (its goal is no longer the one set) is the model's to read. */
+  const end = async (state: 'realized' | 'aborted', outcome: string) => {
+    try {
+      return answer({ ok: true, goal: await report(state, outcome) }, true);
+    } catch (err) {
+      return answer({ ok: false, error: err instanceof Error ? err.message : String(err) }, false);
+    }
+  };
   return [
     {
       name: 'goal_met',
@@ -142,7 +150,7 @@ export function goalTools(report: (state: 'realized' | 'aborted', outcome: strin
       executor: async (input: Record<string, unknown>) => {
         const description = text(input, 'description');
         if (!description) return answer({ ok: false, error: 'description is required: how the goal was met, with the evidence.' }, false);
-        return answer({ ok: true, goal: await report('realized', description) }, true);
+        return end('realized', description);
       },
     } as Tool,
     {
@@ -158,7 +166,7 @@ export function goalTools(report: (state: 'realized' | 'aborted', outcome: strin
         if (!description || !alternatives) {
           return answer({ ok: false, error: 'Both description (the blocker) and alternatives (what you tried or considered, and why none can work) are required.' }, false);
         }
-        return answer({ ok: true, goal: await report('aborted', `${description}\n\nAlternatives considered: ${alternatives}`) }, true);
+        return end('aborted', `${description}\n\nAlternatives considered: ${alternatives}`);
       },
     } as Tool,
   ];

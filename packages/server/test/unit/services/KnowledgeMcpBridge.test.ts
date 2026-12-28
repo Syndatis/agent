@@ -26,6 +26,7 @@ import { DeliverableLinker } from '../../../src/services/DeliverableLinks.js';
 import { BRIDGE_ANSWER_MAX_CHARS, capAnswer, KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
 import { nativePermissions } from '../../../src/services/NativePermissions.js';
 import { registerSessionMessaging } from '../../../src/services/SessionMessagingService.js';
+import { goalTools } from '../../../src/sessions/chat-goal.js';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 
 let directory: string;
@@ -104,6 +105,18 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
   const content = result.content as Array<{ text: string }>;
   return { ...JSON.parse(content[0].text), isError: result.isError };
 }
+
+test("a goal the server keeps is ended over the bridge, by the run that was given its tools", async () => {
+  const reports: string[][] = [];
+  const lease = bridge.issue({ projectId: 'general', taskId: 'general:default', sessionId: 'vibe', provider: 'mistral-agents', projectDirectory: directory, readOnly: true,
+    goalTools: goalTools(async (state, outcome) => { reports.push([state, outcome]); return null; }) });
+  grants.push(lease);
+  const client = await connect(lease);
+  expect((await client.listTools()).tools.map((t) => t.name)).toEqual(expect.arrayContaining(['goal_met', 'goal_unreachable']));
+  expect(await call(client, 'goal_unreachable', { description: 'No key.', alternatives: '' })).toMatchObject({ ok: false, isError: true });
+  expect(await call(client, 'goal_met', { description: 'Tests pass.' })).toMatchObject({ ok: true });
+  expect(reports).toEqual([['realized', 'Tests pass.']]);
+});
 
 test('Streamable HTTP exposes native tools, instructions, scoped reads and attributed writes', async () => {
   const { kb } = await openKnowledgeBase();

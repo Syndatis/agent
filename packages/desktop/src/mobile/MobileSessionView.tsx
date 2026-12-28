@@ -834,7 +834,7 @@ const InfoPanel: React.FC<{
   const reflectionTarget = reflectionTargetOf(meta);
   const followupTarget = followupTargetOf(meta);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-  // A goal belongs to a top-level chat: native, or on Claude Code / Codex (the CLI's own /goal). Antigravity and Mistral Agents have none.
+  // A goal belongs to a top-level chat: native, or on Claude Code / Codex (the CLI's own /goal) or Mistral Agents (the server's). Antigravity has none.
   const agent = goalAgentOf(meta);
   const goalable = snapshot?.type === 'chat' && chatHasGoal(meta) && !meta.parentSessionId;
   // What the user just set, until the stream reports the change itself.

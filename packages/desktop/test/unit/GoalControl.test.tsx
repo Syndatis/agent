@@ -83,12 +83,16 @@ describe('GoalControl', () => {
     expect(screen.getByText(/Codex's own thread goal/)).toBeTruthy();
   });
 
-  test('shows nothing for Antigravity or Mistral Agents, which have no goal', () => {
-    for (const agent of ['antigravity', 'mistral-agents'] as const) {
-      const { container, unmount } = render(<GoalControl sessionId="s1" goal={null} onChange={vi.fn()} agent={agent} />);
-      expect(container.innerHTML).toBe('');
-      expect(screen.queryByRole('button')).toBeNull();
-      unmount();
-    }
+  test("a Mistral Agents chat's goal, kept by the server, takes every move a native chat's does", () => {
+    render(<GoalControl sessionId="s1" goal={goal()} onChange={vi.fn()} agent="mistral-agents" />);
+    fireEvent.click(screen.getByRole('button', { name: /Goal · on/ }));
+    for (const name of ['Pause', 'Mark realized', 'Abort', 'Clear']) expect(screen.getByRole('button', { name })).toBeTruthy();
+    expect(screen.getByText(/Kept by Syndatis/)).toBeTruthy();
+  });
+
+  test('shows nothing for Antigravity, which has no goal', () => {
+    const { container } = render(<GoalControl sessionId="s1" goal={null} onChange={vi.fn()} agent="antigravity" />);
+    expect(container.innerHTML).toBe('');
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });

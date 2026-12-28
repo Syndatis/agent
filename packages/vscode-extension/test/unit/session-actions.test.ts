@@ -38,11 +38,11 @@ describe('sessionCapabilities', () => {
     expect(sessionCapabilities(sessionFacts(snap({}, { externalProvider: 'claude-code', parentSessionId: 'p' }))).goal).toBe(false);
   });
 
-  it.each(['antigravity', 'mistral-agents'])('a %s chat changes model and effort, and has no goal', (externalProvider) => {
+  it.each([['antigravity', false], ['mistral-agents', true]] as const)('a %s chat changes model and effort, and has a goal: %s', (externalProvider, goal) => {
     const facts = sessionFacts(snap({}, { externalProvider, projectDirectory: '/w' }));
-    expect(sessionCapabilities(facts)).toMatchObject({ goal: false, changeConnection: false, changeModel: true, workingDirectory: false, compact: false, browseFiles: true });
+    expect(sessionCapabilities(facts)).toMatchObject({ goal, changeConnection: false, changeModel: true, workingDirectory: false, compact: false, browseFiles: true });
     const commands = sessionActionItems(facts).map((i) => i.command);
-    expect(commands).not.toContain('syndatis.session.goal');
+    expect(commands.includes('syndatis.session.goal')).toBe(goal);
     expect(commands).toContain('syndatis.session.changeModel');
     const model = sessionActionItems(facts).find((i) => i.command === 'syndatis.session.changeModel');
     expect(model?.description).toContain(externalProvider === 'antigravity' ? 'Antigravity' : 'Mistral Agents');
@@ -101,10 +101,8 @@ describe('goals', () => {
   });
 
   it('offers an agent with no goal no move at all', () => {
-    for (const agent of ['antigravity', 'mistral-agents'] as const) {
-      expect(goalMoves(null, agent)).toEqual([]);
-      expect(goalMoves({ state: 'on' }, agent)).toEqual([]);
-    }
+    expect(goalMoves(null, 'antigravity')).toEqual([]);
+    expect(goalMoves({ state: 'on' }, 'antigravity')).toEqual([]);
   });
 
   it('tells a coding provider from any other', () => {

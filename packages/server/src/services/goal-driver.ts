@@ -10,7 +10,8 @@
  * A Codex chat's goal is Codex's own thread goal, and while a run is live the
  * app-server starts each next turn itself; a "reminder" starts a run on the
  * goal when none is live (after a run ended with the goal still on, or after
- * a restart; CodingSession.remindGoal). A Claude Code chat's goal is never
+ * a restart; CodingSession.remindGoal). A Mistral Agents chat's goal is kept by
+ * the server: each reminder is a run of its own. A Claude Code chat's goal is never
  * reminded: its own stop check keeps it working.
  */
 import type { ChatGoal } from '@syndatis-agent/session-view';

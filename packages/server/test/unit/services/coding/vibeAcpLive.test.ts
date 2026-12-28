@@ -7,7 +7,7 @@
  * `SYNDATIS_LIVE_VIBE_MODEL` names a model, else the CLI's own. What the real
  * CLI reports is written to `.synagent/artifacts/mistral-vibe-acp/live/`.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server as HttpServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,8 @@ import { vibeBinary, vibeEnv, vibeMissingMessage } from '../../../../src/service
 import { CodingInput, type CodingRun, type PermissionRequest } from '../../../../src/services/coding/runner.js';
 import { runVibeAcp } from '../../../../src/services/coding/vibe-acp-run.js';
 import { KnowledgeMcpBridge, KNOWLEDGE_MCP_PATH } from '../../../../src/services/KnowledgeMcpBridge.js';
+import { changeGoal, goalTools } from '../../../../src/sessions/chat-goal.js';
+import { vibeGoalMessage } from '../../../../src/sessions/coding-goal.js';
 
 const live = process.env.SYNDATIS_LIVE_VIBE === '1' ? describe : describe.skip;
 const model = process.env.SYNDATIS_LIVE_VIBE_MODEL;
@@ -111,5 +113,23 @@ live('the Mistral Agents runner against the real vibe-acp', () => {
     expect(typed('coding_result').at(-1)?.failed).toBeUndefined();
     expect(typed('error')).toEqual([]);
     expect(toolResults.some((result) => !result.failed)).toBe(true);
+  }, 180_000);
+
+  it("works on a goal and ends it with goal_met, not with Vibe's own goal tools", async () => {
+    const reports: string[][] = [];
+    const lease = knowledge.issue({ sessionId: 'live-vibe-goal', provider: 'mistral-agents', projectDirectory: project, projectId: 'general', taskId: 'general:default',
+      goalTools: goalTools(async (state, outcome) => { reports.push([state, outcome]); return null; }) });
+    const prompt = vibeGoalMessage(changeGoal(null, { state: 'on', text: 'The file done.txt in the working directory holds the single word ok.' })!, false);
+    const input = new CodingInput();
+    input.push(prompt);
+    const events: SessionEvent[] = [];
+    await runVibeAcp({ provider: 'mistral-agents', projectDirectory: project, prompt, input, access: 'workspace-write', ...(model ? { model } : {}) } as CodingRun,
+      (event) => events.push(event), async () => true, new AbortController().signal, { ...lease, instructions: '' }).finally(() => lease.close());
+    const called = events.filter((event) => event.type === 'tool_call').map((event) => String((event.data as Record<string, unknown>).name));
+    mkdirSync(evidence, { recursive: true });
+    writeFileSync(join(evidence, 'goal.json'), JSON.stringify({ called, reports }, null, 2));
+    expect(readFileSync(join(project, 'done.txt'), 'utf8').trim()).toBe('ok');
+    expect(reports.map(([state]) => state)).toEqual(['realized']);
+    expect(called.filter((name) => /(create|update)_goal/.test(name))).toEqual([]);
   }, 180_000);
 });

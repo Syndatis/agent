@@ -5,6 +5,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 import { withoutCliDuplicates } from '@syndatis-agent/core/lib/cli-native-tools';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { runWithToolAbortSignal } from '@syndatis-agent/core/lib/tool-abort';
@@ -101,6 +102,8 @@ export interface KnowledgeMcpContext extends WorkspaceScope {
   todo?: TodoRun;
   /** When this run is a followup chat, the previous session whose history tools are exposed. */
   followupOf?: FollowupTarget;
+  /** What ends this chat's goal, when the server keeps it (sessions/coding-goal.ts). */
+  goalTools?: Tool[];
 }
 export interface KnowledgeMcpLease {
   url: string;
@@ -223,6 +226,7 @@ export class KnowledgeMcpBridge {
       ...(getMeshProvider()?.active() ? createMeshTools({ write: !grant.context.readOnly }) : []),
       // ...and reads the previous session's status and full event log when this is a followup chat.
       ...(grant.context.followupOf && getFollowupHost() ? createFollowupTools(getFollowupHost()!, grant.context.followupOf.id) : []),
+      ...(grant.context.goalTools ?? []),
     ];
     const tools = isAgentProvider(grant.context.provider) ? withoutCliDuplicates(candidates) : candidates;
     const validator = new AjvJsonSchemaValidator();

@@ -123,7 +123,7 @@ export function sessionCapabilities(facts: SessionFacts): SessionCapabilities {
   const chat = facts.type === 'chat';
   const native = chat && !facts.external;
   return {
-    // On a Claude Code or Codex chat the goal is the CLI's own /goal; Antigravity and Mistral Agents have none.
+    // On a Claude Code or Codex chat the goal is the CLI's own /goal, on Mistral Agents the server's; Antigravity has none.
     goal: chat && facts.topLevel && (native || codingAgentHasGoal(facts.external)),
     // A chat with history of its own cannot move onto an agent, nor off one.
     changeConnection: native,

@@ -1396,7 +1396,7 @@ describe("AgentSessionView: the session's state comes from the shared model", ()
     expect(screen.getByRole('button', { name: /Goal · paused/ })).toBeTruthy();
   });
 
-  it.each([['claude-code', true], ['codex', true], ['antigravity', false], ['mistral-agents', false]] as const)('a %s chat offers a goal: %s', async (externalProvider, offered) => {
+  it.each([['claude-code', true], ['codex', true], ['antigravity', false], ['mistral-agents', true]] as const)('a %s chat offers a goal: %s', async (externalProvider, offered) => {
     render(<AgentSessionView sessionId="sess-s" session={chat({ metadata: { externalProvider } })} />);
     await act(async () => { await Promise.resolve(); });
     expect(!!screen.queryByRole('button', { name: /Set goal/ })).toBe(offered);

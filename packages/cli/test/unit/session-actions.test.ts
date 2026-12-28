@@ -81,12 +81,23 @@ describe('parseGoalArgs', () => {
     await expect(goalAction(none, 's1', 'pause')).rejects.toThrow('no goal to pause');
   });
 
-  it.each([['antigravity', 'Antigravity'], ['mistral-agents', 'Mistral Agents']])('says a %s chat has no goal, for every /goal form, and asks the server nothing', async (externalProvider, name) => {
+  it('sets and aborts the goal of a Mistral Agents chat', async () => {
+    const goal = { text: 'ship it', state: 'on', setAt: '', updatedAt: '', reminders: 0, idleReminders: 0, failedTurns: 0 };
     const client = fakeClient({
-      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { externalProvider } })),
+      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { externalProvider: 'mistral-agents', goal } })),
+    });
+    await goalAction(client, 's1', 'ship it all');
+    expect(client.setGoal).toHaveBeenLastCalledWith('s1', { state: 'on', text: 'ship it all' });
+    await goalAction(client, 's1', 'abort');
+    expect(client.setGoal).toHaveBeenLastCalledWith('s1', { state: 'aborted' });
+  });
+
+  it('says an Antigravity chat has no goal, for every /goal form, and asks the server nothing', async () => {
+    const client = fakeClient({
+      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { externalProvider: 'antigravity' } })),
     });
     for (const raw of ['', 'ship it', 'set ship it', 'pause', 'off']) {
-      await expect(goalAction(client, 's1', raw), raw).rejects.toThrow(`${name} chats have no goal.`);
+      await expect(goalAction(client, 's1', raw), raw).rejects.toThrow('Antigravity chats have no goal.');
     }
     expect(client.setGoal).not.toHaveBeenCalled();
   });

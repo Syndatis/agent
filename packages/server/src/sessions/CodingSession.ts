@@ -8,27 +8,28 @@ import { ConnectionService, inactiveConnectionError } from '@syndatis-agent/core
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import type { ToolInvocation } from '@syndatis-agent/permissions';
-import { agentName, CODING_PROVIDERS, type ChatGoal, type CodingSessionParams, type HumanInputOption } from '@syndatis-agent/session-view';
+import { agentName, codingAgentHasGoal, CODING_PROVIDERS, type ChatGoal, type CodingSessionParams, type HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { AgentRefusal } from '../services/coding/acp-run-support.js';
 import { splitCodingAttachments, unsentFilesNote, unsentFilesNotice } from '../services/coding/attachments.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
-import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
+import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRun, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import type { FollowupTarget } from '../services/followup.js';
 import { nativePermissions } from '../services/NativePermissions.js';
 import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { storedTimeMs } from '../services/sqlite-time.js';
 import { codingTodoRun } from '../services/TodoService.js';
 
-import { afterTurn, changeGoal, goalUpdatedEvent, withoutStop, type GoalChange } from './chat-goal.js';
+import { afterTurn, changeGoal, goalReminder, goalTools, goalUpdatedEvent, withoutStop, type GoalChange } from './chat-goal.js';
 import {
   CLAUDE_GOAL_CLEAR, claudeGoalFromStatus, claudeTranscriptPath, CODEX_GOAL_STATUS, codexGoalFromThread,
-  codexGoalRequest, goalCheckReason, goalCommand, isGoalCommand, parseGoalCommand, readClaudeGoalStatus, type CodexThreadGoal,
+  codexGoalRequest, goalCheckReason, goalCommand, isGoalCommand, parseGoalCommand, readClaudeGoalStatus, vibeGoalMessage, type CodexThreadGoal,
 } from './coding-goal.js';
 import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
@@ -76,6 +77,8 @@ interface RunExtras {
   goal?: { status: 'active'; objective?: string };
   /** A line put ahead of the message for the CLI only (where it came from). */
   note?: string;
+  /** What the CLI is sent in place of the message the transcript shows (a goal's instructions for `/goal <text>`). */
+  sent?: string;
   /** Files the user attached: images go to the CLI as images, the rest is named to it in words. */
   files?: SessionAttachment[];
 }
@@ -90,9 +93,14 @@ function resumesQueueAfterFailure(provider: CodingSessionParams['provider']): bo
   return provider === 'claude-code' || provider === 'codex';
 }
 
-/** The agents with a goal of the CLI's own (`/goal` in Claude Code, the thread goal in Codex); the others have none. */
+/** The agents with a goal of the CLI's own (`/goal` in Claude Code, the thread goal in Codex). */
 function hasCliGoal(provider: CodingSessionParams['provider']): boolean {
   return provider === 'claude-code' || provider === 'codex';
+}
+
+/** The agents the GoalDriver keeps working: Codex between runs, and Mistral Agents, whose goal the server keeps. */
+function isGoalDriven(provider: CodingSessionParams['provider']): boolean {
+  return provider === 'codex' || provider === 'mistral-agents';
 }
 
 /** Whether `title` is a real name rather than the placeholder stored for an untitled CLI chat. */
@@ -182,9 +190,9 @@ export class CodingSession extends Session {
   private readonly journal: EventJournal;
   /** Set once an automatic title has been asked for: it is asked for once per load. */
   private autoTitleStarted = false;
-  /** Its goal: the CLI's own (coding-goal.ts). Only a top-level chat has one. */
+  /** Its goal: the CLI's own, or the server's on Mistral Agents (coding-goal.ts). Only a top-level chat has one. */
   private _goal: ChatGoal | null;
-  /** Called after each run: the GoalDriver decides whether Codex is sent its continuation. */
+  /** Called after each run: the GoalDriver decides whether the goal gets another one. */
   onGoalIdle?: (session: CodingSession) => void;
   /** A `/goal` command went to the CLI: read the goal back after the run. */
   private goalCommandSent = false;
@@ -198,6 +206,8 @@ export class CodingSession extends Session {
   private nextRunIsReminder = false;
   private turnReminder = false;
   private turnToolCalls = 0;
+  /** The agent refused the last run (quota, plan, sign-in): the goal starts no other by itself. */
+  private runRefused = false;
 
   constructor(
     id: string,
@@ -327,8 +337,8 @@ export class CodingSession extends Session {
 
   sendMessage(content: string, attachments?: SessionAttachment[], options?: Record<string, unknown>): Promise<void> {
     const files = attachments?.length ? attachments : undefined;
-    // Codex's /goal is its thread goal's, set through the app-server; typed as text it would only reach the model.
-    if (this.params.provider === 'codex' && isGoalCommand(content) && !this.params.parentSessionId && !files) {
+    // Codex's /goal is its thread goal's, set through the app-server, and Mistral Agents' is the server's; typed as text it would only reach the model.
+    if (isGoalDriven(this.params.provider) && isGoalCommand(content) && !this.params.parentSessionId && !files) {
       return this.setGoal(parseGoalCommand(content)).then(() => {});
     }
     const unsent = splitCodingAttachments(files).unsent;
@@ -353,7 +363,7 @@ export class CodingSession extends Session {
   /** What the CLI is sent for a message: where it came from, its text, and the files it could not be sent. */
   private agentText(content: string, extras: RunExtras): string {
     const unsent = splitCodingAttachments(extras.files).unsent;
-    return [extras.note, content, unsent.length ? unsentFilesNote(unsent, agentName(this.params.provider)) : undefined]
+    return [extras.note, extras.sent ?? content, unsent.length ? unsentFilesNote(unsent, agentName(this.params.provider)) : undefined]
       .filter((line) => line).join('\n');
   }
 
@@ -489,6 +499,7 @@ export class CodingSession extends Session {
     this.controller = new AbortController();
     // A new turn lifts the stop that cancelled the children of the last one.
     this.stopRequested = false;
+    this.runRefused = false;
     this.touch('running');
     this.error = undefined;
     if (sharing.length) {
@@ -616,6 +627,7 @@ export class CodingSession extends Session {
         `Codex is using --skip-git-repo-check because ${skipReason}.` } });
       await this.runner({ ...this.params, ...(this.params.provider === 'codex' ? { skipGitRepoCheck: !!skipReason } : {}),
         sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input, ...(extras.goal ? { goal: extras.goal } : {}),
+        ...this.goalToolsForRun(),
         ...(images.length ? { images } : {}),
         ...(prepared.todo ? { todo: prepared.todo } : {}),
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
@@ -628,6 +640,7 @@ export class CodingSession extends Session {
     } catch (error) {
       this.touch(signal.aborted ? 'interrupted' : 'error');
       this.error = error instanceof Error ? error.message : String(error);
+      this.runRefused = error instanceof AgentRefusal;
       if (!signal.aborted) this.emit({ type: 'error', data: { message: this.error } });
     } finally {
       markReady();
@@ -889,7 +902,7 @@ export class CodingSession extends Session {
     for (const item of this.deliveries.list()) this.live?.input.cancel(item.id);
     this.deliveries.clear('stopped');
     // Stopped mid-turn: no continuation until its next turn starts.
-    if (this.active && this.params.provider === 'codex' && this._goal?.state === 'on' && !this._goal.stoppedAt) {
+    if (this.active && isGoalDriven(this.params.provider) && this._goal?.state === 'on' && !this._goal.stoppedAt) {
       void this.applyGoal({ ...this._goal, stoppedAt: new Date().toISOString() }, 'system');
     }
     this.live?.input.close();
@@ -1011,13 +1024,49 @@ export class CodingSession extends Session {
    * messages, so a chat in the middle of a turn refuses them
    * (SessionConflictError). Codex's goal is set on its thread, and a goal
    * turned on in an idle chat starts work at once, as `/goal` does in
-   * Claude Code.
+   * Claude Code. A Mistral Agents chat's goal is kept here (setKeptGoal).
    */
   async setGoal(change: GoalChange, by: 'user' | 'system' = 'user'): Promise<ChatGoal | null> {
     if (this.params.parentSessionId) throw new Error('Only a top-level chat can have a goal.');
-    if (!hasCliGoal(this.params.provider)) throw new SessionConflictError(`${agentName(this.params.provider)} has no goal of its own to set.`);
+    if (!codingAgentHasGoal(this.params.provider)) throw new SessionConflictError(`${agentName(this.params.provider)} chats have no goal.`);
+    if (this.params.provider === 'mistral-agents') return this.setKeptGoal(change, by);
     this.goalRevision += 1;
     return this.params.provider === 'claude-code' ? this.setClaudeGoal(change, by) : this.setCodexGoal(change, by);
+  }
+
+  /**
+   * The goal the server keeps for an agent with none we can reach (Mistral
+   * Agents). Turned on in an idle chat it starts a run; in a busy one the
+   * running turn ends first, and the driver then starts a run on it.
+   */
+  private async setKeptGoal(change: GoalChange, by: 'user' | 'system'): Promise<ChatGoal | null> {
+    if (this.closed) throw new SessionConflictError('This session is closed.');
+    const next = changeGoal(this._goal, change);
+    const saved = this.applyGoal(next, by);
+    if (next?.state === 'on' && !this.active) this.startDetached(goalCommand(next.text), { sent: vibeGoalMessage(next, false) });
+    await saved;
+    return next;
+  }
+
+  /**
+   * The tools a run ends the kept goal with, when it is on as the run starts.
+   * A report on a goal the user has since changed, paused or cleared is
+   * refused: the agent is told what holds now.
+   */
+  private goalToolsForRun(): Pick<CodingRun, 'goalTools'> {
+    if (this.params.provider !== 'mistral-agents' || this.params.parentSessionId || this._goal?.state !== 'on') return {};
+    let told = this._goal.text;
+    return { goalTools: goalTools(async (state, outcome) => {
+      const goal = this._goal;
+      if (goal?.state !== 'on') throw new Error(`The goal is no longer on (it is ${goal ? goal.state : 'cleared'}), so there is nothing to report.`);
+      if (goal.text !== told) {
+        told = goal.text;
+        throw new Error(`The user changed the goal while you worked. It is now: "${goal.text}". Work toward that, and report on it once it holds.`);
+      }
+      const ended = changeGoal(goal, { state, outcome });
+      await this.applyGoal(ended, 'agent');
+      return ended;
+    }) };
   }
 
   private async setClaudeGoal(change: GoalChange, by: 'user' | 'system'): Promise<ChatGoal | null> {
@@ -1112,19 +1161,22 @@ export class CodingSession extends Session {
    * After a run: read the goal back, and for Codex run the loop guards
    * (chat-goal.ts afterTurn) and let the driver decide whether to start the
    * goal again. A run with the goal active ends only when the app-server
-   * started no turn of its own after the last. Claude Code needs neither:
-   * its own check keeps it working.
+   * started no turn of its own after the last. A goal the server keeps
+   * (Mistral Agents) gets the same guards, and a run the agent refused pauses
+   * it at once: each retry would be one more request against the refusal.
+   * Claude Code needs none of it: its own check keeps it working.
    */
   private async goalAfterRun(): Promise<void> {
     const turn = { reminder: this.turnReminder, failed: this.status === 'error', toolCalls: this.turnToolCalls, error: this.error };
     const stopped = this.status === 'interrupted';
+    const refused = this.runRefused;
     try {
       await this.syncGoal();
       const goal = this._goal;
-      if (this.params.provider === 'codex' && goal?.state === 'on' && !stopped) {
-        const next = afterTurn(goal, turn);
+      if (isGoalDriven(this.params.provider) && goal?.state === 'on' && !stopped) {
+        const next = refused ? changeGoal(goal, { state: 'paused', outcome: `${turn.error ?? 'The agent refused the run.'} Set the goal on again to continue.` })! : afterTurn(goal, turn);
         if (next !== goal) {
-          if (next.state === 'paused' && this.providerSessionId) {
+          if (this.params.provider === 'codex' && next.state === 'paused' && this.providerSessionId) {
             await codexGoalRequest('thread/goal/set', { threadId: this.providerSessionId, origin: 'user', status: 'paused' });
           }
           await this.applyGoal(next, 'system', { quiet: next.state === goal.state });
@@ -1133,20 +1185,29 @@ export class CodingSession extends Session {
     } catch (err) {
       console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err);
     }
-    if (this.params.provider === 'codex') this.onGoalIdle?.(this);
+    if (isGoalDriven(this.params.provider)) this.onGoalIdle?.(this);
   }
 
   /**
-   * Have Codex carry on with its goal (the GoalDriver, after a run ended with
+   * Have the agent carry on with its goal (the GoalDriver, after a run ended with
    * the goal still active, or after a restart). False when it is not the moment.
    */
   async remindGoal(): Promise<boolean> {
-    if (this.params.provider !== 'codex' || this._goal?.state !== 'on' || this._goal.stoppedAt || this.active || !this.isQuiescent()) return false;
+    if (!isGoalDriven(this.params.provider) || this._goal?.state !== 'on' || this._goal.stoppedAt || this.active || !this.isQuiescent()) return false;
     // Codex may have completed or blocked it since.
     await this.syncGoal();
     const goal = this._goal;
     if (goal?.state !== 'on' || this.active || !this.isQuiescent()) return false;
-    if (!this.startGoalRun({ status: 'active' }, true)) return false;
+    if (this.params.provider === 'mistral-agents') {
+      this.nextRunIsReminder = true;
+      try {
+        this.startDetached(goalReminder(goal), { sent: vibeGoalMessage(goal, true) });
+      } catch (err) {
+        this.nextRunIsReminder = false;
+        console.warn(`[CodingSession ${this.id}] goal run not started:`, err);
+        return false;
+      }
+    } else if (!this.startGoalRun({ status: 'active' }, true)) return false;
     await this.applyGoal({ ...goal, reminders: goal.reminders + 1 }, 'system', { quiet: true });
     return true;
   }
@@ -1165,9 +1226,9 @@ export class CodingSession extends Session {
   }
 
   /** Send a message without waiting for its turn; a busy chat refuses it at once (SessionConflictError). */
-  private startDetached(content: string): void {
+  private startDetached(content: string, extras: RunExtras = {}): void {
     try {
-      void this.startMessage(content).catch((err) => console.warn(`[CodingSession ${this.id}] "${content.slice(0, 40)}" failed:`, err));
+      void this.startMessage(content, undefined, extras).catch((err) => console.warn(`[CodingSession ${this.id}] "${content.slice(0, 40)}" failed:`, err));
     } catch (err) {
       if (err instanceof SessionConflictError && isGoalCommand(content) && !this.closed) {
         throw new SessionConflictError(`${agentName(this.params.provider)} takes /goal between turns: wait for this turn to end, or stop the chat, then try again.`);

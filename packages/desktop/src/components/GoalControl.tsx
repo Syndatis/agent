@@ -11,7 +11,7 @@ interface Props {
   goal: ChatGoal | null;
   /** The goal as the server now has it (the stream also reports it). */
   onChange: (goal: ChatGoal | null) => void;
-  /** A Claude Code or Codex chat: the goal is the CLI's own `/goal`. Antigravity and Mistral Agents have no goal, so the control shows nothing for them. */
+  /** The coding agent of a CLI chat, which decides the moves offered. Antigravity has no goal, so the control shows nothing for it. */
   agent?: CodingProvider;
 }
 
@@ -21,6 +21,7 @@ const PLACEHOLDERS: Record<GoalAgent | 'native', string> = {
   native: 'What this chat should achieve, and how you will know it has…',
   'claude-code': 'A condition a check can confirm from the transcript, such as "pnpm test passes"…',
   codex: 'What Codex should achieve, and how it will know it has…',
+  'mistral-agents': 'What Vibe should achieve, and how it will know it has…',
 };
 
 /** The goal pill in a top-level chat's header, and the panel that sets it. */

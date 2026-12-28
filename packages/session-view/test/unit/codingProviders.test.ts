@@ -26,20 +26,18 @@ describe('coding providers', () => {
     expect(agentName('openai')).toBe('openai');
   });
 
-  it('gives a goal to Claude Code and Codex only', () => {
+  it('gives a goal to Claude Code, Codex and Mistral Agents, not to Antigravity', () => {
     expect(codingAgentHasGoal('claude-code')).toBe(true);
     expect(codingAgentHasGoal('codex')).toBe(true);
     expect(codingAgentHasGoal('antigravity')).toBe(false);
-    expect(codingAgentHasGoal('mistral-agents')).toBe(false);
+    expect(codingAgentHasGoal('mistral-agents')).toBe(true);
     expect(codingAgentHasGoal(undefined)).toBe(false);
   });
 
   it('offers no goal move on an agent without a goal, whatever state the goal is in', () => {
-    for (const agent of ['antigravity', 'mistral-agents'] as const) {
-      expect(goalMoves(null, agent)).toEqual([]);
-      for (const state of ['on', 'paused', 'aborted', 'realized'] as const) expect(goalMoves({ state }, agent)).toEqual([]);
-      expect(goalDescription(agent)).toBe(`${agentName(agent)} has no goal to set.`);
-    }
+    expect(goalMoves(null, 'antigravity')).toEqual([]);
+    for (const state of ['on', 'paused', 'aborted', 'realized'] as const) expect(goalMoves({ state }, 'antigravity')).toEqual([]);
+    expect(goalDescription('antigravity')).toBe('Antigravity has no goal to set.');
   });
 
   it('keeps the moves of a native chat, Claude Code and Codex', () => {
@@ -50,13 +48,16 @@ describe('coding providers', () => {
     expect(goalMoves(null, 'codex')).toEqual(['start']);
     expect(goalDescription('claude-code')).toContain('/goal');
     expect(goalDescription('codex')).toContain('thread goal');
+    // Mistral Agents' goal is the server's, so it moves as a native chat's.
+    for (const goal of [null, { state: 'on' }, { state: 'paused' }, { state: 'realized' }] as const) expect(goalMoves(goal, 'mistral-agents')).toEqual(goalMoves(goal));
+    expect(goalDescription('mistral-agents')).toContain('goal_met');
   });
 
   it('reads the goal agent and the goal option from a chat\'s metadata', () => {
     expect(goalAgentOf({ externalProvider: 'codex' })).toBe('codex');
     expect(goalAgentOf({ externalProvider: 'claude-code' })).toBe('claude-code');
     expect(goalAgentOf({ externalProvider: 'antigravity' })).toBeUndefined();
-    expect(goalAgentOf({ externalProvider: 'mistral-agents' })).toBeUndefined();
+    expect(goalAgentOf({ externalProvider: 'mistral-agents' })).toBe('mistral-agents');
     expect(goalAgentOf(undefined)).toBeUndefined();
 
     expect(chatHasGoal(undefined)).toBe(true);
@@ -64,7 +65,7 @@ describe('coding providers', () => {
     expect(chatHasGoal({ externalProvider: 'codex' })).toBe(true);
     expect(chatHasGoal({ externalProvider: 'claude-code' })).toBe(true);
     expect(chatHasGoal({ externalProvider: 'antigravity' })).toBe(false);
-    expect(chatHasGoal({ externalProvider: 'mistral-agents' })).toBe(false);
+    expect(chatHasGoal({ externalProvider: 'mistral-agents' })).toBe(true);
   });
 });
 

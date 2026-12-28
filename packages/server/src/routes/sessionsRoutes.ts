@@ -216,7 +216,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
   });
 
   // A top-level chat's goal: set it, change its state, or clear it (state "off").
-  // On a Claude Code or Codex chat it is the CLI's own /goal (sessions/coding-goal.ts).
+  // On a Claude Code or Codex chat it is the CLI's own /goal, on Mistral Agents the server's (sessions/coding-goal.ts).
   router.put('/:id/goal', async (req, res) => {
     const session = await sessionOr404(req.params.id);
     if (!(session instanceof ChatSession) && !(session instanceof CodingSession)) throw badRequest('Only a chat can have a goal.');
@@ -232,7 +232,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
       throw new HttpError(err instanceof SessionConflictError ? 409 : 400, (err as Error).message);
     }
     // A CLI chat's goal turned on starts work at once (Claude Code's /goal, a
-    // Codex goal run): a task paused on the dashboard is running again. A
+    // Codex or Mistral Agents goal run): a task paused on the dashboard is running again. A
     // native chat's goal waits for a reminder, which a paused task does not get.
     if (session instanceof CodingSession && state === 'on') void manager.dashboard?.clearPause(session.id);
     res.json({ goal });

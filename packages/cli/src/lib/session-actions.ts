@@ -123,7 +123,7 @@ export async function goalAction(client: SessionActionClient, sessionId: string,
   const command = parseGoalArgs(raw);
   const snapshot = await client.getSession(sessionId);
   const meta = sessionMeta(snapshot);
-  // Antigravity and Mistral Agents have no goal: say so for every /goal form.
+  // Antigravity has no goal: say so for every /goal form.
   if (meta.executor !== 'syndatis' && !codingAgentHasGoal(meta.executor)) {
     throw new Error(`${agentName(meta.executor)} chats have no goal.`);
   }

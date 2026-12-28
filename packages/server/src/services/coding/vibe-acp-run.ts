@@ -29,7 +29,7 @@ import { acpInitializeParams, AcpError, configChoices, findConfigOption, redact,
 import { vibeBinary, vibeEnv, vibeMissingMessage, VIBE_SIGN_IN_HINT } from '../agent/vibe.js';
 import { KNOWLEDGE_MCP_NAME } from '../KnowledgeMcpBridge.js';
 
-import { acpPrompt, bridgeToolNames, contentText, diffChanges, errorText, insideDirectory, READ_ONLY_REFUSED, refusesRetry, singlePrompt } from './acp-run-support.js';
+import { acpPrompt, bridgeToolNames, contentText, diffChanges, errorText, insideDirectory, READ_ONLY_REFUSED, refusesRetry, runFailure, singlePrompt } from './acp-run-support.js';
 import { withImagesNotSent } from './attachments.js';
 import type { CodingInputItem, CodingProviderRunner } from './runner.js';
 const BRIDGE_PREFIXES = [
@@ -428,7 +428,7 @@ export const runVibeAcp: CodingProviderRunner = async (run, emit, permission, si
       if (waiting.length === 0 || cancelling || refusesRetry(error)) {
         const ids = waiting.splice(0).filter((item) => item.id && !input.isCancelled(item.id)).map((item) => item.id!);
         if (ids.length) emit({ type: 'coding_undelivered', data: { ids, error: reasonText } });
-        end(new Error(reasonText));
+        end(runFailure(error, reasonText));
         return;
       }
       notice(`Mistral Vibe turn failed: ${reasonText}`, 'error');
@@ -645,7 +645,7 @@ export const runVibeAcp: CodingProviderRunner = async (run, emit, permission, si
     // Ending first (a stop, the agent dying) must not wait on a request the agent never answers.
     await Promise.race([setup(), finished]);
   } catch (error) {
-    if (!signal.aborted) failure ??= new Error(describe(error, true));
+    if (!signal.aborted) failure ??= runFailure(error, describe(error, true));
   } finally {
     signal.removeEventListener('abort', abort);
     if (forceEnd) clearTimeout(forceEnd);
