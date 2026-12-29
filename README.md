@@ -20,10 +20,16 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
   attachments go to models that accept them.
 - **Workflows.** Multi-step state machines defined in JSON: tasks, decisions,
   loops (sequential or parallel), human input, subagents and parallel subagent
-  councils. Twelve workflows ship with it (adversarial review, research
+  councils. Thirteen workflows ship with it (adversarial review, research
   council, implementation planner, coding council, security auditor and
   others). The desktop app has a graph editor; agents can also write and run a
-  workflow inline.
+  workflow inline. A chat can start one in the background, and its result comes
+  back to that chat when it ends.
+- **Fallback connections.** A model connection can name another that answers when
+  it fails. The server tests the main one in the background and switches back once
+  it answers.
+- **Main chats.** A project's own chat and the dashboard's coordinator work
+  directly, with files, a shell, git, the web and delegation, and need no persona.
 - **Personas and subagents.** Coder, reviewer, researcher, planner,
   orchestrator and more, each a JSON file plus a prompt. A chat can delegate to
   one persona or run several read-only assignments at once.
@@ -224,7 +230,7 @@ on `http://localhost:3333` with a fixed development token (it still needs
 | --- | --- | --- |
 | Web app | `packages/desktop` | Served by the server from `packages/server/public/` after `pnpm desktop:web:build`, or `pnpm dev:web` |
 | Desktop app | `packages/desktop` | `pnpm desktop:dev`. It joins a running server, or starts a private one on a free port |
-| Android app | `packages/desktop` | `pnpm desktop:android:init`, then `pnpm desktop:android:build`. Connects to a server you can reach over the network |
+| Android app | `packages/desktop` | `pnpm desktop:android:init`, then `pnpm desktop:android:build`, or the APK from the [releases](https://github.com/Syndatis/agent/releases). Connects to a server you can reach over the network |
 | VS Code extension | `packages/vscode-extension` | `pnpm vscode:package` builds a `.vsix`; see its [README](packages/vscode-extension/README.md) |
 | CLI | `packages/cli` | `pnpm cli:build`, then `node packages/cli/dist/index.js --help`; see its [README](packages/cli/README.md) |
 | Tray manager | `packages/server-manager` | `pnpm manager:build`; see its [README](packages/server-manager/README.md) |
@@ -274,6 +280,7 @@ Everything per user lives in `~/.synagent/`:
 | `rules.json` | Your global and per-project rules |
 | `appearance.json` | The app's title, the color profile in use and your saved profiles |
 | `workspace.json` | Projects and tasks |
+| `jobs.json`, `research-map.json` | Scheduled jobs; the research map's areas and notes |
 | `mesh.json` | Connections to other instances, this one's identity and what it shares |
 | `api_keys.sqlite` | API keys the server accepts (managed by the tray manager) |
 | `chat_history.db`, `todos.sqlite` | Sessions, their events, and TODO lists |

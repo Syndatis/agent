@@ -26,7 +26,7 @@
         <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
         <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
         <li><a href="workflows.html" aria-current="page"><span class="num">4</span>Workflows</a>
-          <ul class="sub"><li><a href="#shipped">Shipped workflows</a></li><li><a href="#run">Running a workflow</a></li><li><a href="#format">The workflow format</a></li><li><a href="#editor">The workflow editor</a></li><li><a href="#adhoc">Ad-hoc workflows</a></li><li><a href="#parallel">Parallel loops</a></li><li><a href="#memory">Workflow memory</a></li></ul></li>
+          <ul class="sub"><li><a href="#shipped">Shipped workflows</a></li><li><a href="#run">Running a workflow</a></li><li><a href="#background">Workflows a chat starts</a></li><li><a href="#format">The workflow format</a></li><li><a href="#editor">The workflow editor</a></li><li><a href="#adhoc">Ad-hoc workflows</a></li><li><a href="#parallel">Parallel loops</a></li><li><a href="#memory">Workflow memory</a></li></ul></li>
         <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
         <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
         <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
@@ -74,6 +74,17 @@
 <figure><a href="assets/img/workflow-log.webp"><img src="assets/img/workflow-log.webp" alt="A finished file-researcher run: a small graph with a decision state and three producer states, the execution log listing each state entered and each tool call, and the state parameters in the inspector." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The execution log of a short file-researcher run: states entered, tool calls and results, in order.</figcaption></figure>
 <p><strong>Iterative</strong> workflows (marked <code>"iterative": true</code>, such as <code>coding-council</code>) run as a chat: each message you send is one request, and the run keeps its memory between requests.</p>
 <p>From a terminal: <code>syndatis-cli run &lt;workflow&gt;</code> runs one in the CLI's own process, <code>syndatis-cli session --workflow &lt;id&gt; --param name=value</code> runs one on the server, and <code>syndatis-cli iterate &lt;workflow&gt;</code> drives an iterative one. A chat can also run registered workflows as tools (the launcher's <strong>Workflow tools</strong>), and a persona can list workflows with some parameters pinned.</p>
+
+<h2 id="background">Workflows a chat starts in the background</h2>
+<p>A project's <a href="projects.html#main-chats">main chat</a> and the coordinator have <code>run_workflow</code>. It starts a registered workflow as a session of its own under the chat and returns at once, so the chat stays free for you.</p>
+<ul>
+<li><strong>The result comes back by itself.</strong> When the run finishes, fails or loses its model connection, the server writes its result to the chat that started it. A chat at rest starts a turn with it. A busy one reads it after its turn.</li>
+<li><strong>A stopped run sends nothing</strong>, nor does one whose task is paused on the dashboard.</li>
+<li><strong>Resuming:</strong> the chat can continue a run it started that failed, was stopped or was cut off by a restart.</li>
+<li>The run's tool calls pass your <a href="permissions.html">permission rules</a>. One that needs approval waits in the approvals list.</li>
+</ul>
+<p>A card in the transcript, on the desktop and the phone, opens the run.</p>
+<figure><a href="assets/img/workflow-report.webp"><img src="assets/img/workflow-report.webp" alt="A chat asked to run a benchmark in the background: a Session started card with an Open session link, then a message from the finished run with its report, and the chat's reply." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The run reports back to the chat that started it.</figcaption></figure>
 
 <h2 id="format">The workflow format</h2>
 <p>A workflow names its <code>initialState</code>, its <code>inputParameters</code> and its <code>states</code>. <code>maxIterations</code> (default 100) caps the number of steps. A state's turn has no limit on tool rounds. When the <a href="chats.html#tools">loop guards</a> end a turn that goes nowhere, the state gets one corrective turn; a second stop in the same state ends the run. Here is a complete, valid two-state workflow:</p>

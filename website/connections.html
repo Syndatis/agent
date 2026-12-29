@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connections · Syndatis Agent</title>
-<meta name="description" content="Model connections in Syndatis Agent: hosted providers, local and OpenAI-compatible endpoints, the Responses API, the coding agents (Claude Code, Codex, Antigravity, Mistral Agents), the two defaults, deactivating, and image and audio input.">
+<meta name="description" content="Model connections in Syndatis Agent: hosted providers, local and OpenAI-compatible endpoints, the Responses API, the coding agents (Claude Code, Codex, Antigravity, Mistral Agents), the two defaults, fallback connections, deactivating, and image and audio input.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -24,7 +24,7 @@
         <li><a href="index.html">Overview</a></li>
         <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
         <li><a href="connections.html" aria-current="page"><span class="num">2</span>Connections</a>
-          <ul class="sub"><li><a href="#files">Where connections live</a></li><li><a href="#providers">Providers</a></li><li><a href="#local">Local and OpenAI-compatible endpoints</a></li><li><a href="#responses">Chat Completions or the Responses API</a></li><li><a href="#effort">Reasoning effort</a></li><li><a href="#coding">Claude Code and Codex</a></li><li><a href="#defaults">The two defaults</a></li><li><a href="#deactivate">Deactivating a connection</a></li><li><a href="#modalities">Image and audio input</a></li><li><a href="#quirks">Provider quirks</a></li><li><a href="#example">Example file</a></li></ul></li>
+          <ul class="sub"><li><a href="#files">Where connections live</a></li><li><a href="#providers">Providers</a></li><li><a href="#local">Local and OpenAI-compatible endpoints</a></li><li><a href="#responses">Chat Completions or the Responses API</a></li><li><a href="#effort">Reasoning effort</a></li><li><a href="#coding">Claude Code and Codex</a></li><li><a href="#defaults">The two defaults</a></li><li><a href="#fallback">Fallback connections</a></li><li><a href="#deactivate">Deactivating a connection</a></li><li><a href="#modalities">Image and audio input</a></li><li><a href="#quirks">Provider quirks</a></li><li><a href="#example">Example file</a></li></ul></li>
         <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
         <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
         <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
@@ -115,12 +115,23 @@
 </dl>
 <p>Both live in <code>~/.synagent/.env</code> as <code>DEFAULT_CONNECTION_ID</code> and <code>DEFAULT_NATIVE_CONNECTION_ID</code>. The CLI sets them with <code>connections default</code> and <code>connections default-native</code>.</p>
 
+<h2 id="fallback">Fallback connections</h2>
+<p>A connection can name another one to answer when it cannot: pick it under <strong>Fallback connection</strong> in the connection form, on the desktop, the phone or in VS Code, or pass <code>--fallback &lt;id&gt;</code> to <code>syndatis-cli connections add</code>.</p>
+<ul>
+<li><strong>The first failure switches.</strong> When the connection gives no answer, returns a server error or a rate limit, is out of credit, refuses the key or does not know the model, that request goes to the fallback at once, without retries. The transcript says so. The chat keeps its history, tools and place in the work.</li>
+<li><strong>The main connection is tested in the background.</strong> While the fallback answers, the server sends the main one a small request after 30 seconds, then at growing intervals up to 10 minutes. The first answer brings it back. Your own requests do not wait for these tests.</li>
+<li><strong>If the fallback fails too</strong>, the main connection is asked again with its full retry policy.</li>
+<li>A <a href="#deactivate">deactivated</a> connection with a fallback runs on the fallback.</li>
+</ul>
+<p>It works for chats, personas, workflows and the small one-shot requests. Connections of the coding agents (Claude Code, Codex, Antigravity, Mistral Agents) can neither have a fallback nor be one.</p>
+<figure><a href="assets/img/connection-fallback.webp"><img src="assets/img/connection-fallback.webp" alt="The Edit Connection form of a connection named Local model, with Hosted spare chosen under Fallback connection." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The fallback is one field in the connection form.</figcaption></figure>
+
 <h2 id="deactivate">Deactivating a connection</h2>
 <p>When an account runs out of credit, deactivate its connection instead of deleting it. Its settings and its chats stay.</p>
 <ul>
 <li>Nothing new starts on it, and the pickers leave it out.</li>
-<li>A chat on it still opens, so you can move it to another connection with <a href="chats.html#change-connection">Change Connection</a>. Each turn it tries fails at once, saying why.</li>
-<li>A persona pinned to it runs on the default connection, with a notice in the transcript. A workflow state that names it falls back to the run's default.</li>
+<li>A chat on it still opens, so you can move it to another connection with <a href="chats.html#change-connection">Change Connection</a>. Each turn it tries runs on the connection's <a href="#fallback">fallback</a>, or, without one, fails at once and says why.</li>
+<li>A persona pinned to it runs on its fallback, or without one on the default connection, with a notice in the transcript. A workflow state that names it falls back to the run's default.</li>
 </ul>
 
 <h2 id="modalities">Image and audio input</h2>

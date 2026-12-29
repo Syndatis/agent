@@ -370,8 +370,9 @@ copied links open the session through `?session=...` on desktop/web and mobile.
 ### Background workflows report back
 
 A project's main chat and the coordinator have `run_workflow`, the one way they
-start a registered workflow (`workspace_launch` does not): it starts a registered workflow as a
-session of its own under the chat and returns at once. When the run finishes,
+start a registered workflow (`workspace_launch` does not). The run is a session
+of its own under the chat, and the tool returns at once. The transcript shows a
+card that opens the run, on the phone too. When the run finishes,
 fails or loses its model connection, the server writes its result to the chat
 that started it. A chat at rest starts a turn with it, a busy one gets it when
 its turn is over. The same goes for any run started with a `parentSessionId`. A

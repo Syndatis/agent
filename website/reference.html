@@ -56,6 +56,11 @@
 <tr><td><code>permissions.json</code></td><td>Tool permission settings (mode 0600).</td></tr>
 <tr><td><code>rules.json</code></td><td>Your global and per-project rules.</td></tr>
 <tr><td><code>workspace.json</code></td><td>Projects and tasks.</td></tr>
+<tr><td><code>jobs.json</code></td><td>Scheduled jobs.</td></tr>
+<tr><td><code>research-map.json</code></td><td>The research map's areas, subgroups and notes.</td></tr>
+<tr><td><code>appearance.json</code></td><td>The app's title and color profiles.</td></tr>
+<tr><td><code>mesh.json</code></td><td>Connections to other instances, with their keys, and what this one shares (mode 0600).</td></tr>
+<tr><td><code>updates.json</code></td><td>Server update settings.</td></tr>
 <tr><td><code>chat_history.db</code></td><td>Sessions and every event they produced; workflow runs.</td></tr>
 <tr><td><code>todos.sqlite</code></td><td>TODO lists.</td></tr>
 <tr><td><code>api_keys.sqlite</code></td><td>API keys the server accepts.</td></tr>
@@ -107,6 +112,8 @@
 <tr><td><code>SYNDATIS_REPO_SKILLS_DISABLED=1</code></td><td>Turn repository skills off.</td></tr>
 <tr><td><code>SYNDATIS_TODO_DISABLED=1</code></td><td>Run without the TODO store.</td></tr>
 <tr><td><code>SYNDATIS_DISK_WATCH_DISABLED=1</code></td><td>No disk-space watch.</td></tr>
+<tr><td><code>SYNDATIS_JOBS_DISABLED=1</code></td><td>This server runs no scheduled jobs.</td></tr>
+<tr><td><code>SYNDATIS_MESH_DISABLED=1</code></td><td>No connections to other instances.</td></tr>
 <tr><td><code>SYNDATIS_SKIP_CAPABILITY_PROBE=1</code></td><td>Do not probe connections for image and audio input.</td></tr>
 <tr><td><code>SYNDATIS_MCP_TIMEOUT_MS</code></td><td>Per-call timeout for MCP tools (default five minutes).</td></tr>
 <tr><td><code>SYNDATIS_AUTO_RESUME=0</code></td><td>Do not resume running tasks after a restart.</td></tr>
@@ -116,7 +123,7 @@
 <tr><td><code>OPENAI_API_KEY</code>, <code>SYSTEM_ONE_API_KEY</code></td><td>Keys for the permission decision model, when none is saved in the settings.</td></tr>
 </tbody>
 </table></div>
-<p>These move a store to another file: <code>SYNDATIS_RULES_FILE</code>, <code>SYNDATIS_TODO_DB</code>, <code>SYNDATIS_ARTIFACTS_DIR</code>, <code>SYNDATIS_HISTORY_DIR</code>, <code>SYNDATIS_PERMISSIONS_FILE</code>, <code>SYNDATIS_DISK_CONFIG_FILE</code>, <code>SYNDATIS_REPO_SKILLS_FILE</code>.</p>
+<p>These move a store to another file: <code>SYNDATIS_RULES_FILE</code>, <code>SYNDATIS_TODO_DB</code>, <code>SYNDATIS_ARTIFACTS_DIR</code>, <code>SYNDATIS_HISTORY_DIR</code>, <code>SYNDATIS_PERMISSIONS_FILE</code>, <code>SYNDATIS_DISK_CONFIG_FILE</code>, <code>SYNDATIS_REPO_SKILLS_FILE</code>, <code>SYNDATIS_WORKSPACE_FILE</code>, <code>SYNDATIS_JOBS_FILE</code>, <code>SYNDATIS_RESEARCH_MAP_FILE</code>, <code>SYNDATIS_MESH_FILE</code>, <code>SYNDATIS_APPEARANCE_FILE</code>.</p>
 <h3 id="env-clients">Clients</h3>
 <div class="table-wrap"><table>
 <thead><tr><th>Variable</th><th>Read by</th><th>Meaning</th></tr></thead>
@@ -142,6 +149,7 @@
 <tr><td><code>/api/todos</code>, <code>/api/knowledge</code>, <code>/api/permissions</code></td><td>TODO lists (with an SSE stream), the knowledge base (your unscoped view), permission settings and approvals.</td></tr>
 <tr><td><code>/api/deliverables</code>, <code>/api/artifacts</code></td><td>Lists (with a key) and the signed links (without one).</td></tr>
 <tr><td><code>/api/disk</code>, <code>/api/hardware-queue</code>, <code>/api/system</code></td><td>Disk watch, queue holders, restart and reload.</td></tr>
+<tr><td><code>/api/jobs</code>, <code>/api/research-map</code>, <code>/api/mesh</code>, <code>/api/appearance</code></td><td>Scheduled jobs, the research map, connected instances, title and colors.</td></tr>
 <tr><td><code>/api/mcp/knowledge</code></td><td>The knowledge bridge for the coding agents; a per-run bearer token only.</td></tr>
 </tbody>
 </table></div>

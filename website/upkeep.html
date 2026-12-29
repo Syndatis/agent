@@ -33,7 +33,7 @@
         <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
         <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
         <li><a href="upkeep.html" aria-current="page"><span class="num">11</span>Upkeep</a>
-          <ul class="sub"><li><a href="#hardware-queue">The hardware queue</a></li><li><a href="#disk">Disk space</a></li><li><a href="#restart">Restarts</a></li><li><a href="#self-improvement">Self-improvement</a></li></ul></li>
+          <ul class="sub"><li><a href="#hardware-queue">The hardware queue</a></li><li><a href="#disk">Disk space</a></li><li><a href="#restart">Restarts</a></li><li><a href="#updates">Server updates</a></li><li><a href="#mesh">Connecting several instances</a></li><li><a href="#self-improvement">Self-improvement</a></li></ul></li>
         <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
         <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
       </ul>
@@ -86,6 +86,18 @@
 <li>Before shutting down, the server records the tasks that were running, as a pause would. After the restart they resume on their own, a few seconds apart, if the shutdown was less than ten minutes ago. <code>SYNDATIS_AUTO_RESUME=0</code> turns this off, leaving them under Paused on the dashboard.</li>
 <li><code>SYNDATIS_HOT_RELOAD=1</code> watches core's build output (and the server source when running under <code>tsx</code>) and restarts on changes, with the same checks.</li>
 </ul>
+
+<h2 id="updates">Server updates</h2>
+<p><strong>Server updates</strong> in the sidebar's toolbar (on the phone, Settings &gt; Manage) compares the running server with its upstream repository. An update fast-forwards the checkout, installs, builds and restarts, and stops at the first step that fails. It refuses a checkout on another branch or with commits of its own. Watching for new commits, and updating by itself while no session runs, are off until you switch them on.</p>
+
+<h2 id="mesh">Connecting several instances</h2>
+<p>Servers on different machines can connect into an encrypted mesh. Create an API key on one, then open <strong>Mesh of instances</strong> on the other and enter the address and the key. The connection works both ways, and reaches every instance the other side is connected to.</p>
+<ul>
+<li><strong>Knowledge:</strong> ask another instance's knowledge base, or copy entries. Before an entry leaves, the sender takes out local paths, session ids, LAN addresses and e-mail addresses, and withholds an entry that seems to hold a credential.</li>
+<li><strong>Hardware:</strong> see each machine's processors, GPUs, memory and hardware queues, and how busy it is.</li>
+<li><strong>Commands:</strong> run a shell command on another instance. It passes that instance's permission rules and waits for its hardware queue.</li>
+</ul>
+<p>Each instance decides what the others may use. By default it shares global knowledge and hardware status, and holds each command until you approve it there. An API key opens that server's whole API, so give each instance a key of its own. Encryption is between neighbours: an instance in the middle can read what it passes on. See <code>docs/mesh.md</code> in the repository.</p>
 
 <h2 id="self-improvement">Self-improvement</h2>
 <p><strong>Self-improvement</strong> in the sidebar (or on the dashboard) starts a run that works on Syndatis Agent's own source code. In <strong>general</strong> mode it reviews recent sessions for problems worth fixing. In <strong>targeted</strong> mode you give it goals. You choose a native connection, the project and task to file it under, and up to two <strong>workers</strong>: any of your active native, Claude Code or Codex connections. The server refuses Antigravity and Mistral Agents connections as workers.</p>

@@ -74,16 +74,16 @@
 <h2 id="tour">What is in this guide</h2>
 <ul class="cards">
 <li><a href="install.html"><strong>1. Install and first run</strong><span>Requirements, build, starting the server, the web app, the tray manager and API keys.</span></a></li>
-<li><a href="connections.html"><strong>2. Connections</strong><span>Providers, local endpoints, the Responses API, the coding agents, defaults, image and audio input.</span></a></li>
+<li><a href="connections.html"><strong>2. Connections</strong><span>Providers, local endpoints, the Responses API, the coding agents, defaults, fallback connections, image and audio input.</span></a></li>
 <li><a href="chats.html"><strong>3. Chats</strong><span>Tools, attachments, queue and steer, goals, Reflect, switching connection, compaction, stopping a turn, messages between sessions.</span></a></li>
-<li><a href="workflows.html"><strong>4. Workflows</strong><span>Shipped workflows, parameters, the graph editor, ad-hoc workflows, parallel loops and workflow memory.</span></a></li>
+<li><a href="workflows.html"><strong>4. Workflows</strong><span>Shipped workflows, parameters, the graph editor, workflows a chat starts in the background, ad-hoc workflows, parallel loops and workflow memory.</span></a></li>
 <li><a href="agents.html"><strong>5. Personas and subagents</strong><span>Shipped personas, delegation, read-only parallel assignments, coding agents started from chats, personas run by a coding agent.</span></a></li>
-<li><a href="projects.html"><strong>6. Projects, dashboard and TODO</strong><span>Filing work, pausing and resuming tasks, status reports, the timeline, restricted projects and shared plans.</span></a></li>
+<li><a href="projects.html"><strong>6. Projects, dashboard and TODO</strong><span>Filing work, pausing and resuming tasks, status reports, the timeline, main chats, scheduled jobs, the research map, restricted projects and shared plans.</span></a></li>
 <li><a href="knowledge.html"><strong>7. Knowledge, skills and rules</strong><span>A shared knowledge base, reusable procedures, delegation guidelines, your standing rules and the activity log.</span></a></li>
 <li><a href="outputs.html"><strong>8. Deliverables and artifacts</strong><span>Files agents hand over, and folders they keep up to date, opened from a link.</span></a></li>
 <li><a href="permissions.html"><strong>9. Permissions</strong><span>Rule packs, decision review by a model, approvals in the apps.</span></a></li>
 <li><a href="mcp.html"><strong>10. MCP servers</strong><span>Local and remote servers, abilities, attaching a server to a running chat.</span></a></li>
-<li><a href="upkeep.html"><strong>11. Upkeep</strong><span>The hardware queue and detached workloads, the disk-space watch, where files survive and the cleanup, restarts and self-improvement runs.</span></a></li>
+<li><a href="upkeep.html"><strong>11. Upkeep</strong><span>The hardware queue and detached workloads, the disk-space watch, where files survive and the cleanup, restarts, server updates, connecting several instances, and self-improvement runs.</span></a></li>
 <li><a href="clients.html"><strong>12. Clients</strong><span>Desktop and web, the Android app, the VS Code extension, the CLI and the tray manager.</span></a></li>
 <li><a href="reference.html"><strong>13. Reference</strong><span>The <code>~/.synagent</code> layout, environment variables, security notes and troubleshooting.</span></a></li>
 </ul>
@@ -92,8 +92,8 @@
 <ul>
 <li>Developed and tested on Linux. Other platforms may work for the server and the web app, but nobody checks them.</li>
 <li>The server serves the web app, which is the main client. The Tauri desktop shell runs in development mode (<code>pnpm desktop:dev</code>); it does not build installers yet.</li>
-<li>You build the Android app by hand as a debug APK; there is no store release.</li>
-<li>The screenshots on this site come from a demo instance with two made-up projects, a small web shop and a folder of notes, running on one hosted model.</li>
+<li>The Android app is a debug APK, attached to each release on <a href="https://github.com/Syndatis/agent/releases">GitHub</a>; there is no store release.</li>
+<li>The screenshots on this site come from a demo instance with two made-up projects, a small web shop and a folder of notes, running on one hosted model. Those of the research map, scheduled jobs, appearance, fallback connections and background workflows come from a second one, with other made-up projects and scripted answers.</li>
 </ul>
 
 <h2 id="packages">How the code is organised</h2>

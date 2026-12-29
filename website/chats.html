@@ -69,7 +69,8 @@
 <tr><td><code>subagents</code></td><td><code>run_subagent</code>, <code>run_subagents</code>, <code>run_coding_agent</code>, <code>list_subagents</code>, <code>list_coding_models</code> (see <a href="agents.html">Personas and subagents</a>)</td></tr>
 </tbody>
 </table></div>
-<p>Every native chat also gets, whatever you tick: the <a href="projects.html#todo">TODO tools</a>, the <a href="knowledge.html#rules">rule tools</a>, <a href="outputs.html">deliverables and artifacts</a>, the <a href="upkeep.html#hardware-queue">hardware queue</a>, <code>session_send_message</code> (<a href="#session-messages">messages to other sessions</a>), <code>run_adhoc_workflow</code> (<a href="workflows.html#adhoc">ad-hoc workflows</a>), and <code>mcp_servers</code> / <code>mcp_attach</code> (<a href="mcp.html#attach">MCP servers on demand</a>). <strong>Workflow tools</strong> in the launcher turn registered workflows into tools the chat can call, with some parameters pinned.</p>
+<p>A project's own chat and the coordinator are <a href="projects.html#main-chats">main chats</a>: the server gives them the working tools without your ticking anything.</p>
+<p>Every native chat also gets, whatever you tick: tools for <a href="projects.html#jobs">scheduled jobs</a>, the <a href="projects.html#todo">TODO tools</a>, the <a href="knowledge.html#rules">rule tools</a>, <a href="outputs.html">deliverables and artifacts</a>, the <a href="upkeep.html#hardware-queue">hardware queue</a>, <code>session_send_message</code> (<a href="#session-messages">messages to other sessions</a>), <code>run_adhoc_workflow</code> (<a href="workflows.html#adhoc">ad-hoc workflows</a>), and <code>mcp_servers</code> / <code>mcp_attach</code> (<a href="mcp.html#attach">MCP servers on demand</a>). <strong>Workflow tools</strong> in the launcher turn registered workflows into tools the chat can call, with some parameters pinned.</p>
 <p>How the tools behave:</p>
 <ul>
 <li>Up to four read-only calls in a row (file reads, searches, code navigation) run at once. Writes, shell commands and unknown tools run one at a time, in order.</li>
@@ -103,7 +104,7 @@
 <li>Three reminders in a row answered without a tool call, or five failed turns in a row, pause the goal with the reason. After failures, reminders back off: 1, 3, 9 and up to 30 minutes.</li>
 <li>States: on, paused, realized, aborted. The dashboard shows each task's goal, and the coordinator chat can set one.</li>
 </ul>
-<p>Claude Code and Codex chats use their CLI's own goal feature instead: Claude Code's <code>/goal</code>, where a small model checks the condition after each turn, and Codex's thread goal. The pill offers what each CLI supports.</p>
+<p>A Mistral Agents chat can carry a goal too, kept by the server in the same way. Antigravity chats have none. Claude Code and Codex chats use their CLI's own goal feature instead: Claude Code's <code>/goal</code>, where a small model checks the condition after each turn, and Codex's thread goal. The pill offers what each CLI supports.</p>
 <figure><a href="assets/img/goal.webp"><img src="assets/img/goal.webp" alt="A chat titled 'Write the changelog' with its goal panel open, showing the goal text and the goal marked as realized." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The goal panel. This chat reached its goal on its own and marked it realized.</figcaption></figure>
 
 <h2 id="reflect">Reflect: a chat about a chat</h2>
@@ -118,7 +119,7 @@
 <figure><a href="assets/img/reflection-chat.webp"><img src="assets/img/reflection-chat.webp" alt="A reflection chat with a badge naming the session it reflects on, the user's question, the reflection tools it called, and a two-sentence answer about what the session did." width="1440" height="470" loading="lazy" decoding="async"></a><figcaption>A reflection chat. It reads the other session's log; it does not change it unless you ask.</figcaption></figure>
 
 <h2 id="change-connection">Changing the connection mid-chat</h2>
-<p><strong>Change Connection</strong> in the session bar moves a chat to another connection, and optionally another model, with a note for the agent. The chat's history goes with it. If a turn is running, the server first stops and saves it, then tells the chat which connections it moved between, and the chat continues. Use this when a provider runs out of credit or you want a stronger model for the next step. Coding agents the chat started keep running on their own providers.</p>
+<p><strong>Change Connection</strong> in the session bar moves a chat to another connection, and optionally another model, with a note for the agent. The chat's history goes with it. If a turn is running, the server first stops and saves it, then tells the chat which connections it moved between, and the chat continues. Use this when a provider runs out of credit or you want a stronger model for the next step. To have the server switch by itself when a connection fails, give the connection a <a href="connections.html#fallback">fallback</a>. Coding agents the chat started keep running on their own providers.</p>
 <p><strong>Change Dir</strong> next to it changes the chat's working directory.</p>
 
 <h2 id="compaction">Compaction and the history file</h2>

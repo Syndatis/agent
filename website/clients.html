@@ -34,7 +34,7 @@
         <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
         <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
         <li><a href="clients.html" aria-current="page"><span class="num">12</span>Clients</a>
-          <ul class="sub"><li><a href="#web">The web and desktop app</a></li><li><a href="#android">The Android app</a></li><li><a href="#vscode">The VS Code extension</a></li><li><a href="#cli">The CLI</a></li><li><a href="#tray">The tray manager</a></li></ul></li>
+          <ul class="sub"><li><a href="#web">The web and desktop app</a></li><li><a href="#appearance">Appearance</a></li><li><a href="#android">The Android app</a></li><li><a href="#vscode">The VS Code extension</a></li><li><a href="#cli">The CLI</a></li><li><a href="#tray">The tray manager</a></li></ul></li>
         <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
       </ul>
     </details>
@@ -57,7 +57,7 @@
 </table></div>
 
 <h2 id="web">The web and desktop app</h2>
-<p>The web app is the main client. The sidebar holds <strong>New Chat</strong> and the notification bell; <strong>Dashboard</strong>, <strong>General chat</strong>, <strong>Run Workflow</strong> and <strong>Self-improvement</strong>; your projects; and recent chats, where sessions a chat started fold under it. The row of icons at the bottom opens, from left to right:</p>
+<p>The web app is the main client. The sidebar holds <strong>New Chat</strong> and the notification bell; <strong>Dashboard</strong>, <a href="projects.html#map"><strong>Research map</strong></a>, <strong>General chat</strong>, <strong>Run Workflow</strong>, <a href="projects.html#jobs"><strong>Scheduled jobs</strong></a> and <strong>Self-improvement</strong>; your projects; and recent chats, where sessions a chat started fold under it. The row of icons at the bottom opens, from left to right:</p>
 <ol>
 <li>the Workflow Editor,</li>
 <li>the Connection Editor,</li>
@@ -66,13 +66,20 @@
 <li>Permission settings,</li>
 <li>the API Key Manager,</li>
 <li>Disk space,</li>
+<li><a href="upkeep.html#mesh">Mesh of instances</a>,</li>
+<li><a href="#appearance">Appearance</a>,</li>
+<li><a href="upkeep.html#updates">Server updates</a>,</li>
 <li>and the server restart button.</li>
 </ol>
-<p>A session's address is <code>?session=&lt;id&gt;</code>, a project's <code>?project=&lt;id&gt;</code> and the dashboard's <code>?view=dashboard</code>, so you can bookmark them or open them in another tab.</p>
+<p>A session's address is <code>?session=&lt;id&gt;</code>, a project's <code>?project=&lt;id&gt;</code> the dashboard's <code>?view=dashboard</code> and the research map's <code>?view=map</code>, so you can bookmark them or open them in another tab.</p>
 <p>The <strong>desktop shell</strong> is the same app in a Tauri window. At start it looks for a server to join: the tray manager's (through <code>~/.synagent/server.runtime.json</code> and a health check), one the CLI started, or one already answering on <code>127.0.0.1:4040</code>. If there is none, it starts a private server on a free port and stops it on exit. It never stops a server it did not start. <code>SYNDATIS_SERVER_URL</code> (with <code>SYNDATIS_SERVER_TOKEN</code>) points it at a server of your choice. The shell does not build installers yet.</p>
 
+<h2 id="appearance">Appearance</h2>
+<p>The palette icon in the sidebar (on the phone, Settings &gt; Manage &gt; Appearance) sets the app's title and colors. Pick one of the built-in color profiles, choose the colors yourself, or describe a look and let your default model propose some. The title and colors belong to the server, so every web, desktop and phone client shows them, which helps to tell several servers apart. <strong>Compact</strong> density, with tighter spacing and icons in place of labeled buttons, is set per device.</p>
+<figure><a href="assets/img/appearance.webp"><img src="assets/img/appearance.webp" alt="The Appearance panel over the dashboard: the instance title, the density switch, six color profiles, and a field to ask a model for a palette." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Title, density and color profiles.</figcaption></figure>
+
 <h2 id="android">The Android app</h2>
-<p>The same codebase builds an Android app. It has no server of its own: on first start it asks for a server address and an API key, so the server must be reachable from the phone (set <code>HOST</code>, and use HTTPS on a network you do not control). The phone shell also opens in a desktop browser with <code>?surface=mobile</code> in the address, which is how we took the screenshots below.</p>
+<p>The same codebase builds an Android app. Each release on <a href="https://github.com/Syndatis/agent/releases">GitHub</a> carries an APK for arm64 phones, a debug build that you install by hand. The app has no server of its own: on first start it asks for a server address and an API key, so the server must be reachable from the phone (set <code>HOST</code>, and use HTTPS on a network you do not control). The phone shell also opens in a desktop browser with <code>?surface=mobile</code> in the address, which is how we took the screenshots below.</p>
 <div class="phones">
 <figure class="phone"><a href="assets/img/m-now.webp"><img src="assets/img/m-now.webp" alt="The phone's Now tab: counters for running, needing input and paused tasks, finished sessions, a running task with Status and Pause, a paused task with Status, Note and Resume, and recent deliverables." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>Now: the dashboard for a phone.</figcaption></figure>
 <figure class="phone"><a href="assets/img/m-sessions.webp"><img src="assets/img/m-sessions.webp" alt="The phone's Sessions tab: sessions grouped by project and task, with a search field." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>Sessions, grouped by project and task.</figcaption></figure>
@@ -80,16 +87,18 @@
 <figure class="phone"><a href="assets/img/m-todo.webp"><img src="assets/img/m-todo.webp" alt="A session's TODO tab on the phone, listing the finished plan items with their outcomes." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>The same TODO list as on the desktop.</figcaption></figure>
 <figure class="phone"><a href="assets/img/m-info.webp"><img src="assets/img/m-info.webp" alt="A session's Info tab on the phone: the goal, status, context use and connection, buttons for reasoning, compaction, changing the connection and Reflect, then the title and working directory." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>Info: the session bar's controls.</figcaption></figure>
 <figure class="phone"><a href="assets/img/m-settings.webp"><img src="assets/img/m-settings.webp" alt="The phone's Settings tab scrolled to the Manage list (personas, MCP servers, workflow editor, disk space, self-improvement), followed by the Dictation and Layout settings." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>Settings, with the desktop's editors under Manage.</figcaption></figure>
+<figure class="phone"><a href="assets/img/m-map.webp"><img src="assets/img/m-map.webp" alt="The research map on the phone: five areas as circles joined by lines, and the list of areas with checkboxes below." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>The research map, with its list below.</figcaption></figure>
 </div>
 <ul>
-<li><strong>Five tabs:</strong> Now (running, waiting and paused tasks with Status, Pause and Resume, then the timeline), Projects, Sessions (grouped, with search), Ask (the dashboard's coordinator chat) and Settings.</li>
+<li><strong>Five tabs:</strong> Now (running, waiting and paused tasks with Status, Pause and Resume, then the scheduled jobs due next and the timeline), Projects (with the research map), Sessions (grouped, with search), Ask (the dashboard's coordinator chat) and Settings.</li>
 <li><strong>A session</strong> has Chat, Steps (the whole step tree, folded), TODO and Info tabs. Info carries the goal, the connection, a coding chat's model and effort, title, working directory, files, deliverables, artifacts and delete.</li>
 <li><strong>Attachments:</strong> a photo from the camera, or images and audio from the phone. The app converts large or HEIC photos to JPEG of at most 2048 pixels.</li>
 <li><strong>Dictation never leaves the phone.</strong> The app uses Android's on-device speech recogniser. If the language model is missing, the app asks for it and records offline meanwhile. It uses browser dictation only if you switch it on in Settings, and only in on-device mode.</li>
-<li><strong>Manage</strong> in Settings opens the desktop's Connection, Persona, MCP server and Workflow editors, permissions, disk space and self-improvement, laid out for a narrow screen.</li>
+<li><strong>Manage</strong> in Settings opens the desktop's Connection, Persona, MCP server and Workflow editors, permissions, appearance, the research map, scheduled jobs, disk space, the mesh, server updates and self-improvement, laid out for a narrow screen.</li>
+<li><strong>Several servers:</strong> Settings &gt; Server keeps the servers you saved, each with its key. Tap one to switch; the app checks that it answers and takes its key first.</li>
 <li>Inside the app, requests go through Rust rather than the web view, because some phones block a web view from reaching LAN addresses.</li>
 </ul>
-<p>Building it needs JDK 17, the Android SDK with an NDK, and rustup with the Android targets, all of which install under your home directory:</p>
+<p>Building it yourself needs JDK 17, the Android SDK with an NDK, and rustup with the Android targets, all of which install under your home directory:</p>
 <pre><code>export ANDROID_HOME=$HOME/Android/Sdk
 export NDK_HOME=$ANDROID_HOME/ndk/&lt;version&gt;
 export JAVA_HOME=&lt;path to JDK 17&gt;

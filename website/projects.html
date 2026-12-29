@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Projects, the dashboard and TODO plans · Syndatis Agent</title>
-<meta name="description" content="Filing work in projects and tasks, the project overview, the dashboard with pause, resume, status reports and a timeline, the coordinator chat, restricted projects, and the TODO lists chats, personas and coding agents share.">
+<meta name="description" content="Filing work in projects and tasks, the project overview, the dashboard with pause, resume, status reports and a timeline, the coordinator chat, main chats, scheduled jobs, the research map, restricted projects, and the TODO lists chats, personas and coding agents share.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -28,7 +28,7 @@
         <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
         <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
         <li><a href="projects.html" aria-current="page"><span class="num">6</span>Projects, dashboard, TODO</a>
-          <ul class="sub"><li><a href="#projects">Projects and tasks</a></li><li><a href="#overview">The project overview</a></li><li><a href="#dashboard">The dashboard</a></li><li><a href="#messaging">Restricted projects</a></li><li><a href="#todo">TODO plans</a></li></ul></li>
+          <ul class="sub"><li><a href="#projects">Projects and tasks</a></li><li><a href="#overview">The project overview</a></li><li><a href="#dashboard">The dashboard</a></li><li><a href="#main-chats">Main chats</a></li><li><a href="#jobs">Scheduled jobs</a></li><li><a href="#map">The research map</a></li><li><a href="#messaging">Restricted projects</a></li><li><a href="#todo">TODO plans</a></li></ul></li>
         <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
         <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
         <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
@@ -79,7 +79,7 @@
 <figure><a href="assets/img/timeline-reflection.webp"><img src="assets/img/timeline-reflection.webp" alt="The dashboard timeline for the Acme Shop project, headed '2 tasks · 1 reflection': two task rows, then a reflection row marked with the Reflect icon and a 'Reflection on' link to the session it watches." width="756" height="217" loading="lazy" decoding="async"></a><figcaption>A reflection chat gets its own row on the timeline.</figcaption></figure>
 
 <h3 id="coordinator">The coordinator chat</h3>
-<p>The dashboard has its own chat, and <strong>General chat</strong> in the sidebar opens another. These are coordinator chats: they get a fresh overview of the workspace before each of your messages, and tools to act on it.</p>
+<p>The dashboard has its own chat, and <strong>General chat</strong> in the sidebar opens another. These are coordinator chats: they get a fresh overview of the workspace before each of your messages, and tools to act on it, beside those of any <a href="#main-chats">main chat</a>.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
 <tbody>
@@ -87,7 +87,8 @@
 <tr><td><code>workspace_session</code></td><td>A session's status and the end of its transcript, including what a running chat is doing now.</td></tr>
 <tr><td><code>workspace_catalog</code>, <code>workspace_models</code></td><td>Personas, workflows and connections; the models and efforts each executor offers.</td></tr>
 <tr><td><code>workspace_create</code>, <code>workspace_update</code></td><td>Create a project or task; record a status, a note and a next step.</td></tr>
-<tr><td><code>workspace_launch</code></td><td>Start a coding agent, a persona chat or a registered workflow. The transcript shows a <strong>Session started</strong> card with an <strong>Open session</strong> link.</td></tr>
+<tr><td><code>workspace_launch</code></td><td>Start a coding agent or a persona chat. The transcript shows a <strong>Session started</strong> card with an <strong>Open session</strong> link.</td></tr>
+<tr><td><code>run_workflow</code></td><td>Start a registered workflow in the background, or resume one. <a href="workflows.html#background">Its result comes back</a> as a message.</td></tr>
 <tr><td><code>workspace_send</code>, <code>workspace_stop</code></td><td>Send a follow-up to a session at rest; stop a live one.</td></tr>
 <tr><td><code>workspace_pause</code>, <code>workspace_resume</code>, <code>workspace_goal</code></td><td>Pause or resume a task; set, change or clear a chat's goal.</td></tr>
 <tr><td><code>workspace_knowledge</code></td><td>Query global knowledge plus one chosen project's or task's.</td></tr>
@@ -98,6 +99,28 @@
 <h3 id="notifications">Completion notifications</h3>
 <p>The bell beside <strong>New Chat</strong> collects chats and workflow runs that finished or failed while you were elsewhere. It leaves out subagents, coordinators and maintenance runs, and a turn that you stopped or a pause interrupted. If you allow browser notifications, it also raises one while the tab is in the background. The VS Code extension raises its own notification with an <strong>Open</strong> button.</p>
 <figure><a href="assets/img/notifications.webp"><img src="assets/img/notifications.webp" alt="The notification panel open under the bell, listing finished chats and workflow runs with their projects and times." width="760" height="560" loading="lazy" decoding="async"></a><figcaption>Finished work collects under the bell until you open or dismiss it.</figcaption></figure>
+
+<h2 id="main-chats">Main chats</h2>
+<p>A project's own chat (the chat button on its row in the sidebar) and the coordinator are <strong>main chats</strong>: they do the work themselves. They have the file, shell, code navigation, git, web, knowledge and TODO tools, can delegate to <a href="agents.html">personas and coding agents</a>, start <a href="workflows.html#background">workflows in the background</a> and set up scheduled jobs. Their instructions tell them to delegate only for parallel questions, long pieces of work or an independent review. On the phone, a new chat is a main chat until you pick a persona.</p>
+
+<h2 id="jobs">Scheduled jobs</h2>
+<p>A job writes to a session, or starts a new main chat in its project, when something sets it off:</p>
+<ul>
+<li>A <strong>timer</strong> fires once at a set time, every so many minutes, or on a cron expression in the server's local time.</li>
+<li>A <strong>hook</strong> runs a shell command every so many minutes and fires when it succeeds, when it fails, or when its output changes. It fires once, or with <strong>repeat</strong> each time its condition comes true again.</li>
+</ul>
+<p><strong>Scheduled jobs</strong> in the sidebar lists every project's jobs, and creates, pauses, runs and deletes them. Agents can set jobs too: ask a chat to tell you when a build finishes, and it creates a hook that writes back to it. A hook's command passes your <a href="permissions.html">permission rules</a>, when an agent creates it and again before each check. Five failures in a row pause a job, with the reason. The repository's <code>docs/jobs.md</code> has the full rules.</p>
+<figure><a href="assets/img/jobs.webp"><img src="assets/img/jobs.webp" alt="The Scheduled jobs panel with three jobs: a hook that checks for a file every five minutes, a one-time message to a session, and a weekday morning timer, each with Run now, Pause and Delete buttons." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Two timers and a hook.</figcaption></figure>
+
+<h2 id="map">The research map</h2>
+<p><strong>Research map</strong> in the sidebar draws the areas you work on, from the knowledge base's topics and your sessions. The default native model groups them, and says how areas relate. A bigger circle has more sessions and topics.</p>
+<ul>
+<li><strong>Open an area</strong> for a written note on where it stands, its related areas, sessions, topics and folders. The model writes the note the first time you open the area, and again when you ask.</li>
+<li><strong>Zoom in</strong> to see its subgroups, the separate lines of work inside it, each with its own note.</li>
+<li><strong>Tick any mix</strong> of areas and subgroups and open one chat about them, on a text connection or a coding agent. It gets their notes, topics and latest sessions, tools to read further, and access to their folders. A coding agent starts in the folder used most; Claude Code and Codex may write in the others too.</li>
+</ul>
+<p>Grouping and notes send session titles, summaries and knowledge entries to the model's provider. See <code>docs/research-map.md</code> in the repository.</p>
+<figure><a href="assets/img/research-map.webp"><img src="assets/img/research-map.webp" alt="The research map zoomed in on an area called GPU kernels, with three subgroups as circles inside it; the panel on the right shows the subgroups, a note, related areas and sessions." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>An area with its subgroups on the left and its note on the right.</figcaption></figure>
 
 <h2 id="messaging">Restricted projects</h2>
 <p>A project's overview has a <strong>Session messaging</strong> panel with a <strong>Restricted</strong> switch. With it on, sessions filed under that project may message only sessions of the same project. The server refuses anything else and names the project in the reason. A session elsewhere can still write into a restricted project; its message shows there as coming from that session, so nothing arrives unseen.</p>
