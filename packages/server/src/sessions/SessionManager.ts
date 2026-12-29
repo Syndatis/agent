@@ -260,11 +260,12 @@ export class SessionManager {
         access: connection.metadata?.access ?? 'workspace-write',
         ...(chosen.model ? { model: chosen.model } : {}), ...(chosen.effort ? { effort: chosen.effort } : {}),
         ...(followup ? { followupOf: followup } : {}),
+        ...(params.researchAreas?.length ? { researchAreas: params.researchAreas, grantedDirectories: params.grantedDirectories } : {}),
       }).catch((err: unknown) => { throw badCodingRequest(err, directory); });
       const coding = this.sessions.get(id) as CodingSession;
       if (chosen.note) coding.addNotice(chosen.note);
       if (!params.projectDirectory) coding.addNotice(`No chat directory was supplied; using ${directory}.`);
-      if (params.mcpServers?.length || params.nativePlugins?.length || params.workflows?.length) coding.addNotice('The CLI brings its own tools. Chat MCP servers, native plugins and workflows are ignored.');
+      if (!params.researchAreas?.length && (params.mcpServers?.length || params.nativePlugins?.length || params.workflows?.length)) coding.addNotice('The CLI brings its own tools. Chat MCP servers, native plugins and workflows are ignored.');
       if (followup?.handoffNote) coding.addNotice(`Handoff note from ${describePreviousConnection(followup)}:\n\n${followup.handoffNote}`);
       await coding.persist();
       return id;
@@ -1824,6 +1825,8 @@ export class SessionManager {
       ...(params.todoDelegate === true ? { todoDelegate: true } : {}),
       ...(Number.isInteger(params.codingDepth) && params.codingDepth! > 0 ? { codingDepth: params.codingDepth } : {}),
       ...(params.followupOf ? { followupOf: params.followupOf } : {}),
+      ...(params.researchAreas?.length ? { researchAreas: params.researchAreas } : {}),
+      ...(params.grantedDirectories?.length ? { grantedDirectories: params.grantedDirectories } : {}),
       ...validateCodingSettings(params.provider, params),
     }, this.chatHistoryStore, undefined, this.codingRunner, this.codingTitler);
     session.onGoalIdle = (s) => this.goals.schedule(s.id, s.goal);
@@ -2350,14 +2353,13 @@ function reflectionOf(cfg: Record<string, unknown>): ReflectionTarget | undefine
 
 /** Whether a chat request needs an executor of ours, which a CLI connection cannot give. */
 function needsExecutorChat(params: CreateChatSessionParams): boolean {
-  return params.coordinator === true || !!params.reflectionOf || !!params.researchAreas?.length || !!params.personaId || params.selfImprovementWorker === true || (params.workflows?.length ?? 0) > 0;
+  return params.coordinator === true || !!params.reflectionOf || !!params.personaId || params.selfImprovementWorker === true || (params.workflows?.length ?? 0) > 0;
 }
 
 /** What such a request asks for, for the notice and the refusal. */
 function executorChatNeed(params: CreateChatSessionParams): string {
   if (params.coordinator === true) return 'a coordinator chat';
   if (params.reflectionOf) return 'a reflection chat';
-  if (params.researchAreas?.length) return 'a chat on research areas';
   if (params.personaId) return 'a persona';
   if (params.selfImprovementWorker === true) return 'a self-improvement worker';
   return 'workflow tools';

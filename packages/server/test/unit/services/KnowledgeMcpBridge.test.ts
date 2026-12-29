@@ -106,6 +106,17 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
   return { ...JSON.parse(content[0].text), isError: result.isError };
 }
 
+test('a chat on research areas reads them over the bridge, in a read-only run too; other runs have no such tools', async () => {
+  const researchAreas = [{ id: 'k', name: 'Kernels', description: '', topics: ['tiles'], projects: ['other'], sessions: [], directories: [], related: [] }];
+  const lease = bridge.issue({ projectId: 'general', taskId: 'general:default', sessionId: 'research', provider: 'claude-code', projectDirectory: directory, readOnly: true, researchAreas });
+  grants.push(lease);
+  const client = await connect(lease);
+  const tools = (await client.listTools()).tools.filter((tool) => tool.name.startsWith('area_'));
+  expect(tools.map((tool) => [tool.name, tool.annotations?.readOnlyHint, tool._meta?.['anthropic/alwaysLoad']])).toEqual([['area_read', true, true], ['area_search', true, true]]);
+  expect(await call(client, 'area_read', { area: 'k' })).toMatchObject({ area: 'k', topics: ['tiles'] });
+  expect((await (await connect(issue())).listTools()).tools.some((tool) => tool.name.startsWith('area_'))).toBe(false);
+});
+
 test("a goal the server keeps is ended over the bridge, by the run that was given its tools", async () => {
   const reports: string[][] = [];
   const lease = bridge.issue({ projectId: 'general', taskId: 'general:default', sessionId: 'vibe', provider: 'mistral-agents', projectDirectory: directory, readOnly: true,

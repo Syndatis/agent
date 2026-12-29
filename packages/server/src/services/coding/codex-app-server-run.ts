@@ -67,6 +67,8 @@ const CODEX_CONTINUE_PROMPT = 'Continue working toward the active thread goal.';
  */
 export function codexConfigOverrides(run: CodingRun, knowledge?: CodingLease): string[] {
   const args = ['-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${run.access ?? 'read-only'}"`];
+  // The other folders of a chat on research areas. This replaces a `writable_roots` of the user's own for the run; `-c` cannot add to one.
+  if (run.access === 'workspace-write' && run.grantedDirectories?.length) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(run.grantedDirectories)}`);
   if (run.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(run.effort)}`);
   // Codex's own plan tool is switched off when the run has the TODO: one plan, not two.
   if (run.todo) args.push('-c', CODEX_PLAN_OFF);

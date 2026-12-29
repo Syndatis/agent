@@ -16,6 +16,7 @@ import type { CodingSessionParams, HumanInputOption, SessionAttachment, SessionE
 import { STOP_FEEDBACK_PREFIX } from '../../sessions/coding-goal.js';
 import { followupPrompt, type FollowupTarget } from '../followup.js';
 import { CODING_SKILL_INSTRUCTIONS, knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
+import { researchAreasOf, researchChatPrompt, type ResearchAreaSnapshot } from '../research/research-chat.js';
 import { todoWiderListsLine } from '../TodoService.js';
 
 import { runAntigravityAcp } from './antigravity-acp-run.js';
@@ -61,6 +62,10 @@ export interface CodingRun extends CodingSessionParams {
   images?: SessionAttachment[];
   /** Previous session metadata when this coding chat is a followup. */
   followupOf?: FollowupTarget;
+  /** The areas of the research map this chat was opened on. */
+  researchAreas?: ResearchAreaSnapshot[];
+  /** Folders a writable run may write in besides its own (Claude Code and Codex; the others ask). */
+  grantedDirectories?: string[];
 }
 
 /**
@@ -334,12 +339,14 @@ const BUILTIN_PROVIDER_RUNNERS: Partial<Record<CodingRun['provider'], CodingProv
  */
 export function createCodingRunner(providers: Partial<Record<CodingRun['provider'], CodingProviderRunner>> = {}): CodingRunner {
   return async (run, emit, permission, signal, askQuestion) => {
+    const researchAreas = researchAreasOf(run);
     const knowledge = knowledgeMcpBridge.issue({
       sessionId: run.sessionId ?? 'coding-task', provider: run.provider, projectDirectory: run.projectDirectory,
       projectId: run.projectId ?? 'general', taskId: run.taskId ?? `${run.projectId ?? 'general'}:default`,
       readOnly: run.access !== 'workspace-write',
       ...(run.todo ? { todo: run.todo } : {}),
       ...(run.followupOf ? { followupOf: run.followupOf } : {}),
+      ...(researchAreas ? { researchAreas } : {}),
       ...(run.goalTools ? { goalTools: run.goalTools } : {}),
     }, signal);
     // The user's global and project rules go ahead of everything else we add:
@@ -360,8 +367,9 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
     // rather than as part of the user's input.
     const todo = run.todo ? [todoProtocolSection(run.todo.scope.requireBinding === true), todoWiderListsLine(run.todo)].filter(Boolean).join('\n') : '';
     const followup = run.followupOf ? followupPrompt(run.followupOf) : '';
+    const research = researchAreas ? researchChatPrompt(researchAreas, run.grantedDirectories ?? [], { cli: true }) : '';
     const developerInstructions = todo && run.provider === 'codex' ? `${todo}\n${CODEX_TODO_LINE}\n\n${CODING_SKILL_INSTRUCTIONS}` : undefined;
-    const instructions = [rules, guidance, followup, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
+    const instructions = [rules, guidance, followup, research, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
     const subagentInstructions = [rules, guidance, knowledge.instructions, ...(run.todo ? [SUBAGENT_TODO_LINE] : [])].filter(Boolean).join('\n\n');
     const lease: CodingLease = { ...knowledge, instructions, subagentInstructions, ...(developerInstructions ? { developerInstructions } : {}) };
     try {
@@ -773,6 +781,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
       return process;
     },
     cwd: run.projectDirectory,
+    ...(run.access === 'workspace-write' && run.grantedDirectories?.length ? { additionalDirectories: run.grantedDirectories } : {}),
     resume: run.providerSessionId,
     model: run.model ?? DEFAULT_CODING_MODELS['claude-code'],
     effort: run.effort as Options['effort'],

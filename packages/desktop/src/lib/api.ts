@@ -52,6 +52,7 @@ export type { ConnectionConfig, PersonaConfig, StateGraphConfig };
 export { ApiError } from '@syndatis-agent/api-client';
 export type {
   AreaDetail,
+  AreaNode,
   AreaSummary,
   ArtifactList,
   ArtifactScope,
@@ -567,8 +568,9 @@ export const researchMap = {
   regroup: () => sharedClient.regroupResearchMap(),
   area: (id: string) => sharedClient.getResearchArea(id),
   writeNote: (id: string) => sharedClient.writeResearchNote(id),
-  /** Resolves to the new chat's id. */
-  chat: async (areas: string[]) => (await sharedClient.startResearchChat(areas)).sessionId,
+  split: (id: string) => sharedClient.splitResearchArea(id),
+  /** Resolves to the new chat's id; without a connection it runs on the starred one. */
+  chat: async (areas: string[], connectionId?: string) => (await sharedClient.startResearchChat(areas, connectionId)).sessionId,
 };
 
 // ---- scheduled jobs ----

@@ -303,8 +303,8 @@ delegation tools and a prompt to work directly. **Scheduled jobs**
 (`services/JobScheduler.ts`, `docs/jobs.md`) are timers and command-checking
 hooks that write to a session or start a main chat. The **research map**
 (`services/research/`, `docs/research-map.md`) groups the knowledge base's topics
-and the sessions into areas, keeps a model-written note on each, and opens chats
-on several of them.
+and the sessions into areas and, on zooming in, subgroups, keeps a model-written
+note on each, and opens a chat on any selection of them, native or on a coding agent.
 
 ### Coding-agent sessions: Claude Code, Codex, Antigravity, Mistral Agents
 

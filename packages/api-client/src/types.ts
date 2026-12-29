@@ -667,6 +667,17 @@ export interface AreaSummary {
   writingNote: boolean;
 }
 
+/** An area with the subgroups inside it. Their fields are absent from a server older than subgroups. */
+export interface AreaNode extends AreaSummary {
+  subgroups?: AreaSummary[];
+  subgroupEdges?: AreaEdge[];
+  /** What is in the area but in none of its subgroups. */
+  loose?: { topics: number; sessions: number };
+  splitting?: boolean;
+  splitError?: string;
+  canSplit?: boolean;
+}
+
 export interface AreaEdge {
   from: string;
   to: string;
@@ -684,12 +695,14 @@ export interface ResearchMapView {
   error?: string;
   knowledge: { available: boolean; error?: string };
   /** Largest first. */
-  areas: AreaSummary[];
+  areas: AreaNode[];
   edges: AreaEdge[];
   unplaced: { topics: number; sessions: number };
 }
 
 export interface AreaDetail extends AreaSummary {
+  /** The area this is a subgroup of. */
+  parent?: { id: string; name: string };
   topicList: Array<{ name: string; entries: number; updatedAt: string }>;
   sessionList: Array<{ id: string; title: string; kind: string; projectId: string; projectName: string; updatedAt: string }>;
   directories: string[];

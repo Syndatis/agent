@@ -1008,6 +1008,11 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
     return this.request(`/api/research-map/areas/${encodeURIComponent(id)}`);
   }
 
+  /** Have the model divide an area into subgroups, in the background. */
+  async splitResearchArea(id: string): Promise<ResearchMapView> {
+    return this.request(`/api/research-map/areas/${encodeURIComponent(id)}/subgroups`, { method: 'POST', body: '{}' });
+  }
+
   /** Have the default model write the area's note, in the background. */
   async writeResearchNote(id: string): Promise<AreaDetail> {
     return this.request(`/api/research-map/areas/${encodeURIComponent(id)}/note`, { method: 'POST', body: '{}' });

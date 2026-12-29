@@ -176,6 +176,26 @@ test('a plain chat on a starred CLI connection still runs the CLI, and is called
   expect((await store.getHistory(id)).title).toBe('Codex chat');
 });
 
+test('a chat on research areas runs on a CLI connection, which gets the areas and folders on every run, a restart included', async () => {
+  const runs: Array<Record<string, unknown>> = [];
+  const runner: SessionManager['codingRunner'] = async (run) => { runs.push(run as never); };
+  manager.codingRunner = runner;
+  const researchAreas = [{ id: 'k.one', name: 'One', description: '', topics: ['tiles'], projects: [], sessions: [], directories: [dir], related: [], within: { id: 'k', name: 'Kernels' } }];
+  const id = await manager.createChatSession({ title: 'Research: One', systemPrompt: 'x', allowAllSubagents: true, researchAreas, grantedDirectories: [dir, '/other'], projectDirectory: dir });
+  const session = manager.getSession(id)!;
+  expect(session).toBeInstanceOf(CodingSession);
+  // Clients get no topic lists they would not show.
+  expect(session.getHead().metadata).not.toHaveProperty('researchAreas');
+  expect(session.sseInstrumentation.exportLog().filter((e) => e.event.type === 'notice')).toHaveLength(0);
+  await session.sendMessage('What do we know?');
+  await manager.shutdown();
+  manager = new SessionManager({ getExecution: async () => undefined } as never, store);
+  manager.codingRunner = runner;
+  await (await manager.getOrResumeSession(id))!.sendMessage('And now?');
+  await vi.waitFor(() => expect(runs).toHaveLength(2));
+  for (const run of runs) expect(run).toMatchObject({ researchAreas, grantedDirectories: [dir, '/other'], access: 'workspace-write' });
+});
+
 test.each(['open', 'restored'])('PUT /:id/goal starts a Codex goal (%s session)', async (sessionState) => {
   const prompts: string[] = [];
   // A goal on a Codex chat starts a run whose work is the thread goal (no /goal text).

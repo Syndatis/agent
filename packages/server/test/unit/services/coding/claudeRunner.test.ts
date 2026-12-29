@@ -80,6 +80,17 @@ test("the user's rules go into Claude Code's system prompt, ahead of the knowled
   }
 });
 
+test('a chat on research areas has them in its prompt and may write in their folders, unless it is read-only', async () => {
+  const researchAreas = [{ id: 'k', name: 'Kernels', description: '', topics: ['tiles'], projects: [], sessions: [], directories: ['/work/a'], related: [] }];
+  for (const access of ['workspace-write', 'read-only'] as const) {
+    vi.mocked(query).mockReturnValue(stream([{ type: 'result', subtype: 'success', is_error: false, result: 'ok', num_turns: 1 }]) as never);
+    await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Go', access, researchAreas, grantedDirectories: ['/work/a', '/work/b'] }, vi.fn(), async () => false, new AbortController().signal);
+    const options = vi.mocked(query).mock.calls.at(-1)![0].options!;
+    expect((options.systemPrompt as { append: string }).append).toContain('<area id="k" name="Kernels">');
+    expect(options.additionalDirectories).toEqual(access === 'workspace-write' ? ['/work/a', '/work/b'] : undefined);
+  }
+});
+
 test('uses auto mode for new workspace tasks and retains the callback for escalations', async () => {
   const source = stream([{ type: 'result', subtype: 'error_during_execution', errors: ['Authentication required'] }]);
   vi.mocked(query).mockReturnValue(source as never);

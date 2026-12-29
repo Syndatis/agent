@@ -41,8 +41,8 @@ Website and user guide: <https://syndatis.github.io/agent/> (source in [website/
 - **Scheduled jobs.** A timer, or a hook that checks a command's result every few
   minutes, writes to a session or starts a chat ([docs/jobs.md](docs/jobs.md)).
 - **Research map.** A picture of the areas you work on, sized by sessions and topics,
-  with a written note on each; tick several and start a chat that has their context
-  and folders ([docs/research-map.md](docs/research-map.md)).
+  with a written note on each. Zoom in for an area's subgroups, tick any mix and open
+  a chat that has their context and folders, on the connection you choose ([docs/research-map.md](docs/research-map.md)).
 - **Connected instances.** Link several Syndatis Agent servers into an encrypted
   mesh: ask each other's knowledge bases, compare hardware and load, and run
   commands on another machine through its approvals and hardware queue

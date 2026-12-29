@@ -241,4 +241,10 @@ describe('a Codex run through the app-server', () => {
       '-c', 'model_reasoning_effort="high"', '-c', 'model="m1"',
     ]);
   });
+
+  it('lets a writable run write in the other folders it was granted', () => {
+    const run = { provider: 'codex', projectDirectory: dir, prompt: '', grantedDirectories: ['/work/a', '/work/"b'] } as CodingRun;
+    expect(codexAppServerArgs({ ...run, access: 'workspace-write' })).toContain('sandbox_workspace_write.writable_roots=["/work/a","/work/\\"b"]');
+    expect(codexAppServerArgs({ ...run, access: 'read-only' }).join(' ')).not.toContain('writable_roots');
+  });
 });

@@ -8,6 +8,9 @@
  *   asks once). Until then, and when there is no model, areas are the projects.
  * - Counts are always today's: a topic or session filed since the grouping is
  *   placed by its project and its words (`areas.ts`).
+ * - Opening an area, or zooming in on it, has the model divide it into subgroups
+ *   the first time. A subgroup's id is `<area>.<subgroup>`; it has a note and can
+ *   be chosen for a chat like an area, but is not divided further.
  * - An area's note is written from its entries, activity log and sessions the
  *   first time somebody opens it, and again when they ask.
  * Kept in `~/.synagent/research-map.json` (`SYNDATIS_RESEARCH_MAP_FILE`).
@@ -26,8 +29,8 @@ import type { WorkspaceActivity } from '@syndatis-agent/session-view';
 import type { CreateChatSessionParams } from '../../sessions/types.js';
 
 import {
-  areasByProject, GROUPING_PROMPT, groupingInput, parseGrouping, placeInAreas,
-  type AreaDefinition, type AreaEdge, type PlacedArea, type Placement, type SessionFact, type TopicFact,
+  areasByProject, GROUPING_PROMPT, groupingInput, parseGrouping, placeInAreas, SPLIT_PROMPT, splitInput,
+  type AreaDefinition, type AreaEdge, type GroupingInput, type PlacedArea, type Placement, type SessionFact, type TopicFact,
 } from './areas.js';
 import { researchChatPrompt, type ResearchAreaSnapshot } from './research-chat.js';
 
@@ -37,7 +40,10 @@ const NOTE_ENTRIES = 40;
 const NOTE_ENTRY_CHARS = 700;
 const NOTE_SESSIONS = 40;
 const MAX_NOTES_AT_ONCE = 2;
-const MAX_CHAT_AREAS = 12;
+const MAX_SPLITS_AT_ONCE = 2;
+/** An area with fewer topics and sessions than this is not worth dividing. */
+const SPLIT_FROM = 6;
+const MAX_CHAT_AREAS = 100;
 const MAX_DIRECTORIES = 12;
 /** A note counts as behind once this many entries and sessions came after it. */
 const NOTE_BEHIND = 5;
@@ -50,12 +56,20 @@ interface StoredNote {
   basis: number;
 }
 
+interface StoredSplit {
+  at: string;
+  connection: string;
+  groups: AreaDefinition[];
+}
+
 interface StoredMap {
   version: 1;
   generatedAt?: string;
   /** Who grouped it: the connection's name. */
   connection?: string;
   areas: AreaDefinition[];
+  /** Each divided area's subgroups; absent in a file written before there were any. */
+  splits?: Record<string, StoredSplit>;
   notes: Record<string, StoredNote>;
 }
 
@@ -74,6 +88,18 @@ export interface AreaSummary {
   writingNote: boolean;
 }
 
+/** An area on the map with the subgroups inside it. */
+export interface AreaNode extends AreaSummary {
+  subgroups: AreaSummary[];
+  subgroupEdges: AreaEdge[];
+  /** What is in the area but in none of its subgroups. */
+  loose: { topics: number; sessions: number };
+  splitting: boolean;
+  splitError?: string;
+  /** Large enough to divide, and an area rather than a project standing in for one. */
+  canSplit: boolean;
+}
+
 export interface ResearchMapView {
   /** `model`: grouped by one. `projects`: nobody has grouped it yet, or no model could. */
   source: 'model' | 'projects';
@@ -83,12 +109,14 @@ export interface ResearchMapView {
   /** Why the last grouping failed. */
   error?: string;
   knowledge: { available: boolean; error?: string };
-  areas: AreaSummary[];
+  areas: AreaNode[];
   edges: AreaEdge[];
   unplaced: { topics: number; sessions: number };
 }
 
 export interface AreaDetail extends AreaSummary {
+  /** The area this is a subgroup of. */
+  parent?: { id: string; name: string };
   topicList: TopicFact[];
   sessionList: Array<Omit<SessionFact, 'summary'> & { projectName: string }>;
   directories: string[];
@@ -102,6 +130,11 @@ export interface AreaDetail extends AreaSummary {
 export interface ResearchSessions {
   createChatSession(params: CreateChatSessionParams): Promise<string>;
 }
+
+/** An area or subgroup among its neighbours: the other areas, or the other subgroups. */
+interface Found { area: PlacedArea; among: Placement; parent?: PlacedArea }
+
+interface Placed { map: StoredMap; facts: Facts; placement: Placement; inside: Map<string, Placement>; source: ResearchMapView['source'] }
 
 type Knowledge = Pick<KnowledgeBase, 'liveMetadata' | 'query'>;
 
@@ -137,6 +170,10 @@ export class ResearchMap {
   private groupingError?: string;
   private readonly writing = new Map<string, Promise<void>>();
   private readonly noteErrors = new Map<string, string>();
+  private readonly splitting = new Map<string, Promise<void>>();
+  private readonly splitErrors = new Map<string, string>();
+  private splitsRunning = 0;
+  private readonly splitsWaiting: Array<() => void> = [];
 
   constructor(options: ResearchMapOptions) {
     this.sessions = options.sessions;
@@ -207,12 +244,29 @@ export class ResearchMap {
     return { at: Date.now(), topics: [...topics.values()], sessions, knowledge: { available: !!access.kb && !error, ...(error ? { error } : {}) } };
   }
 
-  private async placed(): Promise<{ map: StoredMap; facts: Facts; placement: Placement; source: ResearchMapView['source'] }> {
+  private async placed(): Promise<Placed> {
     const facts = await this.gather();
     const map = this.read();
     const grouped = map.areas.length > 0;
     const definitions = grouped ? map.areas : areasByProject(facts.topics, facts.sessions, getWorkspaceRegistry().listProjects({ includeArchived: true }));
-    return { map, facts, placement: placeInAreas(definitions, facts.topics, facts.sessions), source: grouped ? 'model' : 'projects' };
+    const placement = placeInAreas(definitions, facts.topics, facts.sessions);
+    const inside = new Map<string, Placement>();
+    for (const area of grouped ? placement.areas : []) {
+      const split = map.splits?.[area.definition.id];
+      if (split) inside.set(area.definition.id, placeInAreas(split.groups, area.topics, area.sessions, { wordsOnly: true }));
+    }
+    return { map, facts, placement, inside, source: grouped ? 'model' : 'projects' };
+  }
+
+  private find({ placement, inside }: Placed, id: string): Found {
+    const among = (list: Placement) => list.areas.find((candidate) => candidate.definition.id === id);
+    const top = among(placement);
+    if (top) return { area: top, among: placement };
+    const parent = placement.areas.find((candidate) => id.startsWith(`${candidate.definition.id}.`));
+    const group = parent && inside.get(parent.definition.id);
+    const area = group && among(group);
+    if (!parent || !group || !area) throw notFoundError(`No area '${id}' on the map.`);
+    return { area, among: group, parent };
   }
 
   private projectName(id: string): string {
@@ -235,28 +289,37 @@ export class ResearchMap {
   // ---- what the clients ask ----
 
   async view(): Promise<ResearchMapView> {
-    const { map, facts, placement, source } = await this.placed();
+    const { map, facts, placement, inside, source } = await this.placed();
     return {
       source, grouping: !!this.grouping, knowledge: facts.knowledge,
       ...(map.generatedAt ? { generatedAt: map.generatedAt } : {}), ...(map.connection ? { connection: map.connection } : {}),
       ...(this.groupingError ? { error: this.groupingError } : {}),
-      areas: placement.areas.map((area) => this.summary(area, map)), edges: placement.edges,
+      areas: placement.areas.map((area): AreaNode => {
+        const { id } = area.definition;
+        const within = inside.get(id);
+        const splitError = this.splitErrors.get(id);
+        return {
+          ...this.summary(area, map), subgroups: within?.areas.map((group) => this.summary(group, map)) ?? [], subgroupEdges: within?.edges ?? [],
+          loose: { topics: within?.unplacedTopics.length ?? 0, sessions: within?.unplacedSessions.length ?? 0 },
+          splitting: this.splitting.has(id), ...(splitError ? { splitError } : {}), canSplit: source === 'model' && area.topics.length + area.sessions.length >= SPLIT_FROM,
+        };
+      }), edges: placement.edges,
       unplaced: { topics: placement.unplacedTopics.length, sessions: placement.unplacedSessions.length },
     };
   }
 
   async area(id: string): Promise<AreaDetail> {
-    const { map, placement } = await this.placed();
-    const area = placement.areas.find((candidate) => candidate.definition.id === id);
-    if (!area) throw notFoundError(`No area '${id}' on the map.`);
+    const placed = await this.placed();
+    const { map } = placed;
+    const { area, among, parent } = this.find(placed, id);
     const note = map.notes[id];
     const error = this.noteErrors.get(id);
     return {
-      ...this.summary(area, map),
+      ...this.summary(area, map), ...(parent ? { parent: { id: parent.definition.id, name: parent.definition.name } } : {}),
       topicList: area.topics,
       sessionList: area.sessions.slice(0, 60).map(({ summary: _summary, ...session }) => ({ ...session, projectName: this.projectName(session.projectId) })),
       directories: directoriesOf([area]),
-      related: relatedOf(id, placement),
+      related: relatedOf(id, among),
       ...(note ? { noteText: note.text, noteConnection: note.connection } : {}),
       ...(error ? { noteError: error } : {}),
     };
@@ -278,37 +341,84 @@ export class ResearchMap {
     if (topics.length + sessions.length < 2) throw conflictError('There is too little on file to draw a map of.');
     const names = new Map(getWorkspaceRegistry().listProjects({ includeArchived: true }).map((project) => [project.id, project.name]));
     const input = groupingInput(topics, sessions, names, this.read().areas);
-    let areas: AreaDefinition[];
-    let answer = await this.model(GROUPING_PROMPT, input.prompt, this.stopping.signal);
-    try { areas = parseGrouping(answer.text, input); }
-    catch (err) {
-      answer = await this.model(GROUPING_PROMPT, `${input.prompt}\n\nYour last answer could not be used: ${message(err)} Answer again with the JSON object alone.`, this.stopping.signal);
-      areas = parseGrouping(answer.text, input);
-    }
+    const { found: areas, connection } = await this.askForGroups(GROUPING_PROMPT, input);
     // Read again: a note may have been written meanwhile. One whose area is gone goes with it.
     const map = this.read();
     const kept = new Set(areas.map((area) => area.id));
+    const splits = Object.fromEntries(Object.entries(map.splits ?? {}).filter(([id]) => kept.has(id)));
+    for (const split of Object.values(splits)) for (const group of split.groups) kept.add(group.id);
     this.write({
-      version: 1, generatedAt: new Date().toISOString(), connection: answer.connection, areas,
+      version: 1, generatedAt: new Date().toISOString(), connection, areas, splits,
       notes: Object.fromEntries(Object.entries(map.notes).filter(([id]) => kept.has(id))),
     });
+    for (const id of [...this.splitErrors.keys()]) if (!kept.has(id)) this.splitErrors.delete(id);
+  }
+
+  /** Have the model divide one area into subgroups, in the background; a few at a time, the rest in turn. */
+  async split(id: string): Promise<void> {
+    if (this.splitting.has(id)) return;
+    const placed = await this.placed();
+    const { area, parent } = this.find(placed, id);
+    if (parent) throw invalidInput('A subgroup is not divided further.');
+    if (placed.source !== 'model') throw conflictError('Group the map into areas first.');
+    if (area.topics.length + area.sessions.length < SPLIT_FROM) throw conflictError('There is too little in this area to divide.');
+    if (this.splitting.has(id)) return;
+    this.splitErrors.delete(id);
+    this.splitting.set(id, this.inTurn(() => this.divide(area))
+      .catch((err: unknown) => { this.splitErrors.set(id, message(err)); console.warn(`[research-map] subgroups of ${id}:`, message(err)); })
+      .finally(() => { this.splitting.delete(id); }));
+  }
+
+  private async inTurn(run: () => Promise<void>): Promise<void> {
+    if (this.splitsRunning >= MAX_SPLITS_AT_ONCE) await new Promise<void>((resolve) => { this.splitsWaiting.push(resolve); });
+    else this.splitsRunning += 1;
+    try { await run(); }
+    finally {
+      // The slot goes to the next in line, or is free again.
+      const next = this.splitsWaiting.shift();
+      if (next) next(); else this.splitsRunning -= 1;
+    }
+  }
+
+  private async divide(area: PlacedArea): Promise<void> {
+    const { id } = area.definition;
+    const input = splitInput(area, this.read().splits?.[id]?.groups ?? []);
+    const { found, connection } = await this.askForGroups(SPLIT_PROMPT, input);
+    const own = (group: string) => `${id}.${group}`;
+    const groups = found.map((group) => ({ ...group, id: own(group.id), related: group.related.map((link) => ({ ...link, id: own(link.id) })) }));
+    const map = this.read();
+    // The map may have been drawn afresh meanwhile, without this area.
+    if (!map.areas.some((candidate) => candidate.id === id)) return;
+    const kept = new Set(groups.map((group) => group.id));
+    this.write({
+      ...map, splits: { ...map.splits, [id]: { at: new Date().toISOString(), connection, groups } },
+      notes: Object.fromEntries(Object.entries(map.notes).filter(([note]) => !note.startsWith(`${id}.`) || kept.has(note))),
+    });
+  }
+
+  /** Ask for a grouping, once more after an answer that cannot be used. */
+  private async askForGroups(system: string, input: GroupingInput): Promise<{ found: AreaDefinition[]; connection: string }> {
+    const first = await this.model(system, input.prompt, this.stopping.signal);
+    try { return { found: parseGrouping(first.text, input), connection: first.connection }; }
+    catch (err) {
+      const second = await this.model(system, `${input.prompt}\n\nYour last answer could not be used: ${message(err)} Answer again with the JSON object alone.`, this.stopping.signal);
+      return { found: parseGrouping(second.text, input), connection: second.connection };
+    }
   }
 
   /** Have the model write an area's note, in the background. */
   async writeNote(id: string): Promise<void> {
     if (this.writing.has(id)) return;
-    const { placement } = await this.placed();
-    const area = placement.areas.find((candidate) => candidate.definition.id === id);
-    if (!area) throw notFoundError(`No area '${id}' on the map.`);
+    const found = this.find(await this.placed(), id);
     if (this.writing.has(id)) return;
     if (this.writing.size >= MAX_NOTES_AT_ONCE) throw conflictError('Other notes are being written; try again when one is done.');
     this.noteErrors.delete(id);
-    this.writing.set(id, this.composeNote(area, placement)
+    this.writing.set(id, this.composeNote(found)
       .catch((err: unknown) => { this.noteErrors.set(id, message(err)); console.warn(`[research-map] note on ${id}:`, message(err)); })
       .finally(() => { this.writing.delete(id); }));
   }
 
-  private async composeNote(area: PlacedArea, placement: Placement): Promise<void> {
+  private async composeNote({ area, among, parent }: Found): Promise<void> {
     const { definition } = area;
     const { kb } = await this.knowledge();
     const entries: string[] = [];
@@ -330,9 +440,10 @@ export class ResearchMap {
         }
       }
     }
-    const related = relatedOf(definition.id, placement);
+    const related = relatedOf(definition.id, among);
     const user = [
       `AREA: ${definition.name}`, definition.description,
+      ...(parent ? [`It is one line of work inside the area “${parent.definition.name}”; its neighbours below are the others.`] : []),
       `Topics: ${area.topics.slice(0, 60).map((topic) => `${topic.name} (${topic.entries})`).join(', ') || 'none'}`,
       '', 'NEIGHBOURING AREAS:', ...(related.length ? related.map((link) => `- ${link.name}${link.how ? `: ${link.how}` : ' (shares projects with it)'}`) : ['none']),
       '', `SESSIONS (${area.sessions.length}, newest first):`,
@@ -353,25 +464,24 @@ export class ResearchMap {
     const wanted = [...new Set(ids)];
     if (!wanted.length) throw invalidInput('Choose at least one area.');
     if (wanted.length > MAX_CHAT_AREAS) throw invalidInput(`Choose at most ${MAX_CHAT_AREAS} areas.`);
-    const { map, placement } = await this.placed();
-    const chosen = wanted.map((id) => {
-      const area = placement.areas.find((candidate) => candidate.definition.id === id);
-      if (!area) throw notFoundError(`No area '${id}' on the map.`);
-      return area;
-    });
-    const directories = directoriesOf(chosen);
-    const areas = chosen.map((area): ResearchAreaSnapshot => ({
+    const placed = await this.placed();
+    const { map, placement } = placed;
+    // A subgroup whose whole area was chosen too is in it already.
+    const chosen = wanted.map((id) => this.find(placed, id)).filter(({ parent }) => !parent || !wanted.includes(parent.definition.id));
+    const directories = directoriesOf(chosen.map(({ area }) => area));
+    const areas = chosen.map(({ area, among, parent }): ResearchAreaSnapshot => ({
       id: area.definition.id, name: area.definition.name, description: area.definition.description,
       topics: area.topics.map((topic) => topic.name), projects: area.projects.map((project) => project.id),
       sessions: area.sessions.slice(0, 100).map(({ id, title, updatedAt }) => ({ id, title, updatedAt })),
-      directories: directoriesOf([area]), related: relatedOf(area.definition.id, placement),
+      directories: directoriesOf([area]), related: [...relatedOf(area.definition.id, among), ...(parent ? relatedOf(parent.definition.id, placement) : [])],
+      ...(parent ? { within: { id: parent.definition.id, name: parent.definition.name } } : {}),
       ...(map.notes[area.definition.id] ? { note: map.notes[area.definition.id].text } : {}),
     }));
     // In the one project they are all of, else in General, whose chats read every project's sessions.
-    const projects = new Set(chosen.flatMap((area) => area.projects.map((project) => project.id)));
+    const projects = new Set(chosen.flatMap(({ area }) => area.projects.map((project) => project.id)));
     const projectId = projects.size === 1 ? [...projects][0] : GENERAL_PROJECT_ID;
     return this.sessions.createChatSession({
-      title: `Research: ${areas.map((area) => area.name).join(' + ')}`.slice(0, 200),
+      title: `Research: ${areas.slice(0, 4).map((area) => area.name).join(' + ')}${areas.length > 4 ? ` + ${areas.length - 4} more` : ''}`.slice(0, 200),
       projectId, allowAllSubagents: true, researchAreas: areas, grantedDirectories: directories,
       systemPrompt: researchChatPrompt(areas, directories),
       ...(directories[0] ? { projectDirectory: directories[0] } : {}), ...(options.connectionId ? { connectionId: options.connectionId } : {}),

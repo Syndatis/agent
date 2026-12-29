@@ -30,6 +30,7 @@ import { codingAgentInstructions, createCodingAgentTools } from './coding/delega
 import { createPersonaTools, LIST_PERSONAS_TOOL_NAME, personaInstructions } from './coding/persona-delegation.js';
 import { createFollowupTools, FOLLOWUP_TOOL_NAMES, getFollowupHost, type FollowupTarget } from './followup.js';
 import { nativePermissions } from './NativePermissions.js';
+import { createResearchTools, RESEARCH_TOOL_NAMES, type ResearchAreaSnapshot } from './research/research-chat.js';
 import { explainOutcomeRefusal } from './TodoService.js';
 
 export const KNOWLEDGE_MCP_PATH = '/api/mcp/knowledge';
@@ -42,7 +43,7 @@ const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read',
   DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list', LIST_PERSONAS_TOOL_NAME, JOB_LIST_TOOL_NAME,
-  ...FOLLOWUP_TOOL_NAMES, ...MESH_READ_TOOL_NAMES,
+  ...FOLLOWUP_TOOL_NAMES, ...RESEARCH_TOOL_NAMES, ...MESH_READ_TOOL_NAMES,
 ]);
 /**
  * The bridge's own tools that write files. They are native tools where a native
@@ -58,7 +59,7 @@ const NATIVE_WRITE_TOOLS = new Set([
   MESH_RUN_TOOL_NAME,
 ]);
 /** Claude Code exposes these tools even when its tool search is unavailable. */
-const ALWAYS_LOADED_TOOLS = new Set<string>([...TODO_TOOL_NAMES, 'skill_list', 'skill_read', 'skill_use', ...FOLLOWUP_TOOL_NAMES]);
+const ALWAYS_LOADED_TOOLS = new Set<string>([...TODO_TOOL_NAMES, 'skill_list', 'skill_read', 'skill_use', ...FOLLOWUP_TOOL_NAMES, ...RESEARCH_TOOL_NAMES]);
 /**
  * The longest answer the bridge sends. Claude Code refuses a tool answer past
  * its token limit outright ("exceeds maximum allowed tokens"), so the agent
@@ -102,6 +103,8 @@ export interface KnowledgeMcpContext extends WorkspaceScope {
   todo?: TodoRun;
   /** When this run is a followup chat, the previous session whose history tools are exposed. */
   followupOf?: FollowupTarget;
+  /** When this chat was opened on areas of the research map: the areas its reading tools cover. */
+  researchAreas?: ResearchAreaSnapshot[];
   /** What ends this chat's goal, when the server keeps it (sessions/coding-goal.ts). */
   goalTools?: Tool[];
 }
@@ -226,6 +229,8 @@ export class KnowledgeMcpBridge {
       ...(getMeshProvider()?.active() ? createMeshTools({ write: !grant.context.readOnly }) : []),
       // ...and reads the previous session's status and full event log when this is a followup chat.
       ...(grant.context.followupOf && getFollowupHost() ? createFollowupTools(getFollowupHost()!, grant.context.followupOf.id) : []),
+      // ...and reads the areas of the research map it was opened on, whatever project they are filed under.
+      ...(grant.context.researchAreas?.length ? createResearchTools(grant.context.researchAreas) : []),
       ...(grant.context.goalTools ?? []),
     ];
     const tools = isAgentProvider(grant.context.provider) ? withoutCliDuplicates(candidates) : candidates;

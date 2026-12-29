@@ -22,6 +22,7 @@ import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
 import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRun, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import type { FollowupTarget } from '../services/followup.js';
 import { nativePermissions } from '../services/NativePermissions.js';
+import type { ResearchAreaSnapshot } from '../services/research/research-chat.js';
 import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { storedTimeMs } from '../services/sqlite-time.js';
 import { codingTodoRun } from '../services/TodoService.js';
@@ -139,6 +140,10 @@ export type StoredCodingParams = CodingSessionParams & {
   codingDepth?: number;
   /** Previous session metadata when this coding chat is a followup. */
   followupOf?: FollowupTarget;
+  /** The areas of the research map this chat was opened on (services/research/research-chat.ts). */
+  researchAreas?: ResearchAreaSnapshot[];
+  /** Folders a writable run may write in besides its own. */
+  grantedDirectories?: string[];
 };
 
 export class CodingSession extends Session {
@@ -261,12 +266,14 @@ export class CodingSession extends Session {
   }
 
   override getHead(): SessionSnapshot {
+    // The areas are for the agent: whole topic and session lists, which no client reads.
+    const { researchAreas: _areas, ...params } = this.params;
     return {
       id: this.id, type: 'chat', title: this.params.title ?? untitledCodingChat(this.params.provider),
       status: this.status, createdAt: this.createdAt.toISOString(), updatedAt: this._updatedAt.toISOString(),
       error: this.error,
       metadata: {
-        ...this.params, externalProvider: this.params.provider, providerSessionId: this.providerSessionId,
+        ...params, externalProvider: this.params.provider, providerSessionId: this.providerSessionId,
         hasEventLog: this.sseInstrumentation.bufferStats().events > 0, messageCount: this.messages.length,
         ...(this._goal ? { goal: this._goal } : {}),
       },
