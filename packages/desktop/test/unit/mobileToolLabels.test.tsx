@@ -7,7 +7,7 @@
 import { applyEvent, initialState, type ViewState } from '@syndatis-agent/session-view';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TodoTitlesContext } from '../../src/components/todoTitles';
 import { EntryRow } from '../../src/mobile/MobileTranscript';
@@ -35,5 +35,16 @@ describe('phone tool rows', () => {
     );
     fireEvent.click(screen.getByTestId('m-tools-pill'));
     expect(screen.getByText('TODO (refused): Rewrite the parser → finished')).toBeTruthy();
+  });
+
+  it('show the card of a workflow the chat started, without opening the calls', () => {
+    const state = replay([
+      { type: 'tool_call', data: { id: 't1', name: 'run_workflow', arguments: { workflow: 'security-auditor' } } },
+      { type: 'tool_result', data: { id: 't1', name: 'run_workflow', result: JSON.stringify({ sessionId: 'sess_run', status: 'running' }) } },
+    ]);
+    const open = vi.fn();
+    render(<EntryRow entry={state.entries.find((e) => e.kind === 'assistant')!} options={{ showReasoning: false, onOpenSession: open }} />);
+    fireEvent.click(screen.getByRole('link', { name: 'Open session: security-auditor' }));
+    expect(open).toHaveBeenCalledWith('sess_run');
   });
 });

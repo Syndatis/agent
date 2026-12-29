@@ -25,6 +25,7 @@ import { senderLabel,
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { MessageTextBlock } from '../components/Message';
+import SessionLaunchNotice from '../components/SessionLaunchNotice';
 import { TodoTitlesContext } from '../components/todoTitles';
 import { anyStreaming, buildTree, groupTally, nodeKey, type TreeNode as Node } from '../components/transcript-tree-model';
 import { useRunSteps } from '../hooks/useRunSteps';
@@ -37,6 +38,8 @@ export interface TranscriptOptions {
   showReasoning: boolean;
   /** For what a row loads on demand: a closed subagent run, a cut tool result. */
   sessionId?: string;
+  /** Opens a session this one started, from its card. */
+  onOpenSession?: (id: string) => void;
 }
 
 // ---- one entry -----------------------------------------------------
@@ -209,6 +212,7 @@ const AssistantRow: React.FC<{ entry: Extract<Entry, { kind: 'assistant' }>; opt
               ))}
             </div>
           )}
+          {entry.tools.map((t) => <SessionLaunchNotice key={t.id} call={t} onOpenSession={options.onOpenSession} />)}
         </>
       )}
       {text ? <MessageTextBlock text={text} /> : null}
