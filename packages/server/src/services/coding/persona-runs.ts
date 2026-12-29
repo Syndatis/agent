@@ -107,12 +107,12 @@ export class PersonaRuns implements PersonaDelegator {
       if (!isTextConnection(connection)) {
         return { ok: false, error: `Connection '${connection.name || connection.id}' runs a coding CLI, not a model: a persona needs a native connection (list_personas names them).` };
       }
-      if (!isConnectionActive(connection)) return { ok: false, error: `Connection '${connection.name || connection.id}' is deactivated.` };
+      if (!(await ConnectionService.canRun(connection))) return { ok: false, error: `Connection '${connection.name || connection.id}' is deactivated.` };
     } else {
       const ownId = persona.connectionId?.trim() || (await ConnectionService.getDefaultExecutorConnectionId().catch(() => undefined));
       connection = ownId ? ((await ConnectionService.getConnection(ownId).catch(() => null)) as ConnectionConfig | null) : null;
       // A persona pinned to a deactivated or CLI connection runs on the default one, as run_subagent does.
-      if (connection && (!isConnectionActive(connection) || !isTextConnection(connection))) {
+      if (connection && (!isTextConnection(connection) || !(await ConnectionService.canRun(connection)))) {
         const fallbackId = await ConnectionService.getDefaultExecutorConnectionId().catch(() => undefined);
         connection = fallbackId ? ((await ConnectionService.getConnection(fallbackId).catch(() => null)) as ConnectionConfig | null) : null;
       }

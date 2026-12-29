@@ -126,7 +126,7 @@ export async function generateChatTitle(
     id = await ConnectionService.getDefaultExecutorConnectionId();
     connection = id ? await ConnectionService.getConnection(id) : null;
   }
-  if (!connection || connection.active === false) return null;
+  if (!connection || !(await ConnectionService.canRun(connection))) return null;
 
   const sample = sampleForTitle(messages, systemPrompt);
   if (!sample) return null;

@@ -1,10 +1,11 @@
 import AnthropicLLMExecutor from '../classes/AnthropicLLMExecutor.js';
-import BaseLLMExecutor from '../classes/BaseLLMExecutor.js';
+import BaseLLMExecutor, { type FailoverSource } from '../classes/BaseLLMExecutor.js';
 import GeminiLLMExecutor from '../classes/GeminiLLMExecutor.js';
 import type { LLMExecutor } from '../classes/LLMExecutor.js';
 import MistralLLMExecutor from '../classes/MistralLLMExecutor.js';
 import OpenAILLMExecutor, { PLACEHOLDER_API_KEY } from '../classes/OpenAILLMExecutor.js';
 import OpenAIResponsesLLMExecutor from '../classes/OpenAIResponsesLLMExecutor.js';
+import { forgetOutages } from '../lib/connection-outages.js';
 import { applyReasoningEffort } from '../lib/reasoning-effort.js';
 import type {
   ConnectionConfig,
@@ -45,13 +46,13 @@ export class ConnectionInactiveError extends Error {
 
 /**
  * The refusal for a session whose connection the user has deactivated, or
- * undefined when it is active, unknown or unreadable: a chat on it is still
- * opened, and only its turns refuse.
+ * undefined when it can run (itself or on its fallback), is unknown or
+ * unreadable: a chat on it is still opened, and only its turns refuse.
  */
 export async function inactiveConnectionError(connectionId: string | undefined): Promise<ConnectionInactiveError | undefined> {
   if (!connectionId) return undefined;
   const connection = await ConnectionService.getConnection(connectionId).catch(() => null);
-  return connection && !isConnectionActive(connection) ? new ConnectionInactiveError(connection) : undefined;
+  return connection && !(await ConnectionService.canRun(connection)) ? new ConnectionInactiveError(connection) : undefined;
 }
 
 export class AgentConnectionError extends Error {
@@ -136,6 +137,8 @@ export class ConnectionService {
       if (!validation.isValid) {
         throw invalidInput(`Connection validation failed: ${validation.errors.join(', ')}`);
       }
+
+      await this.checkFallback(config);
 
       // Check if connection ID already exists
       const existingConfig = await this.getConnection(config.id);
@@ -241,12 +244,16 @@ export class ConnectionService {
         throw invalidInput(`Connection validation failed: ${validation.errors.join(', ')}`);
       }
 
+      // Only a new choice is checked: one whose connection was deleted since must not block other edits.
+      if (mergedConfig.fallbackConnectionId !== existingConfig.fallbackConnectionId) await this.checkFallback(mergedConfig);
+
       // Re-probe modalities when something that could change the answer moved
       // (provider/model/endpoint/key), or when it was never probed.
       const updatedConfig = await this.attachProbedModalities(mergedConfig, existingConfig);
 
       // Save the updated configuration
       await FileService.saveConnectionConfig(connectionId, updatedConfig);
+      forgetOutages(connectionId);
 
       return updatedConfig;
     } catch (error) {
@@ -265,6 +272,7 @@ export class ConnectionService {
     const { active: _previous, ...rest } = existing;
     const next: ConnectionConfig = active ? rest : { ...rest, active: false };
     await FileService.saveConnectionConfig(connectionId, next);
+    forgetOutages(connectionId);
     return next;
   }
 
@@ -349,6 +357,16 @@ export class ConnectionService {
         errors.push("wireApi must be 'chat' or 'responses'");
       }
 
+      if (connectionConfig.fallbackConnectionId !== undefined) {
+        if (typeof connectionConfig.fallbackConnectionId !== 'string' || !isConfigId(connectionConfig.fallbackConnectionId)) {
+          errors.push('fallbackConnectionId must be a connection id');
+        } else if (connectionConfig.fallbackConnectionId === connectionConfig.id) {
+          errors.push('A connection cannot be its own fallback');
+        } else if (!isTextConnection(connectionConfig)) {
+          errors.push('Only a text connection can have a fallback');
+        }
+      }
+
       // Validate retry policy if provided
       if (connectionConfig.retryPolicy) {
         const retryPolicy = connectionConfig.retryPolicy;
@@ -429,7 +447,7 @@ export class ConnectionService {
 
     let executor: LLMExecutor;
     try {
-      executor = await this.createExecutor(config);
+      executor = await this.createExecutor(config, { failover: false });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return { success: false, error: `Could not initialise the ${config.provider} client: ${message}` };
@@ -568,7 +586,7 @@ export class ConnectionService {
     const PROBE_TIMEOUT_MS = 15000;
     let executor: LLMExecutor;
     try {
-      executor = await this.createExecutor({ ...config, modalities: undefined });
+      executor = await this.createExecutor({ ...config, modalities: undefined }, { failover: false });
     } catch {
       return undefined;
     }
@@ -636,6 +654,53 @@ export class ConnectionService {
   // UTILITY METHODS
   // ===============================================================================================
 
+  /** Whether something can run on this connection: it is active, or its fallback can stand in for it. */
+  static async canRun(connection: ConnectionConfig | null | undefined): Promise<boolean> {
+    return !!connection && (isConnectionActive(connection) || !!(await this.usableFallback(connection)));
+  }
+
+  /** The first active connection along the fallbacks of this one, or null. `seen` ones are left out. */
+  static async usableFallback(connection: ConnectionConfig, seen: readonly string[] = [connection.id]): Promise<ConnectionConfig | null> {
+    if (!isTextConnection(connection)) return null;
+    const visited = new Set(seen);
+    let next = connection.fallbackConnectionId;
+    while (next && !visited.has(next)) {
+      visited.add(next);
+      const candidate = await this.getConnection(next).catch(() => null);
+      if (!candidate || !isTextConnection(candidate)) return null;
+      if (isConnectionActive(candidate)) return candidate;
+      next = candidate.fallbackConnectionId;
+    }
+    return null;
+  }
+
+  /** The connections are read again each time, so a fallback set while a chat is failing helps that chat. */
+  private static failoverOf(connection: ConnectionConfig, seen: string[], sessionId: string | undefined): FailoverSource {
+    return {
+      id: connection.id,
+      name: connection.name || connection.id,
+      route: async () => {
+        const saved = (await this.getConnection(connection.id).catch(() => null)) ?? connection;
+        const next = await this.usableFallback(saved, seen);
+        if (!next) return null;
+        return {
+          inactive: !isConnectionActive(saved),
+          name: next.name || next.id,
+          version: JSON.stringify(next),
+          build: async () => (await this.createExecutor(next, { sessionId, failover: { seen: [...seen, next.id] } })) as BaseLLMExecutor,
+        };
+      },
+    };
+  }
+
+  /** The fallback a connection names must be one it can use: another text connection on file. */
+  private static async checkFallback(config: ConnectionConfig): Promise<void> {
+    if (!config.fallbackConnectionId) return;
+    const fallback = await this.getConnection(config.fallbackConnectionId).catch(() => null);
+    if (!fallback) throw invalidInput(`The fallback connection '${config.fallbackConnectionId}' does not exist.`);
+    if (!isTextConnection(fallback)) throw invalidInput(`“${fallback.name}” is not a text connection, so it cannot be a fallback.`);
+  }
+
   /**
    * Create LLMExecutor instance for a specific connection
    * @param connectionConfig - Connection configuration
@@ -655,11 +720,18 @@ export class ConnectionService {
        * still opened (to be moved elsewhere); its turns refuse instead.
        */
       allowInactive?: boolean;
+      /**
+       * `false`: this connection only, as a test of it needs. Otherwise its
+       * fallback answers while it cannot; `seen` lists the connections already
+       * in the chain, so two that name each other do not loop.
+       */
+      failover?: false | { seen: string[] };
     },
   ): Promise<LLMExecutor> {
     connectionConfig = withCurrentProvider(connectionConfig);
     if (isAgentProvider(connectionConfig.provider)) throw new AgentConnectionError(connectionConfig);
-    if (!options?.allowInactive && !isConnectionActive(connectionConfig)) throw new ConnectionInactiveError(connectionConfig);
+    const usable = options?.failover === false ? isConnectionActive(connectionConfig) : await this.canRun(connectionConfig);
+    if (!options?.allowInactive && !usable) throw new ConnectionInactiveError(connectionConfig);
     try {
       const provider = connectionConfig.provider.toLowerCase();
 
@@ -728,6 +800,9 @@ export class ConnectionService {
       executor.setRetryPolicy?.(connectionConfig.retryPolicy ?? this.DEFAULT_RETRY_POLICY);
       if (executor instanceof BaseLLMExecutor) {
         executor.setStreamStallTimeout(connectionConfig.timeout, connectionConfig.stallTimeout);
+        if (options?.failover !== false && connectionConfig.id) {
+          executor.setFailover(this.failoverOf(connectionConfig, options?.failover?.seen ?? [connectionConfig.id], options?.sessionId));
+        }
       }
 
       // Apply a user-declared context window when present. Without it the
@@ -863,7 +938,7 @@ export class ConnectionService {
     const usable = async (id: string | undefined) => {
       if (!id) return false;
       const connection = await this.getConnection(id);
-      return !!connection && isConnectionActive(connection) && isTextConnection(connection);
+      return !!connection && isTextConnection(connection) && await this.canRun(connection);
     };
     const candidates: Array<[string | undefined, NativeDefaultSource]> = [
       [chosenId ?? undefined, 'native'],
@@ -902,7 +977,7 @@ export class ConnectionService {
     const id = this.getDefaultSecondaryConnectionId();
     if (!id) return undefined;
     const connection = await this.getConnection(id);
-    if (!connection || !isConnectionActive(connection) || !isTextConnection(connection)) return undefined;
+    if (!connection || !isTextConnection(connection) || !(await this.canRun(connection))) return undefined;
     return connection.id;
   }
 
@@ -965,6 +1040,9 @@ export class ConnectionService {
       }
 
       const config = parsedConfig as ConnectionConfig;
+
+      // The fallback it names may not have come with it.
+      if (config.fallbackConnectionId && !(await this.getConnection(config.fallbackConnectionId).catch(() => null))) delete config.fallbackConnectionId;
 
       // Check if connection ID already exists
       const existingConfig = await this.getConnection(config.id);

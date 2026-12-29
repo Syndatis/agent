@@ -52,6 +52,26 @@ export function isTransientProviderError(error: unknown): boolean {
   );
 }
 
+/** Out of credit, in the words of providers that answer it with any 4xx (Anthropic: a 400). */
+const OUT_OF_CREDIT = /insufficient[ _](?:balance|credits?|funds|quota)|credit balance|out of credits?|payment required|exceeded your (?:current |monthly )?quota/i;
+
+/**
+ * Whether a failed request says the connection cannot serve now, so another
+ * one should: no answer, a server error, a rate limit, no credit, a refused
+ * key, a model that is not there. A refusal of the request itself (its shape,
+ * its length, its content) is not one: another connection gets the same request.
+ */
+export function isConnectionUnavailable(error: unknown): boolean {
+  const message = String((error as ErrorLike)?.message ?? error ?? '');
+  if (isContextOverflowMessage(message)) return false;
+  if (OUT_OF_CREDIT.test(message)) return true;
+  const status = statusOf(error);
+  if (status === 403) return !/moderation|flagged|content policy|safety/i.test(message);
+  return status === 401 || status === 402 || status === 404 || isTransientProviderError(error)
+    // A connection dropped in the middle of a reply has no status.
+    || (!(status >= 400) && isConnectionFailureMessage(message));
+}
+
 const CONNECTION_CODES = [
   'econnrefused', 'econnreset', 'etimedout', 'enotfound', 'eai_again',
   'econnaborted', 'epipe', 'enetunreach', 'ehostunreach', 'enetdown',

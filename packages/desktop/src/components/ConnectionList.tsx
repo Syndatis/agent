@@ -184,6 +184,11 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                             : connection.model}
                         </span>
                       )}
+                      {connection.fallbackConnectionId && (
+                        <span className={styles.modelInfo}>
+                          Fallback: {connections.find((c) => c.id === connection.fallbackConnectionId)?.name ?? `${connection.fallbackConnectionId} (not found)`}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>

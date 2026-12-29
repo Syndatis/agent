@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
 import { backoffDelay, sleep } from '../lib/backoff.js';
+import { endOutage, isOut, noteOutageUse, outageKey, reportOutage } from '../lib/connection-outages.js';
 import { isLocalEndpoint } from '../lib/endpoint-locality.js';
 import { convertToMarkdown } from '../lib/fileConverter.js';
 import { appendHistory, type ArchivedRange } from '../lib/history-archive.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
 import { InstrumentationEventType } from '../lib/instrumentation.js';
-import { isContextOverflowMessage, isRateLimitError, isTransientProviderError, parseContextOverflowSizes } from '../lib/provider-errors.js';
+import { isConnectionUnavailable, isContextOverflowMessage, isRateLimitError, isTransientProviderError, parseContextOverflowSizes } from '../lib/provider-errors.js';
 import { getSessionContext } from '../lib/session-context.js';
 import { COMPACTION_SUMMARY_PREFIX, isCompactionSummary, TikTokenService } from "../lib/token-counting/TikTokenService.js";
 import {
@@ -64,6 +65,25 @@ export interface SendOptions {
     waitOutRateLimits?: boolean;
     /** Jitter range for the backoff (default ×0.5–1.5). */
     jitter?: readonly [number, number];
+}
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** What an executor knows of its connection's fallback; `ConnectionService.createExecutor` supplies it. */
+export interface FailoverSource {
+    id: string;
+    name: string;
+    /** The fallback as the connections are saved now, or null when none can be used. */
+    route(): Promise<FailoverRoute | null>;
+}
+
+export interface FailoverRoute {
+    /** The user deactivated the connection: only the fallback answers, and nothing tests it. */
+    inactive: boolean;
+    name: string;
+    /** Changes when the fallback or its settings do. */
+    version: string;
+    build(): Promise<BaseLLMExecutor>;
 }
 
 /**
@@ -748,6 +768,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                     options.afterCompaction?.();
                     continue;
                 }
+                // Its fallback answers sooner than a retry would.
+                if (this.failFast && isConnectionUnavailable(error)) throw error;
                 const rateLimited = options.waitOutRateLimits === true && isRateLimitError(error);
                 const policy = this.retryPolicy;
                 const allowed = rateLimited ? Math.max(policy.maxRetries, RATE_LIMIT_POLICY.maxRetries) : policy.maxRetries;
@@ -773,6 +795,189 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 this.pendingPrefill = null;
             }
         }
+    }
+
+    private failover: FailoverSource | null = null;
+    /** The fallback's executor, kept while the fallback and its settings stay the same. */
+    private fallback: { version: string; executor: BaseLLMExecutor } | null = null;
+    /** Name of the fallback answering this conversation, once the user has been told. */
+    private answeredBy: string | null = null;
+    /** Set for a request whose failure a fallback takes over: no retries here. */
+    private failFast = false;
+
+    setFailover(source: FailoverSource | null): void {
+        this.failover = source;
+    }
+
+    /**
+     * One request for the next assistant turn, from the history as it stands:
+     * retried, read into a Response, not recorded. Each provider implements it.
+     */
+    protected async sendRequest(_chunkHandler: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
+        throw new Error(`${this.getName()} does not implement single requests.`);
+    }
+
+    /**
+     * The next assistant turn, from this connection or, while it is out, from
+     * its fallback. Only the request moves: the history, the tools, the loop
+     * guards and Stop stay with this executor. `first` is the request when the
+     * caller has already built its payload.
+     */
+    protected async nextReply(
+        chunkHandler: ((chunk: StreamingChunk) => void) | null,
+        first: (chunkHandler: ((chunk: StreamingChunk) => void) | null) => Promise<Response> = (handler) => this.sendRequest(handler),
+    ): Promise<Response> {
+        if (!this.failover) return first(chunkHandler);
+        const stream = chunkHandler ? this.resettableHandler(chunkHandler) : null;
+        const handler = stream?.handler ?? null;
+        let request = first;
+        return this.withFailover({
+            send: async (failFast) => {
+                this.failFast = failFast;
+                try {
+                    return await request(handler);
+                } finally {
+                    this.failFast = false;
+                    // The fallback may compact the history: a later attempt builds its payload anew.
+                    request = (next) => this.sendRequest(next);
+                }
+            },
+            hand: (fallback) => fallback.replyFor(this, handler),
+            reset: () => stream?.reset(),
+            stopped: () => this.isInterrupted,
+            announce: true,
+        });
+    }
+
+    /**
+     * Ask this connection, and its fallback once this one fails. After that the
+     * fallback is asked straight away until a background test finds this
+     * connection answering (lib/connection-outages). When the fallback fails as
+     * well, this connection gets the request with its usual retries.
+     */
+    private async withFailover<T>(ask: {
+        send: (failFast: boolean) => Promise<T>;
+        hand: (fallback: BaseLLMExecutor) => Promise<T>;
+        reset?: () => void;
+        stopped: () => boolean;
+        announce?: boolean;
+    }): Promise<T> {
+        const source = this.failover;
+        const route = await source?.route().catch(() => null);
+        if (!source || !route) return ask.send(false);
+        const key = outageKey(source.id, this.getModel());
+        const probe = (signal: AbortSignal) => this.oneShot('This is an automated connectivity check.', 'Reply with just the word: OK', 512, signal);
+        const answered = () => {
+            if (ask.announce && this.answeredBy) this.notice('connection_restored', `"${source.name}" answers again and is back in use.`);
+            if (ask.announce) this.answeredBy = null;
+        };
+
+        let cause: unknown;
+        if (!route.inactive && !isOut(key)) {
+            try {
+                const reply = await ask.send(true);
+                answered();
+                return reply;
+            } catch (error) {
+                if (ask.stopped() || !isConnectionUnavailable(error)) throw error;
+                cause = error;
+                reportOutage(key, probe);
+            }
+        } else if (!route.inactive) {
+            noteOutageUse(key, probe);
+        }
+
+        ask.reset?.();
+        try {
+            if (this.fallback?.version !== route.version) this.fallback = { version: route.version, executor: await route.build() };
+            if (ask.announce && this.answeredBy !== route.name) {
+                this.answeredBy = route.name;
+                const why = cause ? ` (${errorText(cause).replace(/\s+/g, ' ').slice(0, 200)})` : '';
+                this.notice('connection_fallback', route.inactive
+                    ? `"${source.name}" is deactivated: its fallback "${route.name}" answers.`
+                    : `"${source.name}" is not available${why}: its fallback "${route.name}" answers until it is back.`);
+            }
+            return await ask.hand(this.fallback.executor);
+        } catch (fallbackError) {
+            if (route.inactive || ask.stopped()) throw fallbackError;
+            ask.reset?.();
+            try {
+                const reply = await ask.send(false);
+                endOutage(key);
+                answered();
+                return reply;
+            } catch (error) {
+                if (ask.stopped() || !isConnectionUnavailable(error)) throw error;
+                const { status, code, type } = (error ?? {}) as { status?: unknown; code?: unknown; type?: unknown };
+                throw Object.assign(
+                    new Error(`${errorText(error)} (its fallback "${route.name}" failed too: ${errorText(fallbackError)})`, { cause: error }),
+                    { ...(status !== undefined ? { status } : {}), ...(code !== undefined ? { code } : {}), ...(type !== undefined ? { type } : {}) },
+                );
+            }
+        }
+    }
+
+    /** The turn of the executor last answered for, which bounds this one's compaction attempts. */
+    private servedTurn: TurnState | null = null;
+
+    /**
+     * Answer one request of another executor, whose connection is out: on its
+     * history, prompt and tools, with this connection's model and settings. A
+     * history too long for this window is compacted, in the owner's too.
+     */
+    private async replyFor(owner: BaseLLMExecutor, chunkHandler: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
+        const original = new Map<Message, Message>();
+        const view = owner.messages.map((message) => {
+            const fitted = this.fitted(message);
+            if (fitted !== message) original.set(fitted, message);
+            return fitted;
+        });
+        this.messages = view;
+        this.tools = owner.tools;
+        this.systemPrompt = owner.systemPrompt;
+        this.structuredOutput = owner.structuredOutput;
+        this.alternateToolProvider = owner.alternateToolProvider;
+        this.instrumentation = owner.instrumentation;
+        this.historyArchivePath = owner.historyArchiveFile();
+        // One controller, so the owner's Stop reaches this request.
+        owner.getAbortSignal();
+        this.abortController = owner.abortController;
+        if (this.servedTurn !== owner.turnState) {
+            this.servedTurn = owner.turnState;
+            this.turnState = BaseLLMExecutor.freshTurnState();
+        }
+        try {
+            await this.compactBeforeFollowUp();
+            const { rawApiResponse, providerReasoning: _sealed, ...reply } = await this.nextReply(chunkHandler);
+            await this.updateTokenUsageFromApiResponse(rawApiResponse);
+            if (this.currentUsage) owner.currentUsage = this.currentUsage;
+            return reply;
+        } finally {
+            if (this.messages !== view) {
+                const compacted = this.messages.map((message) => original.get(message) ?? message);
+                owner.keepTurnStart(owner.messages, compacted);
+                owner.messages = compacted;
+            }
+            // The estimate was of a request this connection answered, not the owner's.
+            owner.lastPromptEstimateTokens = null;
+            this.messages = [];
+            this.instrumentation = null;
+            this.abortController = null;
+        }
+    }
+
+    /** A message as this connection can take it: without media its model refuses, or reasoning only its author can open. */
+    private fitted(message: Message): Message {
+        const { images, audio, providerReasoning } = message as { images?: unknown[]; audio?: unknown[]; providerReasoning?: unknown };
+        const noImages = !!images?.length && this.modalities?.image === false;
+        const noAudio = !!audio?.length && this.modalities?.audio === false;
+        if (!noImages && !noAudio && providerReasoning === undefined) return message;
+        const copy = { ...message } as Record<string, unknown>;
+        delete copy.providerReasoning;
+        if (noImages) delete copy.images;
+        if (noAudio) delete copy.audio;
+        if (noImages || noAudio) copy.content = `${copy.content ?? ''}\n[An attachment is left out: this model cannot read it.]`;
+        return copy as unknown as Message;
     }
 
     /**
@@ -2986,9 +3191,19 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * user message, outside the conversation (its history, tools and
      * instrumentation are untouched). For small judgements made on the side,
      * like a compaction summary or which guidelines fit a delegation.
-     * Undefined when the provider has none.
+     * Undefined when the provider has none. While the connection is out, its
+     * fallback answers.
      */
-    async requestOneShot(_system: string, _user: string, _maxTokens = 2000, _signal?: AbortSignal): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
+        return this.withFailover({
+            send: () => this.oneShot(system, user, maxTokens, signal),
+            hand: (fallback) => fallback.requestOneShot(system, user, maxTokens, signal),
+            stopped: () => signal?.aborted === true,
+        });
+    }
+
+    /** The provider's own one-shot request, on this connection only. */
+    protected async oneShot(_system: string, _user: string, _maxTokens: number, _signal?: AbortSignal): Promise<string | undefined> {
         return undefined;
     }
 

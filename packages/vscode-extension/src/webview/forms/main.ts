@@ -181,6 +181,13 @@ function fieldsFor(k: FormKind): Field[] {
           type: 'number',
           hint: 'How long a streaming answer may send nothing before the request is aborted and retried. Empty derives it from the timeout; the first token gets 5× this locally, 2× hosted.',
         },
+        {
+          key: 'fallbackConnectionId',
+          label: 'Fallback connection',
+          type: 'select',
+          options: context.connections.filter((c) => c.id !== value.id && context.providers.includes(c.provider)).map((c) => c.id),
+          hint: 'Answers when this connection fails or is deactivated. This one is tested in the background and takes over again once it answers.',
+        },
         // Read-only: the probed input modalities stored on the connection.
         // The text is computed at render time from `value.modalities`.
         { key: '__modalities', label: 'Input modalities', type: 'info' },
@@ -427,7 +434,7 @@ function describeOption(key: string, option: string): string {
   if (key === 'wireApi') return WIRE_API_LABELS[option] ?? option;
   // The servers it covers are named, so a user looking for Ollama finds it.
   if (key === 'provider' && option === 'openai-compatible') return `${option} (${OPENAI_COMPATIBLE_PRESETS.map((p) => p.label).join(', ')}, …)`;
-  if (key !== 'connectionId') return option;
+  if (key !== 'connectionId' && key !== 'fallbackConnectionId') return option;
   const conn = context.connections.find((c) => c.id === option);
   if (!conn) return option;
   return `${conn.name} (${[conn.provider, conn.model].filter(Boolean).join(' · ')})`;

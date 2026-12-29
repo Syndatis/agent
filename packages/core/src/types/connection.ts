@@ -159,6 +159,13 @@ export interface ConnectionConfig {
    * its settings, and the chats that ran on it, stay. Absent means active.
    */
   active?: boolean;
+  /**
+   * The text connection that answers while this one cannot (it does not
+   * respond, is out of credit, refuses the key, or is deactivated). This one is
+   * tested in the background and takes over again once it answers. The
+   * fallback may have a fallback of its own.
+   */
+  fallbackConnectionId?: string;
   /** Retry policy for handling connection failures */
   retryPolicy?: RetryPolicy;
   /** Additional provider-specific settings and metadata */

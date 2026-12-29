@@ -198,7 +198,16 @@ LM Studio, Ollama, OpenRouter, Chutes or a server of your own (llama.cpp's
 `llama-server`, vLLM, a gateway), choose **OpenAI Compatible**: its **Server**
 list fills in the usual address of the first four, and a local server needs no
 key. Press **Test Connection**, save it, and star it as the default. Then start a chat with
-**New Chat**. The CLI can do the same:
+**New Chat**.
+
+A connection can name a **fallback connection**: another model connection that answers
+when it fails (no response, out of credit, a refused key) or is deactivated. The
+first failure switches to it, and the transcript says so. The main connection is
+tested in the background, first after 30 seconds and then at growing intervals up to
+10 minutes, and takes over again once it answers. Claude Code, Codex, Antigravity and
+Mistral Agents connections can neither have a fallback nor be one.
+
+The CLI can add a connection and start a chat too:
 
 ```bash
 node packages/cli/dist/index.js connections add
@@ -257,7 +266,7 @@ Everything per user lives in `~/.synagent/`:
 
 | Path | What it holds |
 | --- | --- |
-| `connections/<id>.json` | Model connections: provider, base URL, key, model, limits. Managed from the apps or `syndatis-cli connections`. A file from an older version that names `lmstudio`, `ollama`, `openrouter` or `chutes` as its provider is read as OpenAI-compatible |
+| `connections/<id>.json` | Model connections: provider, base URL, key, model, limits, fallback. Managed from the apps or `syndatis-cli connections`. A file from an older version that names `lmstudio`, `ollama`, `openrouter` or `chutes` as its provider is read as OpenAI-compatible |
 | `.env` | Default connection ids and provider keys |
 | `mcp.json` | MCP servers and the abilities they provide |
 | `personas/`, `prompts/`, `workflows/` | Installed personas, their prompts, and workflows |

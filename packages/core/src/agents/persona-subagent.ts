@@ -64,7 +64,7 @@ import {
 } from '../services/todo/host.js';
 import { WorkflowService } from '../services/WorkflowService.js';
 import { getWorkspaceScope } from '../services/workspace/index.js';
-import { isAgentProvider, isConnectionActive, type ConnectionConfig } from '../types/connection.js';
+import { isAgentProvider, type ConnectionConfig } from '../types/connection.js';
 
 import { createAdhocWorkflowTool } from './adhoc-workflow-tool.js';
 import { wrapToolForDescriptive } from './descriptive-tool.js';
@@ -156,7 +156,7 @@ export async function personaConnection(personaId: string): Promise<ConnectionCo
 
 /**
  * The connection a persona runs on: its own, else the default. A deactivated
- * own connection gives way to an active default (`replaced` names it): a
+ * own connection without a usable fallback gives way to an active default (`replaced` names it): a
  * connection out of credit is deactivated, and every persona pinned to it
  * must not stop working with it. One pinned to a CLI connection (Claude Code,
  * Codex), which cannot build an executor, gives way the same way.
@@ -170,9 +170,9 @@ async function connectionFor(own: string | undefined): Promise<{ id?: string; co
   const id = ownId || defaultId;
   if (!id) return { connection: null };
   const connection = ((await ConnectionService.getConnection(id)) as ConnectionConfig | null) ?? null;
-  if (connection && (!isConnectionActive(connection) || isAgentProvider(connection.provider)) && ownId && defaultId && defaultId !== ownId) {
+  if (connection && (!(await ConnectionService.canRun(connection)) || isAgentProvider(connection.provider)) && ownId && defaultId && defaultId !== ownId) {
     const fallback = ((await ConnectionService.getConnection(defaultId).catch(() => null)) as ConnectionConfig | null) ?? null;
-    if (fallback && isConnectionActive(fallback)) return { id: defaultId, connection: fallback, replaced: connection.name || connection.id, replacedWhy: isAgentProvider(connection.provider) ? 'agent' : 'inactive' };
+    if (await ConnectionService.canRun(fallback)) return { id: defaultId, connection: fallback, replaced: connection.name || connection.id, replacedWhy: isAgentProvider(connection.provider) ? 'agent' : 'inactive' };
   }
   return { id, connection };
 }
@@ -325,7 +325,7 @@ export async function runPersonaSubagent(
       turns: 0,
     };
   }
-  if (!isConnectionActive(connection)) {
+  if (!(await ConnectionService.canRun(connection))) {
     return { ok: false, persona: personaId, error: new ConnectionInactiveError(connection).message, turns: 0 };
   }
   if (isAgentProvider(connection.provider)) {

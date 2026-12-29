@@ -110,7 +110,7 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
         };
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
+    protected async oneShot(system: string, user: string, maxTokens: number, signal?: AbortSignal): Promise<string | undefined> {
         const response = await this.mistralClient.chat.complete({
             model: this.modelName(),
             messages: [
@@ -324,16 +324,20 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
             chunkHandler ? this.doExecPromptStreaming(chunkHandler) : this.doExecPrompt());
     }
 
-    private async doExecPrompt(): Promise<Response> {
+    protected async sendRequest(chunkHandler: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
+        if (chunkHandler) return this.streamReply(chunkHandler);
         const response = await this.sendWithRetry((signal) =>
             this.mistralClient.chat.complete({ ...this.requestParams(), messages: this.wireMessages() }, { signal }), MISTRAL_SEND);
+        return { ...await this.toResponse(response), rawApiResponse: response };
+    }
 
-        const parsedResponse = await this.toResponse(response);
+    private async doExecPrompt(): Promise<Response> {
+        const { rawApiResponse, ...parsedResponse } = await this.nextReply(null);
         this.recordAssistantTurn(parsedResponse);
         this.resetAbortController();
 
         // Track usage from the provider, else estimate.
-        await this.updateTokenUsageFromApiResponse(response);
+        await this.updateTokenUsageFromApiResponse(rawApiResponse);
         if (!this.getCurrentTokenUsage()) {
             await this.updateTokenUsageFromMessages(this.prepareMessageHistory());
         }
@@ -344,7 +348,7 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
         return parsedResponse;
     }
 
-    private async doExecPromptStreaming(chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
+    private async streamReply(chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
         let content = "";
         let reasoning = "";
         let usage: unknown;
@@ -383,20 +387,24 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
             }))
             : undefined;
 
-        const response: Response = {
+        return {
             content,
             thinking: reasoning || undefined,
             tool_calls,
+            ...(usage ? { rawApiResponse: usage } : {}),
         };
+    }
 
+    private async doExecPromptStreaming(chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
+        const { rawApiResponse, ...response } = await this.nextReply(chunkHandler);
         this.recordAssistantTurn(response);
         this.resetAbortController();
 
         // The stream's last chunk carries the usage; estimate only without it.
-        if (usage) await this.updateTokenUsageFromApiResponse(usage);
+        if (rawApiResponse) await this.updateTokenUsageFromApiResponse(rawApiResponse);
         else await this.updateTokenUsageFromMessages(this.prepareMessageHistory());
 
-        if (this.autoPerformTool && tool_calls) {
+        if (this.autoPerformTool && response.tool_calls) {
             return await this.handleToolCalls(response, chunkHandler);
         }
         return response;

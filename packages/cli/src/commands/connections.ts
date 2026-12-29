@@ -10,7 +10,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 
 import type { RecordUpdates } from '@syndatis-agent/api-client';
-import { OPENAI_COMPATIBLE_PRESETS, withCurrentProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { isTextConnection, OPENAI_COMPATIBLE_PRESETS, withCurrentProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
@@ -77,6 +77,7 @@ function createConnectionsListCommand(): Command {
         console.log(`    Model: ${chalk.yellow(conn.model || 'default')}`);
         if (options.verbose) {
           console.log(`    Base URL: ${conn.baseUrl || 'default'}`);
+          if (conn.fallbackConnectionId) console.log(`    Fallback: ${conn.fallbackConnectionId}`);
         }
         console.log('');
       }
@@ -101,6 +102,7 @@ function createConnectionsAddCommand(): Command {
     .option('--api-key <key>', 'API key')
     .option('--base-url <url>', 'Base URL (for OpenAI-compatible: LM Studio, Ollama, OpenRouter, Chutes, llama.cpp, …)')
     .option('--model <model>', 'Model name')
+    .option('--fallback <id>', 'Connection that answers while this one cannot')
   , 'server-api-key').action(async (options) => {
     await runAction(async () => {
       // `--api-key` here is the connection's own key, never the server's.
@@ -212,7 +214,8 @@ function createConnectionsAddCommand(): Command {
         provider: provider,
         apiKey: options.apiKey || undefined,
         baseUrl: options.baseUrl || undefined,
-        model: options.model || undefined
+        model: options.model || undefined,
+        fallbackConnectionId: options.fallback || undefined
       };
 
       const spinner = ora('Creating connection...').start();
@@ -247,6 +250,10 @@ function createConnectionsEditCommand(): Command {
 
       if (!existing) throw new Error(`Connection not found: ${id}`);
 
+      const others = isTextConnection(existing)
+        ? (await client.listConnections()).filter((c) => c.id !== existing.id && isTextConnection(c))
+        : [];
+
       console.log(chalk.cyan(`\nEditing connection: ${existing.name} (${existing.id})\n`));
 
       const answers = await inquirer.prompt([
@@ -275,6 +282,14 @@ function createConnectionsEditCommand(): Command {
           name: 'model',
           message: 'Model:',
           default: existing.model || ''
+        },
+        {
+          type: 'select',
+          name: 'fallbackConnectionId',
+          message: 'Fallback connection (answers while this one cannot):',
+          when: () => others.length > 0,
+          choices: [{ name: 'None', value: '' }, ...others.map((c) => ({ name: `${c.name} (${c.id})`, value: c.id }))],
+          default: existing.fallbackConnectionId || ''
         }
       ]);
 
@@ -284,7 +299,8 @@ function createConnectionsEditCommand(): Command {
         name: answers.name,
         apiKey: answers.apiKey || undefined,
         baseUrl: answers.baseUrl || null,
-        model: answers.model || null
+        model: answers.model || null,
+        ...(others.length > 0 ? { fallbackConnectionId: answers.fallbackConnectionId || null } : {})
       };
 
       const updateSpinner = ora('Updating connection...').start();
@@ -451,6 +467,9 @@ function createConnectionsShowCommand(): Command {
       }
       if (connection.timeout) {
         console.log(chalk.bold(`Timeout:   ${connection.timeout}ms`));
+      }
+      if (connection.fallbackConnectionId) {
+        console.log(chalk.bold(`Fallback:  ${connection.fallbackConnectionId}`));
       }
       if (connection.active === false) {
         console.log(chalk.bold(`Status:    ${chalk.red('deactivated')}`));

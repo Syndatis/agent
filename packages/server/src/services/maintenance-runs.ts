@@ -43,7 +43,7 @@ export async function resolveMaintenanceConnection(
   const connection = await ConnectionService.getConnection(id);
   if (!connection) return { error: `The connection '${id}' does not exist.` };
   const name = connection.name || id;
-  if (connection.active === false) return { error: `The connection '${name}' is deactivated.` };
+  if (!(await ConnectionService.canRun(connection))) return { error: `The connection '${name}' is deactivated.` };
   if (isAgentProvider(connection.provider)) {
     return { error: `The connection '${name}' runs a CLI and cannot run ${workflow}: pick a text connection.` };
   }

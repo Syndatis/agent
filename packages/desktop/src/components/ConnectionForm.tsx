@@ -1,5 +1,5 @@
 import { reasoningEfforts } from '@syndatis-agent/core/lib/reasoning-effort';
-import { ConnectionConfig, isAgentProvider, withCurrentProvider, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, isAgentProvider, isConnectionActive, isTextConnection, withCurrentProvider, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import React, { useState, useEffect, useRef } from 'react';
 
 import { useReportDirty } from '../hooks/useDiscardGuard';
@@ -66,6 +66,8 @@ function modalityLabel(value: boolean | undefined): string {
 
 export interface ConnectionFormProps {
   connection?: ConnectionConfig | null;
+  /** Every saved connection, to pick a fallback from. */
+  connections?: ConnectionConfig[];
   onSave: (config: ConnectionConfig) => Promise<void>;
   onCancel: () => void;
   onTest?: (config: ConnectionConfig) => Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities }>;
@@ -88,6 +90,7 @@ interface FormErrors {
  */
 const ConnectionForm: React.FC<ConnectionFormProps> = ({
   connection,
+  connections = [],
   onSave,
   onCancel,
   onTest,
@@ -196,6 +199,14 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
   const modelReasons = availableModels.find((m) => m.id === formData.model)?.reasoning;
   const efforts = modelReasons === false ? [] : providerEfforts;
   const effort = formData.reasoningEffort && efforts.includes(formData.reasoningEffort) ? formData.reasoningEffort : undefined;
+
+  const fallbackOptions = connections
+    .filter((c) => c.id !== connection?.id && (isTextConnection(c) || c.id === formData.fallbackConnectionId))
+    .map((c) => ({ value: c.id, label: isConnectionActive(c) ? c.name : `${c.name} (inactive)` }));
+  // One deleted since is shown, so the user can replace it.
+  if (formData.fallbackConnectionId && !fallbackOptions.some((o) => o.value === formData.fallbackConnectionId)) {
+    fallbackOptions.push({ value: formData.fallbackConnectionId, label: `${formData.fallbackConnectionId} (not found)` });
+  }
 
   const handleInputChange = (field: keyof ConnectionConfig, value: unknown) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -324,6 +335,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
       maxParallel: positive(formData.maxParallel, 1),
       wireApi: formData.wireApi && info?.openaiFamily ? formData.wireApi : cleared,
       reasoningEffort: effort ?? cleared,
+      fallbackConnectionId: formData.fallbackConnectionId || cleared,
       retryPolicy: formData.retryPolicy,
       metadata: formData.metadata,
     });
@@ -841,6 +853,23 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             How many elements a parallel-enabled Foreach loop may process at once on this
             connection. Size it to what the server can genuinely serve concurrently (e.g.
             llama.cpp <code>--parallel</code> slots). Leave blank for sequential.
+          </div>
+        </div>
+
+        <div className={styles.formGroup}>
+          <label htmlFor="fallbackConnectionId" className={styles.label}>
+            Fallback connection (optional)
+          </label>
+          <Select
+            id="fallbackConnectionId"
+            value={formData.fallbackConnectionId ?? ''}
+            onChange={(v) => handleInputChange('fallbackConnectionId', v || undefined)}
+            options={[{ value: '', label: 'None' }, ...fallbackOptions]}
+            disabled={isLoading}
+          />
+          <div className={styles.helpText}>
+            Answers when this connection fails (no response, out of credit, a refused key) or is
+            deactivated. This connection is tested in the background and takes over again once it answers.
           </div>
         </div>
 

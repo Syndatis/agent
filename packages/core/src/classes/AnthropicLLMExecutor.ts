@@ -212,10 +212,11 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
 
     /**
      * One streamed request under the watchdog, retried per request
-     * (sendWithRetry), then its tool round. A retried attempt starts from a
-     * fresh turn; nothing is recorded until a stream completes.
+     * (sendWithRetry). A retried attempt starts from a fresh turn; nothing is
+     * recorded until a stream completes. Always streamed (see performExecute).
      */
-    private async streamRequest(chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
+    protected async sendRequest(onChunk: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
+        const chunkHandler = onChunk ?? (() => { /* discard deltas */ });
         const fresh = (): AnthropicTurn => ({ content: '', thinking: '', toolInput: new Map() });
         let turn = fresh();
         const stream = this.resettableHandler(chunkHandler);
@@ -233,7 +234,7 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
 
         for (const buf of turn.toolInput.values()) this.finishToolInput(buf);
 
-        const response: Response = {
+        return {
             content: turn.content,
             thinking: turn.thinking,
             thinkingSignature: turn.thinkingSignature,
@@ -242,6 +243,11 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
                 ? { rawApiResponse: { usage: { input_tokens: turn.inputTokens ?? 0, output_tokens: turn.outputTokens ?? 0 } } }
                 : {}),
         };
+    }
+
+    /** The next reply, recorded, then its tool round. */
+    private async streamRequest(chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
+        const response = await this.nextReply(chunkHandler);
         this.recordAssistantTurn(response);
         // Per request, so the sample pairs this request's usage with its own estimate.
         await this.updateTokenUsageFromApiResponse(response.rawApiResponse);
@@ -382,7 +388,7 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
         }
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
+    protected async oneShot(system: string, user: string, maxTokens: number, signal?: AbortSignal): Promise<string | undefined> {
         const response = await this.anthropicClient.messages.create({
             model: this.params?.model ?? 'claude-3-5-sonnet-20241022',
             max_tokens: maxTokens,

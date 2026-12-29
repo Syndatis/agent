@@ -12,6 +12,7 @@ import { WorkflowSession } from '../../../src/sessions/WorkflowSession.js';
 vi.mock('@syndatis-agent/core/services', () => ({
   ConnectionService: {
     getConnection: vi.fn(),
+    canRun: async (connection: { active?: boolean } | null) => !!connection && connection.active !== false,
     createExecutor: vi.fn(),
     getDefaultConnectionId: vi.fn(),
   },

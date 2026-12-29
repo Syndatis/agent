@@ -70,7 +70,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         return { includeThoughts: !!effort, ...(effort ? { thinkingLevel: effort.toUpperCase() as ThinkingLevel } : {}) };
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
+    protected async oneShot(system: string, user: string, maxTokens: number, signal?: AbortSignal): Promise<string | undefined> {
         const response = await this.geminiClient.models.generateContent({
             model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
             contents: [{
@@ -94,7 +94,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionStarted, data: { prompt, streaming: false }, emitter: this.getName() });
         try {
             this.messages.push(this.userTurnMessage(prompt, attachments));
-            const parsedResponse = await this.doExecPrompt();
+            const parsedResponse = await this.runRequest(null);
             this.resetAbortController();
             this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response: parsedResponse, streaming: false }, emitter: this.getName() });
             return parsedResponse;
@@ -114,7 +114,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionStarted, data: { prompt, streaming: true }, emitter: this.getName() });
         try {
             this.messages.push(this.userTurnMessage(prompt, attachments));
-            const response = await this.doExecPromptStreaming(chunkHandler);
+            const response = await this.runRequest(chunkHandler);
             this.resetAbortController();
             return response;
         } catch (error) {
@@ -173,7 +173,17 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         return { delta, reasoning_delta };
     }
 
-    private async doExecPromptStreaming(chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
+    protected async sendRequest(chunkHandler: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
+        const turn = chunkHandler ? await this.streamTurn(chunkHandler) : await this.completeTurn();
+        return {
+            content: turn.content,
+            thinking: turn.thinking || undefined,
+            tool_calls: turn.toolCalls,
+            ...(turn.usage ? { rawApiResponse: { usageMetadata: turn.usage } } : {}),
+        };
+    }
+
+    private async streamTurn(chunkHandler: (chunk: StreamingChunk) => void): Promise<GeminiTurn> {
         const fresh = (): GeminiTurn => ({ content: '', thinking: '' });
         let turn = fresh();
         const stream = this.resettableHandler(chunkHandler);
@@ -195,10 +205,10 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
                 () => ({ contentChars: turn.content.length, thinkingChars: turn.thinking.length, toolCallCount: turn.toolCalls?.length ?? 0 }),
             );
         }, { label: 'Gemini request' });
-        return this.finishTurn(turn, chunkHandler, true);
+        return turn;
     }
 
-    private async doExecPrompt(): Promise<Response> {
+    private async completeTurn(): Promise<GeminiTurn> {
         const turn: GeminiTurn = { content: '', thinking: '' };
         const reply = await this.sendWithRetry((signal) => this.geminiClient.models.generateContent({
             model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
@@ -207,25 +217,19 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         }), { label: 'Gemini request' });
         // A reply without candidates reads as an empty one, so the empty-response retry applies.
         this.readParts(reply, turn);
-        return this.finishTurn(turn, null, false);
+        return turn;
     }
 
-    /** Record the reply and its usage, then run its tool round. */
-    private async finishTurn(turn: GeminiTurn, chunkHandler: ((chunk: StreamingChunk) => void) | null, streaming: boolean): Promise<Response> {
-        const response: Response = {
-            content: turn.content,
-            thinking: turn.thinking || undefined,
-            tool_calls: turn.toolCalls,
-            ...(turn.usage ? { rawApiResponse: { usageMetadata: turn.usage } } : {}),
-        };
+    /** The next reply, recorded with its usage, then its tool round. */
+    private async runRequest(chunkHandler: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
+        const response = await this.nextReply(chunkHandler);
         this.recordAssistantTurn(response);
         await this.updateTokenUsageFromApiResponse(response.rawApiResponse);
-        if (streaming) {
+        if (chunkHandler) {
             this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response, streaming: true }, emitter: this.getName() });
         }
         if (this.autoPerformTool && response.tool_calls) {
-            return this.runToolRound(response, () =>
-                chunkHandler ? this.doExecPromptStreaming(chunkHandler) : this.doExecPrompt());
+            return this.runToolRound(response, () => this.runRequest(chunkHandler));
         }
         return response;
     }

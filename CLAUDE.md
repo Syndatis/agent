@@ -166,6 +166,19 @@ prompts, streaming, tools, history, interrupts, token counting.
 - **Per-request retries** (`sendWithRetry`): transient failures wait and retry
   on the connection's policy; a context overflow is compacted and sent again;
   a stream that has started is not retried. There is no whole-turn retry.
+- **Fallback connection** (`nextReply`, `withFailover`, `lib/connection-outages.ts`):
+  a text connection may name another (`fallbackConnectionId`). The first failure
+  that says the connection cannot serve (`isConnectionUnavailable`: no answer,
+  5xx, 429, no credit, a refused key, an unknown model) moves that request to the
+  fallback, with no retries first; so does a deactivated connection. Only the
+  request moves: the history, tools and guards stay with the chat's own executor.
+  Later requests go straight to the fallback while a small test request goes to
+  the main connection in the background (after 30 s, doubling to 10 min; none once
+  nothing has used the connection for 30 min), and the first answer brings it back.
+  When the fallback fails too, the main one is asked with its full retry policy.
+  A provider implements `sendRequest` (one request, nothing recorded) for this.
+  Ask `ConnectionService.canRun`, not `isConnectionActive`, whether something can
+  run on a connection.
 - **Stall watchdog** (`readStream`): the watchdog aborts and retries a stream
   that goes quiet. The first token gets a longer allowance on a local endpoint
   than on a hosted one (`lib/endpoint-locality.ts`). On a local endpoint it

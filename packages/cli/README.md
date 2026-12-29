@@ -144,7 +144,9 @@ name. For LM Studio, Ollama, OpenRouter, Chutes or a server of your own,
 `connections add` takes the provider `openai-compatible` and then asks which
 server: a preset fills in its address, or you type the base URL. `connections edit` and `personas edit` show the current values as
 defaults; clear one with Backspace to remove the field on the server (a base
-URL or model; a description or connection). The CLI never shows the saved API
+URL or model; a description or connection). `connections add --fallback <id>` and
+the last question of `connections edit` choose the connection that answers
+while this one cannot. The CLI never shows the saved API
 key: an empty answer keeps it.
 
 ## Layout

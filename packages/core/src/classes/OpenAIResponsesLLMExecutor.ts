@@ -350,7 +350,7 @@ export default class OpenAIResponsesLLMExecutor extends OpenAILLMExecutor {
         };
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
+    protected async oneShot(system: string, user: string, maxTokens: number, signal?: AbortSignal): Promise<string | undefined> {
         const reply = await this.openai.responses.create({
             model: this.params?.model ?? "gpt-5-mini",
             instructions: system,

@@ -44,6 +44,8 @@ export interface ConnectionConfig {
   wireApi?: 'chat' | 'responses';
   /** `false`: deactivated (out of credit, say) — kept, but nothing new runs on it. Absent means active. */
   active?: boolean;
+  /** The text connection that answers while this one cannot. */
+  fallbackConnectionId?: string;
   metadata?: Record<string, unknown>;
 }
 

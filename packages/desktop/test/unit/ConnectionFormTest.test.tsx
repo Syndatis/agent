@@ -27,7 +27,7 @@ describe('ConnectionForm test requests', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Connection' }));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({
       id: connection.id, name: connection.name, provider: connection.provider, model: connection.model,
-      stallTimeout: null, contextWindow: null, maxCompletionTokens: null, maxParallel: null, wireApi: null, reasoningEffort: null,
+      stallTimeout: null, contextWindow: null, maxCompletionTokens: null, maxParallel: null, wireApi: null, reasoningEffort: null, fallbackConnectionId: null,
     }));
   });
 
@@ -42,5 +42,30 @@ describe('ConnectionForm test requests', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
     await waitFor(() => expect(onTest).toHaveBeenCalledWith(connection));
+  });
+
+  it('offers the other text connections as a fallback, saves the choice, and clears it', async () => {
+    const connection: ConnectionConfig = { id: 'a', name: 'Main', provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1', model: 'm' };
+    const others: ConnectionConfig[] = [
+      { ...connection, id: 'b', name: 'Spare' },
+      { ...connection, id: 'c', name: 'Asleep', active: false },
+      { id: 'cli', name: 'Claude', provider: 'claude-code' },
+    ];
+    const onSave = vi.fn(async (_config: ConnectionConfig) => {});
+    const form = (current: ConnectionConfig) => <ConnectionForm connection={current} connections={[current, ...others]} onSave={onSave} onCancel={vi.fn()} />;
+    const { rerender } = render(form(connection));
+    const field = () => screen.getByLabelText('Fallback connection (optional)');
+    fireEvent.click(field());
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['None', 'Spare', 'Asleep (inactive)']);
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'Spare' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Connection' }));
+    await waitFor(() => expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ fallbackConnectionId: 'b' })));
+
+    rerender(form({ ...connection, fallbackConnectionId: 'gone' }));
+    expect(field().textContent).toContain('gone (not found)');
+    fireEvent.click(field());
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'None' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Connection' }));
+    await waitFor(() => expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ fallbackConnectionId: null })));
   });
 });

@@ -1422,7 +1422,7 @@ export class StateBasedAgentFactory {
           `ParallelSubagents state '${config.name}': connection '${connId}' (agent '${spec.label}') not found.`,
         );
       }
-      if (conn.active === false && spec.optional) {
+      if (spec.optional && !(await ConnectionService.canRun(conn))) {
         return {
           outputKey: spec.outputKey,
           findings: `(skipped: the "${spec.label}" agent's connection '${conn.name || conn.id}' is deactivated)`,

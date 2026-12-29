@@ -190,7 +190,7 @@ export class SessionManager {
     let savedConnection = connectionId ? await ConnectionService.getConnection(connectionId) : null;
     // A coordinator opens without a launcher, which would let the user pick
     // an active connection if the starred one were unavailable.
-    if (params.coordinator && !requestedConnectionId && (!savedConnection || !isConnectionActive(savedConnection))) {
+    if (params.coordinator && !requestedConnectionId && !(await ConnectionService.canRun(savedConnection))) {
       const textId = await ConnectionService.getDefaultExecutorConnectionId();
       const text = textId ? await ConnectionService.getConnection(textId) : null;
       if (!text) {
@@ -238,7 +238,7 @@ export class SessionManager {
     if (followupSource && !isLLMProvider(connection.provider)) {
       throw Object.assign(new Error(`Connection '${connection.name || connection.id}' (${connection.provider}) cannot run a chat.`), { status: 400 });
     }
-    if (followupSource && !isConnectionActive(connection)) {
+    if (followupSource && !(await ConnectionService.canRun(connection))) {
       throw new ConnectionInactiveError(connection);
     }
 
@@ -1287,7 +1287,7 @@ export class SessionManager {
     const connection = await ConnectionService.getConnection(connectionId);
     if (!connection) return { ok: false, status: 404, error: `Connection '${connectionId}' not found.` };
     if (isAgentProvider(connection.provider)) return { ok: false, status: 400, error: pairingError };
-    if (!isConnectionActive(connection)) return { ok: false, status: 409, error: new ConnectionInactiveError(connection).message };
+    if (!(await ConnectionService.canRun(connection))) return { ok: false, status: 409, error: new ConnectionInactiveError(connection).message };
     if (!this.chatHistoryStore) return { ok: false, status: 503, error: 'No chat history store.' };
     const live = this.sessions.get(id);
     if (live && !(live instanceof ChatSession)) {

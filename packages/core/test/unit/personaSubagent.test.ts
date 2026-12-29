@@ -36,6 +36,7 @@ vi.mock('../../src/services/ConnectionService.js', () => ({
   ConnectionService: {
     getDefaultExecutorConnectionId: async () => 'default-conn',
     getConnection: async (id: string) => ({ id, name: id, provider: id === 'cli-conn' ? 'claude-code' : 'openai' }),
+    canRun: async (connection: { active?: boolean } | null) => !!connection && connection.active !== false,
     createExecutor: async (connection: { id: string }) => {
       builtOn.push(connection.id);
       if (executorFailure) throw new Error(executorFailure);

@@ -131,6 +131,7 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
       ) : (
         <ConnectionForm
           connection={editor.current}
+          connections={editor.items}
           onSave={editor.save}
           onCancel={handleCancel}
           onTest={handleTestConnection}

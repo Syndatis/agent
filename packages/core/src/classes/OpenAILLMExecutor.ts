@@ -207,15 +207,20 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         return true;
     }
 
+    protected async sendRequest(chunkHandler: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
+        return this.request(this.buildInput(this.prepareMessageHistory()), chunkHandler);
+    }
+
+    private request(input: unknown, chunkHandler: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
+        return chunkHandler ? this.streamReply(input, chunkHandler) : this.completeReply(input);
+    }
+
     /**
      * One streamed completion under the stall watchdog, retried per request
      * (sendWithRetry): a retried attempt starts from fresh accumulators, and
      * nothing is committed to the history until the stream completes.
      */
-    async doExecPromptStreaming(
-        convertedMessages: unknown,
-        chunkHandler: (chunk: StreamingChunk) => void
-    ): Promise<Response> {
+    private async streamReply(convertedMessages: unknown, chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
         this.validateStructuredOutputIfNeeded();
         let input = convertedMessages;
         const fresh = (): StreamedTurn => ({ content: "", thinking: "", finishReason: null, toolCalls: {} });
@@ -256,31 +261,39 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             [, tool_calls] = await this.getAlternateToolProvider()!.extractToolCalls(content, this.getTools());
         }
 
-        const response: Response = {
+        return {
             content,
             thinking,
             tool_calls,
             ...(turn.raw !== undefined ? { rawApiResponse: turn.raw } : {}),
             ...(turn.providerReasoning ? { providerReasoning: turn.providerReasoning } : {}),
         };
+    }
+
+    async doExecPromptStreaming(convertedMessages: unknown, chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
+        const response = await this.nextReply(chunkHandler, (handler) => this.request(convertedMessages, handler));
         this.recordAssistantTurn(response);
-        this.sampleRequestUsage(turn.raw);
+        this.sampleRequestUsage(response.rawApiResponse);
 
         this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response, streaming: true }, emitter: this.getName() });
 
-        if (this.autoPerformTool && tool_calls) {
+        if (this.autoPerformTool && response.tool_calls) {
             return await this.handleToolCalls(response, chunkHandler);
         }
         return response;
     }
 
-    private async doExecPrompt(convertedMessages: unknown): Promise<Response> {
+    private async completeReply(convertedMessages: unknown): Promise<Response> {
         this.validateStructuredOutputIfNeeded();
         let input = convertedMessages;
-        const parsedResponse = await this.sendWithRetry((signal) => this.completeOnce(input, signal), {
+        return this.sendWithRetry((signal) => this.completeOnce(input, signal), {
             label: 'Request',
             afterCompaction: () => { input = this.buildInput(this.prepareMessageHistory()); },
         });
+    }
+
+    private async doExecPrompt(convertedMessages: unknown): Promise<Response> {
+        const parsedResponse = await this.nextReply(null, (handler) => this.request(convertedMessages, handler));
         this.recordAssistantTurn(parsedResponse);
         this.sampleRequestUsage(parsedResponse.rawApiResponse);
         if (this.autoPerformTool && parsedResponse.tool_calls) {
@@ -559,7 +572,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         };
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
+    protected async oneShot(system: string, user: string, maxTokens: number, signal?: AbortSignal): Promise<string | undefined> {
         const response = await this.openai.chat.completions.create({
             model: this.params?.model ?? "gpt-5-mini",
             messages: [
