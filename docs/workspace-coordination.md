@@ -354,7 +354,7 @@ their setup forms still offer connection, model, and effort. Workflow overrides
 apply to the default executor; roles with an explicit connection keep their own
 configuration. The workflow editor's test-run dialog uses the same selector.
 The coordinator can discover options with `workspace_models` and forward explicit
-model/effort choices through `workspace_launch`. Before launching from general
+model/effort choices through `workspace_launch`, or `run_workflow` for a workflow. Before launching from general
 chat, it asks for any missing executor, model, and effort choices, including
 whether to use defaults. It follows explicit choices for the task and standing
 preferences without asking again; the coordinator's own settings do not select
@@ -366,6 +366,24 @@ transcript, with the task title, executor, session id, and **Open session**
 link. It appears from the saved tool result even if the coordinator
 ends its turn without writing a final message. Reopening the chat restores the card;
 copied links open the session through `?session=...` on desktop/web and mobile.
+
+### Background workflows report back
+
+A project's main chat and the coordinator have `run_workflow`, the one way they
+start a registered workflow (`workspace_launch` does not): it starts a registered workflow as a
+session of its own under the chat and returns at once. When the run finishes,
+fails or loses its model connection, the server writes its result to the chat
+that started it. A chat at rest starts a turn with it, a busy one gets it when
+its turn is over. The same goes for any run started with a `parentSessionId`. A
+run somebody stopped sends nothing, nor does one whose task is paused. The
+coordinator names the project a run belongs to; a project chat's runs are filed
+and work where the chat does.
+
+A run started with a bare `POST /api/agent-sessions` belongs to no chat, so
+nobody is told when it ends. `run_workflow` with `resume` continues a run the chat
+started that failed, was stopped, or was cut off by a server restart. The run's
+tool calls pass the permission rules, and one that needs approval waits in the
+approvals list.
 
 References: [Codex model discovery](https://developers.openai.com/codex/app-server),
 [Codex reasoning configuration](https://developers.openai.com/codex/config-reference),
@@ -522,7 +540,8 @@ when the conversation resumes. Ordinary chats do not receive workspace control t
 | `workspace_knowledge` | Query global plus an explicitly selected project's/task's knowledge |
 | `workspace_create` | Create a project or a task |
 | `workspace_update` | Record status, evidence note, and next step |
-| `workspace_launch` | Launch Claude Code, Codex, a persona chat, or a registered workflow |
+| `workspace_launch` | Launch Claude Code, Codex or a persona chat |
+| `run_workflow` | Start a registered workflow in the background, or resume one; its result comes back as a message |
 | `workspace_send` | Send a follow-up to a session at rest |
 | `workspace_stop` | Request cancellation of a live session |
 | `workspace_tasks` | List the running and paused tasks, newest activity first |

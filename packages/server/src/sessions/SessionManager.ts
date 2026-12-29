@@ -35,18 +35,19 @@ import { resolveCodingModel, resolveDelegateModel } from '../services/coding/mod
 import type { PersonaDelegator } from '../services/coding/persona-delegation.js';
 import { PersonaRuns } from '../services/coding/persona-runs.js';
 import { runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
-import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
+import { coordinatorPlacement, createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { getExecutorModels } from '../services/ExecutorModels.js';
 import { createFollowupTools, describePreviousConnection, followupPrompt, HANDOFF_NOTE_PROMPT, parseFollowupTarget, type FollowupTarget } from '../services/followup.js';
 import { GoalDriver } from '../services/goal-driver.js';
-import { isMainChat, MAIN_CHAT_PROMPT, mainChatPlugins, withMainChatDefaults } from '../services/main-chat.js';
+import { isMainChat, mainChatPlugins, resumedMainChatPrompt, withMainChatDefaults } from '../services/main-chat.js';
 import { createReflectionTools, reflectedState, reflectionPrompt, type ReflectionTarget } from '../services/reflection.js';
 import { createResearchTools, researchAreasOf } from '../services/research/research-chat.js';
 import { improvementFollowUp, improvementScope, validateSelfImprovement, type SelfImprovementRequest } from '../services/self-improvement.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import { TaskDashboard } from '../services/TaskDashboard.js';
 import type { TodoService } from '../services/TodoService.js';
+import { createRunWorkflowTool, reportFinishedRun } from '../services/workflow-runs.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
 import { WorkspaceOverview } from '../services/WorkspaceOverview.js';
 
@@ -123,6 +124,7 @@ export class SessionManager {
     this.chatHistoryStore = chatHistoryStore;
     // Workflow runs store their events beside the chats', keyed by execution id.
     if (chatHistoryStore) workflowManager.setEventStore?.(chatHistoryStore);
+    workflowManager.onRunFinished?.((run) => { void reportFinishedRun(this, run); });
     // Fire-and-forget: register built-in native plugins with the global
     // AbilityRegistry once per process. Workflow states resolve their
     // ability lookups against the same registry MCP populates.
@@ -354,10 +356,11 @@ export class SessionManager {
     );
 
     if (params.selfImprovementWorker) restrictImprovementWorker(executor);
-    if (params.coordinator === true) this.attachCoordinator(executor);
+    if (params.coordinator === true) this.attachCoordinator(executor, id);
     if (reflection) this.attachReflection(executor, reflection.id);
     if (followup) this.attachFollowup(executor, followup.id);
     this.attachResearch(executor, agentConfig);
+    if (isMainChat(agentConfig)) executor.addTool(createRunWorkflowTool(this, id));
     const sse = new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES);
     // The user's own grouping, and the knowledge scope of every tool call in
     // this chat. Unknown or absent ids resolve to General / Default rather
@@ -656,12 +659,13 @@ export class SessionManager {
       { sessionId: id, agentConfig: cfg, connections: mcpConnections },
     );
 
-    if (cfg.coordinator === true) this.attachCoordinator(executor);
+    if (cfg.coordinator === true) this.attachCoordinator(executor, id);
     const reflection = reflectionOf(cfg);
     if (reflection) this.attachReflection(executor, reflection.id);
     const followup = parseFollowupTarget(cfg.followupOf);
     if (followup) this.attachFollowup(executor, followup.id);
     this.attachResearch(executor, cfg);
+    if (mainChat) executor.addTool(createRunWorkflowTool(this, id));
 
     // A transcript that ENDS with a user message means the assistant
     // turn never happened (the session died between the user-persist and
@@ -689,10 +693,11 @@ export class SessionManager {
     // resume, and since tool-heavy assistant turns often have empty
     // `content`, the model came back knowing almost nothing. Rebuild the
     // wire shape instead.
+    const savedPrompt = history.systemPrompt || (typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined);
     const systemPrompt = cfg.coordinator === true ? COORDINATOR_PROMPT
       : reflection ? reflectionPrompt(reflection)
       : followup ? followupPrompt(followup)
-      : history.systemPrompt || (typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : '') || (mainChat ? MAIN_CHAT_PROMPT : undefined);
+      : mainChat ? resumedMainChatPrompt(savedPrompt) : savedPrompt;
     if (cfg.coordinator === true) cfg.systemPrompt = systemPrompt;
     if (systemPrompt) executor.setSystemPrompt(systemPrompt);
     const exMsgs = executor.getMessages();
@@ -1182,6 +1187,15 @@ export class SessionManager {
     return await this.workflowManager.resumeWorkflow(this.executionIdOf(id));
   }
 
+  /** Continue a run that session `parentId` started in the background and that stopped short. */
+  async resumeStartedWorkflow(parentId: string, id: string): Promise<{ sessionId: string; executionId: string }> {
+    const executionId = this.executionIdOf(id);
+    const row = await this.workflowManager.getPersistedExecution(executionId);
+    if (row?.parentSessionId !== parentId) throw new Error(`No workflow run '${id}' that this chat started.`);
+    if (!await this.workflowManager.resumeWorkflow(executionId)) throw new Error('That run cannot be resumed: it is running or has completed.');
+    return { sessionId: this.sessionIdForExecution(executionId) ?? executionId, executionId };
+  }
+
   /**
    * The execution a workflow session id names (itself for a revived run, and
    * any other id unchanged): what a run's stored events are keyed by.
@@ -1627,8 +1641,9 @@ export class SessionManager {
     return JSON.stringify({ generatedAt, projects, runningTasks: running.map(task), pausedTasks: paused.map(task) });
   }
 
-  private attachCoordinator(executor: LLMExecutor): void {
+  private attachCoordinator(executor: LLMExecutor, id: string): void {
     for (const tool of createCoordinatorTools(this)) executor.addTool(tool);
+    executor.addTool(createRunWorkflowTool(this, id, coordinatorPlacement));
     executor.setAutoPerformTool(true);
   }
 

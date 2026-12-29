@@ -359,3 +359,57 @@ describe('WorkflowManager: the end of a run', () => {
     expect(await m.deleteExecution('exec_unknown')).toBe(false);
   });
 });
+
+describe('WorkflowManager: telling the session that started a run', () => {
+  const start = async (behaviour: Behaviour | undefined, parentSessionId?: string) => {
+    agents.behaviour = behaviour;
+    const m = manager();
+    const finished = vi.fn();
+    m.onRunFinished(finished);
+    const id = await m.startWorkflow('wf', {}, parentSessionId ? { parentSessionId } : {});
+    return { m, id, finished };
+  };
+
+  test('a run that completes or fails is reported once, after it is stored', async () => {
+    const ok = await start(async () => ({ report: 'all clean' }), 'sess_chat');
+    await vi.waitFor(() => expect(ok.finished).toHaveBeenCalledTimes(1));
+    expect(ok.finished.mock.calls[0][0]).toMatchObject({ executionId: ok.id, parentSessionId: 'sess_chat', outcome: 'completed', workflow: 'wf', result: { report: 'all clean' } });
+    expect((await store.getWorkflow(ok.id))?.status).toBe('completed');
+
+    const bad = await start(async () => { throw new Error('402 no credit'); }, 'sess_chat');
+    await vi.waitFor(() => expect(bad.finished).toHaveBeenCalledTimes(1));
+    expect(bad.finished.mock.calls[0][0]).toMatchObject({ outcome: 'error', error: '402 no credit' });
+  });
+
+  test('a lost connection is reported, a stop is not', async () => {
+    const lost = await start(async () => { throw Object.assign(new Error('gone'), { name: 'WorkflowConnectionError' }); }, 'sess_chat');
+    await vi.waitFor(() => expect(lost.finished).toHaveBeenCalledTimes(1));
+    expect(lost.finished.mock.calls[0][0].outcome).toBe('disconnected');
+
+    let unwind = () => {};
+    const stopped = await start(() => new Promise((_, reject) => { unwind = () => reject(Object.assign(new Error('x'), { name: 'WorkflowInterruptedError' })); }), 'sess_chat');
+    await vi.waitFor(() => expect(agents.created.at(-1)!.agent.execute).toHaveBeenCalled());
+    stopped.m.cancelWorkflow(stopped.id);
+    unwind();
+    await settled(stopped.m, stopped.id);
+    expect(stopped.finished).not.toHaveBeenCalled();
+  });
+
+  test('a run nobody started from a session is reported to nobody', async () => {
+    const run = await start(undefined);
+    await settled(run.m, run.id);
+    expect(run.finished).not.toHaveBeenCalled();
+  });
+
+  test('a run resumed by another server process still knows who started it', async () => {
+    const first = await start(async () => { throw new Error('boom'); }, 'sess_chat');
+    await settled(first.m, first.id);
+    agents.behaviour = undefined;
+    const next = manager();
+    const finished = vi.fn();
+    next.onRunFinished(finished);
+    expect(await next.resumeWorkflow(first.id)).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledTimes(1));
+    expect(finished.mock.calls[0][0]).toMatchObject({ parentSessionId: 'sess_chat', outcome: 'completed' });
+  });
+});

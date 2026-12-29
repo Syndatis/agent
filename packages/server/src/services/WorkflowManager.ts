@@ -35,6 +35,7 @@ import type { ChatHistoryStore } from './ChatHistoryStore.js';
 import { applyExecutionSettings, executionSettings } from './execution-settings.js';
 import type { SessionStore } from './SessionStore.js';
 import { bindingLacksOutcome } from './TodoService.js';
+import type { FinishedRun } from './workflow-runs.js';
 import { WorkflowProgressNarrator } from './WorkflowProgressNarrator.js';
 
 export interface WorkflowExecution {
@@ -101,6 +102,8 @@ export interface WorkflowExecution {
    * mark (started through the API or `workspace_launch`) owns its own list.
    */
   todoDelegate?: string;
+  /** The session that started this run in the background and is told how it ends. */
+  parentSessionId?: string;
 }
 
 /**
@@ -172,6 +175,8 @@ export class WorkflowManager {
   /** Explicit default connection supplied at construction; unset means resolve the server default per run. */
   private connectionConfig: ConnectionConfig | undefined;
   private sessionStore: SessionStore | undefined;
+  /** Told when a run another session started comes to rest on its own (not when someone stops it). */
+  private runFinished?: (run: FinishedRun) => void;
 
   constructor(connectionConfig?: ConnectionConfig) {
     this.connectionConfig = connectionConfig;
@@ -198,6 +203,10 @@ export class WorkflowManager {
       );
     }
     return connection as unknown as ConnectionConfig;
+  }
+
+  public onRunFinished(listener: (run: FinishedRun) => void): void {
+    this.runFinished = listener;
   }
 
   public setSessionStore(store: SessionStore): void {
@@ -338,6 +347,7 @@ export class WorkflowManager {
         status: 'running',
         currentState: agent.getCurrentState(),
         mcpWrapper,
+        ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
         // Launched from inside a turn, with no scope of its own named: a
         // delegation of that turn's run (see todoRunFor). The mark is stored
         // with the run below, before its assignment is attempted.
@@ -729,6 +739,8 @@ export class WorkflowManager {
    */
   private async runWorkflowAsync(execution: WorkflowExecution, resumed = false): Promise<void> {
     let todoRun: TodoRun | undefined;
+    /** Set when the run ends by itself; a run someone stopped has none. */
+    let outcome: FinishedRun['outcome'] | undefined;
     // Alive for the TODO while it runs: an element it holds is not stale, and
     // a list it is bound into is not removed under it.
     const releaseTodoRun = trackTodoRun(execution.executionId);
@@ -773,6 +785,7 @@ export class WorkflowManager {
         );
       } else {
         execution.status = 'completed';
+        outcome = 'completed';
         execution.result = result;
         emitOn(execution.sseInstrumentation, { type: 'workflow_completed', data: { result } });
       }
@@ -793,6 +806,8 @@ export class WorkflowManager {
         // self-explaining reason instead of a red "failed" badge.
         const reason =
           `Connection lost — the run was paused and can be resumed once the connection is back. (${error?.message ?? 'connection error'})`;
+        // A run already stopped by someone stays theirs.
+        if (execution.status !== 'interrupted') outcome = 'disconnected';
         execution.status = 'interrupted';
         execution.error = reason;
         execution.interruptReason = reason;
@@ -809,6 +824,7 @@ export class WorkflowManager {
         if (!execution.error) execution.error = execution.interruptReason ?? 'Workflow interrupted';
       } else {
         execution.status = 'error';
+        outcome = 'error';
         execution.error = error.message || String(error);
         emitOn(execution.sseInstrumentation, { type: 'error', data: { error: execution.error } });
       }
@@ -859,6 +875,14 @@ export class WorkflowManager {
       // The execution stays in the map so its session can show the result;
       // a finished run's MCP servers are not left running for it.
       if (execution.status === 'completed' || execution.status === 'error') await this.releaseMcp(execution);
+      // Last, so a session that reacts by resuming or reading the run finds it at rest.
+      if (outcome && execution.parentSessionId) {
+        this.runFinished?.({
+          executionId: execution.executionId, parentSessionId: execution.parentSessionId, outcome,
+          workflow: execution.workflowConfig?.name || path.basename(execution.workflowPath, '.json'),
+          startTime: execution.startTime, result: execution.result, error: execution.error,
+        });
+      }
     }
   }
 
@@ -1218,6 +1242,7 @@ export class WorkflowManager {
         interruptReason: effectiveStatus === 'interrupted' ? (orphanRunning ? orphanError : (row.error ?? undefined)) : undefined,
         // Still a delegate of the turn that launched it (see todoRunFor).
         ...(row.todoDelegate ? { todoDelegate: row.todoDelegate } : {}),
+        ...(row.parentSessionId ? { parentSessionId: row.parentSessionId } : {}),
       };
       this.executions.set(executionId, execution);
       console.log(`[WorkflowManager] Hydrated execution '${executionId}' from persisted snapshot (status=${effectiveStatus}${orphanRunning ? ', orphan flipped from running' : ''}).`);

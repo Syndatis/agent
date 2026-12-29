@@ -193,6 +193,7 @@ export function resumeMessage(record: TaskPauseRecord | undefined, note?: string
     ? [
         'These were running under it then, and were stopped; they will not continue on their own, and anything they had running died with them:',
         ...stopped.map((s) => `- "${s.title}" (${s.id}, ${kindLabel(s.kind)}): ${s.lastReported || 'no progress recorded'}`),
+        ...(stopped.some((s) => s.kind === 'workflow') ? ['A workflow run can go on from where it stopped: run_workflow with resume set to its id, when you have that tool.'] : []),
         'Check where each stood (session_history, their result files) before relaunching what is still needed, then carry on.',
       ].join('\n')
     : 'Nothing else was running under it. Carry on from where you stopped.';

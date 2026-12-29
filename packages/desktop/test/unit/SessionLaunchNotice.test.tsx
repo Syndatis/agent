@@ -45,3 +45,9 @@ test('handles object results and uses the assignment when no title was supplied'
   expect(screen.getByText('Session started · Syndatis workflow')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Open session: Inspect architecture' }).getAttribute('href')).toBe('/?session=workflow-123');
 });
+
+test('shows a background workflow a main chat started, named by its workflow', () => {
+  render(<SessionLaunchNotice call={{ ...call, name: 'run_workflow', args: { workflow: 'security-auditor' }, result: JSON.stringify({ sessionId: 'sess_run', status: 'running' }) }} />);
+  expect(screen.getByText('Session started · Syndatis workflow')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open session: security-auditor' })).toBeTruthy();
+});

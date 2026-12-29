@@ -326,6 +326,41 @@ describe('SessionManager', () => {
     });
   });
 
+  describe('background workflows', () => {
+    test('a main chat can start one, another chat cannot', async () => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai' });
+      const sm = new SessionManager(fakeWorkflowManager());
+      const toolsOf = async (params: Record<string, unknown>) => {
+        const executor = fakeExecutor();
+        MockedConn.createExecutor.mockResolvedValue(executor);
+        await sm.createChatSession({ connectionId: 'c', ...params });
+        return executor.addTool.mock.calls.map(([tool]: [{ name: string }]) => tool.name);
+      };
+      expect(await toolsOf({ allowAllSubagents: true })).toContain('run_workflow');
+      expect(await toolsOf({ coordinator: true })).toContain('run_workflow');
+      expect(await toolsOf({})).not.toContain('run_workflow');
+    });
+
+    test('a finished run wakes the idle chat that started it', async () => {
+      const executor = fakeExecutor();
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai' });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      let finished: (run: unknown) => void = () => {};
+      const sm = new SessionManager({ ...fakeWorkflowManager(), onRunFinished: (listener: typeof finished) => { finished = listener; } } as any);
+      const chat = await sm.createChatSession({ connectionId: 'c' });
+      finished({ executionId: 'exec-1', parentSessionId: chat, outcome: 'completed', workflow: 'audit', startTime: new Date(), result: { report: 'clean' } });
+      await vi.waitFor(() => expect(sm.getSession(chat)?.recentMessages(5)[0]).toMatchObject({ role: 'user', content: expect.stringContaining('clean') }));
+    });
+
+    test('a chat resumes only the runs it started', async () => {
+      const workflows = { ...fakeWorkflowManager(), getPersistedExecution: vi.fn(async () => ({ parentSessionId: 'sess_a' })), resumeWorkflow: vi.fn(async () => true) };
+      const sm = new SessionManager(workflows as any);
+      await expect(sm.resumeStartedWorkflow('sess_b', 'exec-1')).rejects.toThrow(/No workflow run/);
+      expect(workflows.resumeWorkflow).not.toHaveBeenCalled();
+      expect(await sm.resumeStartedWorkflow('sess_a', 'exec-1')).toEqual({ sessionId: 'exec-1', executionId: 'exec-1' });
+    });
+  });
+
   describe('listSessions / deleteSession', () => {
     test('lists all active sessions', async () => {
       MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai' });
