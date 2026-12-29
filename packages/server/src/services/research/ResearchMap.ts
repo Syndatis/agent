@@ -111,7 +111,7 @@ export interface ResearchMapOptions {
   history: () => Promise<WorkspaceActivity[]>;
   file?: string;
   knowledge?: () => Promise<{ kb?: Knowledge; error?: string }>;
-  model?: (system: string, user: string, maxTokens: number, signal: AbortSignal) => Promise<{ text: string; connection: string }>;
+  model?: (system: string, user: string, signal: AbortSignal) => Promise<{ text: string; connection: string }>;
 }
 
 interface Facts {
@@ -279,10 +279,10 @@ export class ResearchMap {
     const names = new Map(getWorkspaceRegistry().listProjects({ includeArchived: true }).map((project) => [project.id, project.name]));
     const input = groupingInput(topics, sessions, names, this.read().areas);
     let areas: AreaDefinition[];
-    let answer = await this.model(GROUPING_PROMPT, input.prompt, 24_000, this.stopping.signal);
+    let answer = await this.model(GROUPING_PROMPT, input.prompt, this.stopping.signal);
     try { areas = parseGrouping(answer.text, input); }
     catch (err) {
-      answer = await this.model(GROUPING_PROMPT, `${input.prompt}\n\nYour last answer could not be used: ${message(err)} Answer again with the JSON object alone.`, 24_000, this.stopping.signal);
+      answer = await this.model(GROUPING_PROMPT, `${input.prompt}\n\nYour last answer could not be used: ${message(err)} Answer again with the JSON object alone.`, this.stopping.signal);
       areas = parseGrouping(answer.text, input);
     }
     // Read again: a note may have been written meanwhile. One whose area is gone goes with it.
@@ -340,7 +340,7 @@ export class ResearchMap {
       '', 'WHAT SESSIONS LOGGED (some may concern other areas):', ...(log.length ? log : ['nothing']),
       '', 'KNOWLEDGE BASE ENTRIES:', ...(entries.length ? entries : ['none']),
     ].join('\n');
-    const { text, connection } = await this.model(NOTE_PROMPT, user, 8_000, this.stopping.signal);
+    const { text, connection } = await this.model(NOTE_PROMPT, user, this.stopping.signal);
     const note = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
     if (!note) throw new Error('The model returned no note.');
     const map = this.read();
@@ -424,24 +424,39 @@ function isDirectory(dir: string): boolean {
   try { return statSync(dir).isDirectory(); } catch { return false; }
 }
 
-/** One request to the default native connection's model. */
-async function askDefaultModel(system: string, user: string, maxTokens: number, stop: AbortSignal): Promise<{ text: string; connection: string }> {
+/** How each provider says a reply stopped at the token limit. */
+const CUT_OFF = new Set(['length', 'model_length', 'max_tokens']);
+
+/**
+ * One request to the default native connection's model. Streamed, under the
+ * connection's own token limit: a reasoning model can think for 40,000 tokens
+ * before it writes the areas, and a lower limit leaves an empty answer.
+ */
+export async function askDefaultModel(system: string, user: string, stop: AbortSignal): Promise<{ text: string; connection: string }> {
   const id = await ConnectionService.getDefaultExecutorConnectionId();
   const connection = id ? await ConnectionService.getConnection(id) : null;
   if (!connection) throw conflictError('No text connection is set up: add one in the Connection Editor.');
+  const name = connection.name || connection.id;
   const executor: LLMExecutor = await ConnectionService.createExecutor(connection);
+  executor.setSystemPrompt(system);
   const signal = AbortSignal.any([stop, AbortSignal.timeout(MODEL_TIMEOUT_MS)]);
-  const interrupted = new Promise<never>((_, reject) => {
-    signal.addEventListener('abort', () => {
-      executor.interrupt?.('The research map gave up on this request.');
-      reject(new Error(stop.aborted ? 'The server is stopping.' : `“${connection.name || connection.id}” took longer than ${MODEL_TIMEOUT_MS / 60_000} minutes.`));
-    }, { once: true });
+  let giveUp!: (reason: string) => void;
+  const abandoned = new Promise<never>((_, reject) => {
+    giveUp = (reason) => { reject(new Error(reason)); executor.interrupt?.('The research map gave up on this request.'); };
   });
-  const ask = async (): Promise<string> => {
-    const oneShot = await executor.requestOneShot?.(system, user, maxTokens, signal);
-    if (oneShot !== undefined) return oneShot;
-    executor.setSystemPrompt(system);
-    return (await executor.execute(user)).content ?? '';
-  };
-  return { text: await Promise.race([ask(), interrupted]), connection: connection.name || connection.id };
+  const onAbort = () => giveUp(stop.aborted ? 'The server is stopping.' : `“${name}” took longer than ${MODEL_TIMEOUT_MS / 60_000} minutes.`);
+  if (signal.aborted) onAbort();
+  signal.addEventListener('abort', onAbort, { once: true });
+  let wrote = false;
+  const reply = executor.executeStreaming(user, (chunk) => {
+    if (chunk.reset) wrote = false;
+    if (chunk.delta.trim()) wrote = true;
+    // The executor would send an empty reply again, to be cut off at the same limit.
+    if (chunk.finishReason && CUT_OFF.has(chunk.finishReason.toLowerCase())) {
+      const limit = connection.maxCompletionTokens ? ` of ${connection.maxCompletionTokens} tokens` : '';
+      giveUp(`“${name}” reached its output limit${limit} ${wrote ? 'before its answer was complete' : 'while still reasoning, before it wrote an answer'}. Raise the connection's maximum output tokens or lower its reasoning effort.`);
+    }
+  });
+  try { return { text: (await Promise.race([reply, abandoned])).content ?? '', connection: name }; }
+  finally { signal.removeEventListener('abort', onAbort); }
 }

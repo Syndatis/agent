@@ -2,13 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { getWorkspaceRegistry } from '@syndatis-agent/core/services';
+import { ConnectionService, getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import type { WorkspaceActivity } from '@syndatis-agent/session-view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { groupingInput, parseGrouping, placeInAreas, type AreaDefinition, type SessionFact, type TopicFact } from '../../../src/services/research/areas.js';
 import { createResearchTools, researchAreasOf } from '../../../src/services/research/research-chat.js';
-import { ResearchMap } from '../../../src/services/research/ResearchMap.js';
+import { askDefaultModel, ResearchMap } from '../../../src/services/research/ResearchMap.js';
 import type { CreateChatSessionParams } from '../../../src/sessions/types.js';
 
 const AT = '2026-12-20T10:00:00.000Z';
@@ -154,5 +154,43 @@ describe('ResearchMap', () => {
     expect(await call('area_read', { area: 'alpha', topic: 'beta-topic' })).toMatch(/no topic of alpha/);
     expect(await call('area_search', { question: 'what is it?' })).toMatch(/It is 42/);
     expect(await call('area_search', { question: 'what is it?', area: 'alpha' })).toMatch(/Nothing relevant/);
+  });
+});
+
+describe('asking the default model', () => {
+  type Chunk = { delta: string; finishReason?: string | null; reset?: boolean };
+  const executor = (reply: (tell: (chunk: Chunk) => void) => Promise<{ content: string }>) => {
+    const made = { setSystemPrompt: vi.fn(), interrupt: vi.fn(), executeStreaming: vi.fn((_user: string, tell: (chunk: Chunk) => void) => reply(tell)) };
+    vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue('c');
+    vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'c', name: 'Thinker', maxCompletionTokens: 64000 } as never);
+    vi.spyOn(ConnectionService, 'createExecutor').mockResolvedValue(made as never);
+    return made;
+  };
+  const never = () => new Promise<{ content: string }>(() => {});
+  afterEach(() => vi.restoreAllMocks());
+
+  it('streams the answer under the connection\'s own limit', async () => {
+    const made = executor(async (tell) => { tell({ delta: 'yes', finishReason: 'stop' }); return { content: 'yes' }; });
+    expect(await askDefaultModel('system', 'user', new AbortController().signal)).toEqual({ text: 'yes', connection: 'Thinker' });
+    expect(made.setSystemPrompt).toHaveBeenCalledWith('system');
+    expect(made.interrupt).not.toHaveBeenCalled();
+  });
+
+  it.each(['length', 'max_tokens', 'MAX_TOKENS'])('says a reply was cut off (%s), and stops rather than asking again', async (finishReason) => {
+    const silent = executor((tell) => { tell({ delta: '', finishReason }); return never(); });
+    await expect(askDefaultModel('s', 'u', new AbortController().signal)).rejects.toThrow(/“Thinker” reached its output limit of 64000 tokens while still reasoning/);
+    expect(silent.interrupt).toHaveBeenCalledTimes(1);
+    executor((tell) => { tell({ delta: '{"areas":[' }); tell({ delta: '', finishReason }); return never(); });
+    await expect(askDefaultModel('s', 'u', new AbortController().signal)).rejects.toThrow(/before its answer was complete/);
+  });
+
+  it('gives up when the server stops', async () => {
+    const made = executor(never);
+    const stop = new AbortController();
+    const asked = askDefaultModel('s', 'u', stop.signal);
+    await vi.waitFor(() => expect(made.executeStreaming).toHaveBeenCalled());
+    stop.abort();
+    await expect(asked).rejects.toThrow('The server is stopping.');
+    expect(made.interrupt).toHaveBeenCalled();
   });
 });

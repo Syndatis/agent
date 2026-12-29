@@ -18,7 +18,9 @@ under Settings > Manage).
 The default native connection's model groups the topics and tasks into areas and
 says how they relate. The first opening asks it once; **Regroup** asks again and
 keeps the names that still hold. Until then, and when no model answers, each
-project is an area.
+project is an area. The request runs under the connection's own output limit, and
+a reasoning model can need 40,000 tokens or more for it; the map says so when the
+limit cut the answer off.
 
 The counts are always current: a topic or session filed after the grouping is
 placed by its project and its words.
