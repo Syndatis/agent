@@ -1193,6 +1193,17 @@ describe('AgentSessionView: messages to a busy chat', () => {
     expect(within(delivered).getByTestId('msg-delivery').textContent).not.toMatch(/\byou\b/i);
   });
 
+  it('renders a followup\'s handoff note as markdown, not as an italic status line', async () => {
+    render(<AgentSessionView sessionId="sess-q" session={runningChat} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      pushEvent!({ type: 'notice', data: { level: 'info', markdown: true, message: 'Handoff note from OpenAI:\n\n## Goal\n\n- one' }, timestamp: '2026-11-24T00:00:05Z', seq: 1 });
+    });
+    const note = screen.getByTestId('msg-notice-info');
+    expect(note.querySelector('h2')?.textContent).toBe('Goal');
+    expect(note.querySelector('li')?.textContent).toBe('one');
+  });
+
   it('marks a message delivered from the queue', async () => {
     render(<AgentSessionView sessionId="sess-q" session={runningChat} />);
     await act(async () => { await Promise.resolve(); });

@@ -98,6 +98,17 @@ describe('a question that takes several options', () => {
   });
 });
 
+describe('a handoff note', () => {
+  it('is rendered as markdown', async () => {
+    seed({ id: 'f1', type: 'chat', status: 'idle' });
+    post({ type: 'event', event: { type: 'notice', data: { level: 'info', markdown: true, message: 'Handoff note from OpenAI:\n\n## Goal\n\n**Ship** it' } } });
+    await tick();
+    const note = document.querySelector('.notice-text')!;
+    expect(note.querySelector('h2')?.textContent).toBe('Goal');
+    expect(note.querySelector('strong')?.textContent).toBe('Ship');
+  });
+});
+
 describe('a refused send', () => {
   it('takes the echoed message out of the transcript and puts the text back in the composer', async () => {
     seed({ id: 'c1', type: 'chat', status: 'idle' });

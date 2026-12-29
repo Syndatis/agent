@@ -24,6 +24,7 @@ import { sessionHref } from '../lib/session-links';
 
 import ActionButton from './ActionButton';
 import styles from './Followup.module.css';
+import { MessageTextBlock } from './Message';
 import { SessionLink } from './Reflection';
 
 export interface FollowupTarget {
@@ -110,7 +111,9 @@ export const FollowupBanner: React.FC<{
         )}
       </div>
       {showNote && target.handoffNote && (
-        <div className={styles.handoffBody} data-testid="followup-handoff-body">{target.handoffNote}</div>
+        <div className={styles.handoffBody} data-testid="followup-handoff-body">
+          <MessageTextBlock text={target.handoffNote} />
+        </div>
       )}
     </div>
   );

@@ -590,6 +590,16 @@
   font-style: italic;
 }
 
+/* A note an agent wrote (a followup's handoff note): read like a message, set apart by its edge. */
+.noteBody {
+  margin: 5px 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--success);
+  background-color: var(--bg-secondary);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+}
+
 /* Source/role chip above an attributed agent message (e.g. "primary"). */
 .sourceChip {
   display: inline-block;

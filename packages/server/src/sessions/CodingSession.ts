@@ -340,7 +340,9 @@ export class CodingSession extends Session {
       : { level: 'info', message: 'Model and effort changes apply from the next turn.' } });
   }
 
-  addNotice(message: string): void { this.emit({ type: 'notice', data: { level: 'info', message } }); }
+  addNotice(message: string, options: { markdown?: boolean } = {}): void {
+    this.emit({ type: 'notice', data: { level: 'info', message, ...options } });
+  }
 
   sendMessage(content: string, attachments?: SessionAttachment[], options?: Record<string, unknown>): Promise<void> {
     const files = attachments?.length ? attachments : undefined;

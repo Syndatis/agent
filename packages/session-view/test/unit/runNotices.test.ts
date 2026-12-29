@@ -38,6 +38,19 @@ describe('reopening a session', () => {
   });
 });
 
+describe('a followup\'s handoff note', () => {
+  it('is markdown, marked by the server or recognised by its opening when stored before the mark', () => {
+    let seq = 0;
+    const ev = (data: Record<string, unknown>): SessionEventLike => ({ type: 'notice', seq: ++seq, data: { level: 'info', ...data } });
+    const state = [
+      ev({ message: '# Work', markdown: true }),
+      ev({ message: 'Handoff note from OpenAI, model gpt-5:\n\n## Goal' }),
+      ev({ message: 'A run ended: `*.ts`' }),
+    ].reduce(applyEvent, seedFromSnapshot({ id: 's', type: 'chat', status: 'idle' }));
+    expect(state.entries.map((e) => e.kind === 'notice' && e.markdown === true)).toEqual([true, true, false]);
+  });
+});
+
 describe('the executor stepping in', () => {
   it('shows a saved tool result, a loop guard and a workflow\'s compaction', () => {
     let seq = 0;

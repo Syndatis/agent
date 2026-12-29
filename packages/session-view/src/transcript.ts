@@ -118,6 +118,8 @@ export type Entry =
        * stays in the bubble above it.
        */
       live?: boolean;
+      /** The text is markdown an agent wrote (a followup's handoff note): render it as a message, not as a status line. */
+      markdown?: boolean;
     }
   | {
       /**
@@ -922,6 +924,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         level: data.level === 'error' || data.level === 'warning' ? data.level : 'info',
         content: message,
         path: currentPath(state),
+        ...(data.markdown === true || HANDOFF_NOTE.test(message) ? { markdown: true } : {}),
       });
       return state;
     }
@@ -2359,6 +2362,9 @@ export function removeOptimisticUser(state: ViewState, id: string): boolean {
   );
   return true;
 }
+
+/** A handoff note stored before the server marked its notice as markdown. */
+const HANDOFF_NOTE = /^Handoff note from [^\n]+:\n\n/;
 
 /** The transcript line for a `tool_response_truncated` event (mirrors core's run-notices). */
 function describeToolSpill(data: Record<string, unknown>): string {

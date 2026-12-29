@@ -277,7 +277,8 @@ describe('SessionManager followup creation, handoff notes, resume, and routes', 
     });
     expect(executors.get('connB')!.getSystemPrompt()).toContain('Handoff: Step 1 complete in parser.ts; Step 2 remaining.');
     const notices = followup.sseInstrumentation.exportLog().filter((e) => e.event.type === 'notice');
-    expect(notices.some((n) => String((n.event.data as { message?: string }).message).includes('Handoff: Step 1 complete in parser.ts'))).toBe(true);
+    const note = notices.find((n) => String((n.event.data as { message?: string }).message).includes('Handoff: Step 1 complete in parser.ts'));
+    expect(note?.event.data).toMatchObject({ level: 'info', markdown: true });
   });
 
   it('creates a coding-agent followup chat (e.g. Codex) with followupOf persisted and restored', async () => {

@@ -21,6 +21,20 @@ function replay(events: any[]): ViewState {
 
 afterEach(cleanup);
 
+describe('phone notices', () => {
+  it('render a handoff note as markdown and leave other notices as they are', () => {
+    const state = replay([
+      { type: 'notice', data: { level: 'info', message: 'Handoff note from OpenAI:\n\n## Goal\n\n**Ship** it' } },
+      { type: 'notice', data: { level: 'info', message: 'Kept **as is**' } },
+    ]);
+    render(<>{state.entries.map((e) => <EntryRow key={e.id} entry={e} options={{ showReasoning: false }} />)}</>);
+    const [note, plain] = screen.getAllByTestId('m-notice');
+    expect(note.querySelector('h2')?.textContent).toBe('Goal');
+    expect(note.querySelector('strong')?.textContent).toBe('Ship');
+    expect(plain.textContent).toBe('Kept **as is**');
+  });
+});
+
 describe('phone tool rows', () => {
   it('name a TODO element by title and mark a refused write', () => {
     const state = replay([

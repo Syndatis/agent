@@ -268,7 +268,7 @@ export class SessionManager {
       if (chosen.note) coding.addNotice(chosen.note);
       if (!params.projectDirectory) coding.addNotice(`No chat directory was supplied; using ${directory}.`);
       if (!params.researchAreas?.length && (params.mcpServers?.length || params.nativePlugins?.length || params.workflows?.length)) coding.addNotice('The CLI brings its own tools. Chat MCP servers, native plugins and workflows are ignored.');
-      if (followup?.handoffNote) coding.addNotice(`Handoff note from ${describePreviousConnection(followup)}:\n\n${followup.handoffNote}`);
+      if (followup?.handoffNote) coding.addNotice(`Handoff note from ${describePreviousConnection(followup)}:\n\n${followup.handoffNote}`, { markdown: true });
       await coding.persist();
       return id;
     }
@@ -399,7 +399,7 @@ export class SessionManager {
     this.sessions.set(id, session);
     if (agentFallback) session.pushEvent({ type: 'notice', data: { level: 'info', message: agentFallback } });
     if (followup?.handoffNote) {
-      session.pushEvent({ type: 'notice', data: { level: 'info', message: `Handoff note from ${describePreviousConnection(followup)}:\n\n${followup.handoffNote}` } });
+      session.pushEvent({ type: 'notice', data: { level: 'info', markdown: true, message: `Handoff note from ${describePreviousConnection(followup)}:\n\n${followup.handoffNote}` } });
       await session.flush();
     }
     return id;

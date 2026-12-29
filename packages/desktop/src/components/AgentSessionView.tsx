@@ -755,6 +755,14 @@ const SharedEntryRow: React.FC<{
     );
   }
 
+  if (entry.kind === 'notice' && entry.markdown) {
+    return (
+      <div data-testid={`msg-notice-${entry.level}`} className={styles.noteBody}>
+        <MessageTextBlock text={entry.content} />
+      </div>
+    );
+  }
+
   if (entry.kind === 'notice') {
     // The shared model reports run-level outcomes (a subagent finishing, a run
     // stopping) as notices; the local reducer had no equivalent and dropped

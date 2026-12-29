@@ -124,7 +124,7 @@ describe('FollowupBanner and followupTargetOf', () => {
     const open = vi.fn();
     render(
       <FollowupBanner
-        target={{ id: 'prev-1', title: 'Parser refactor', connectionName: 'OpenAI', model: 'gpt-5', handoffNote: 'Step 1 done.' }}
+        target={{ id: 'prev-1', title: 'Parser refactor', connectionName: 'OpenAI', model: 'gpt-5', handoffNote: '## Done\n\n- Step 1 in `parser.ts`' }}
         onOpenSession={open}
       />,
     );
@@ -136,7 +136,9 @@ describe('FollowupBanner and followupTargetOf', () => {
 
     expect(screen.queryByTestId('followup-handoff-body')).toBeNull();
     fireEvent.click(screen.getByTestId('followup-note-toggle'));
-    expect(screen.getByTestId('followup-handoff-body').textContent).toBe('Step 1 done.');
+    const note = screen.getByTestId('followup-handoff-body');
+    expect(note.querySelector('h2')?.textContent).toBe('Done');
+    expect(note.querySelector('li code')?.textContent).toBe('parser.ts');
   });
 
   it('parses metadata.followupOf safely', () => {

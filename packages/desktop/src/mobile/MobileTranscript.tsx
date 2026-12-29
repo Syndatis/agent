@@ -82,6 +82,13 @@ export const EntryRow: React.FC<{ entry: Entry; options: TranscriptOptions }> = 
         </div>
       );
     case 'notice':
+      if (entry.markdown) {
+        return (
+          <div className={styles.note} data-testid="m-notice">
+            <MessageTextBlock text={entry.content} />
+          </div>
+        );
+      }
       return (
         <div className={`${styles.line} ${entry.level === 'error' ? styles.lineError : ''}`} data-testid="m-notice">
           {entry.content}

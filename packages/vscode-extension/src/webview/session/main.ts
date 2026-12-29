@@ -1190,7 +1190,9 @@ function entryHtml(entry: Entry): string {
         // just another grey line — the position is the point, so it has to be
         // findable when scrolling a long run.
         (entry.level === 'error' ? '<span class="notice-icon" aria-hidden="true">✗</span>' : '') +
-        `<span class="notice-text">${escapeHtml(entry.content)}</span>` +
+        (entry.markdown
+          ? `<div class="notice-text body">${renderMarkdown(entry.content)}</div>`
+          : `<span class="notice-text">${escapeHtml(entry.content)}</span>`) +
         `<button class="notice-dismiss" data-dismiss="${entry.id}" title="Dismiss" aria-label="Dismiss">✕</button>` +
         `</div>`
       );
