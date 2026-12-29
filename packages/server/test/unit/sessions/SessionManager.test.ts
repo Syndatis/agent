@@ -435,6 +435,18 @@ describe('SessionManager', () => {
       expect(snapshot.title).toBe('Review the parser');
       expect(snapshot.metadata).toMatchObject({ parentSessionId: 'sess_parent' });
     });
+
+    test('a run opens under the session id it was started with after a restart', async () => {
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn(async (id: string) => id === 'exec_1' ? { executionId: 'exec_1', workflowPath: 'wf.json', status: 'completed', sseInstrumentation: {}, workflowConfig: {} } : null);
+      const sessionStore = { getWorkflow: vi.fn().mockResolvedValue(null), executionOfSession: vi.fn(async (id: string) => id === 'sess_run' ? 'exec_1' : null) } as any;
+      const sm = new SessionManager(wm, undefined, sessionStore);
+      const session = await sm.getOrResumeSession('sess_run');
+      expect(session).toBeInstanceOf(WorkflowSession);
+      expect((session as WorkflowSession).executionId).toBe('exec_1');
+      expect(session!.id).toBe('sess_run');
+      expect(await sm.getOrResumeSession('sess_other')).toBeNull();
+    });
   });
 
   describe('endedMidTurn', () => {

@@ -58,6 +58,21 @@ describe('SessionStore — parent_session_id (session tree)', () => {
       await db.close();
     }
   });
+
+  test('the session id a run started under finds it again, also after a status refresh', async () => {
+    const db = await open({ filename: ':memory:', driver: sqlite3.Database });
+    try {
+      const store = new SessionStore(db);
+      await store.initialize();
+      await store.upsertWorkflow({ ...base });
+      await store.setWorkflowSession('exec-1', 'sess_run');
+      await store.upsertWorkflow({ ...base, status: 'completed' });
+      expect(await store.executionOfSession('sess_run')).toBe('exec-1');
+      expect(await store.executionOfSession('sess_other')).toBeNull();
+    } finally {
+      await db.close();
+    }
+  });
 });
 
 test('a stored workflow run can be renamed and re-filed', async () => {

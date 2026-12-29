@@ -970,6 +970,8 @@ export class SessionManager {
     );
     this.sessions.set(id, session);
     this.workflowRuns.set(id, { executionId, iterative });
+    await this.sessionStore?.setWorkflowSession?.(executionId, id)
+      .catch((err) => console.warn(`[SessionManager] Could not store the session id of run '${executionId}':`, err));
     return id;
   }
 
@@ -1117,8 +1119,8 @@ export class SessionManager {
   }
 
   private async restoreSession(id: string): Promise<Session | null> {
-    // A workflow session started this boot and unloaded while idle.
-    const run = this.workflowRuns.get(id);
+    // A workflow session unloaded while idle, or started before a restart.
+    const run = await this.workflowRunOf(id);
     if (run) return this.resumeWorkflowSession(run.executionId, id, run.iterative);
     if (this.chatHistoryStore && await this.chatHistoryStore.isSelfImprovement?.(id)) {
       const history = await this.chatHistoryStore.getHistory(id);
@@ -1187,8 +1189,20 @@ export class SessionManager {
     return await this.workflowManager.resumeWorkflow(this.executionIdOf(id));
   }
 
+  /** The run a session id was given to when it started, this boot or an earlier one. */
+  private async workflowRunOf(id: string): Promise<{ executionId: string; iterative: boolean } | undefined> {
+    const known = this.workflowRuns.get(id);
+    if (known) return known;
+    const executionId = await this.sessionStore?.executionOfSession?.(id).catch(() => null);
+    if (!executionId) return undefined;
+    const run = { executionId, iterative: false };
+    this.workflowRuns.set(id, run);
+    return run;
+  }
+
   /** Continue a run that session `parentId` started in the background and that stopped short. */
   async resumeStartedWorkflow(parentId: string, id: string): Promise<{ sessionId: string; executionId: string }> {
+    await this.workflowRunOf(id);
     const executionId = this.executionIdOf(id);
     const row = await this.workflowManager.getPersistedExecution(executionId);
     if (row?.parentSessionId !== parentId) throw new Error(`No workflow run '${id}' that this chat started.`);

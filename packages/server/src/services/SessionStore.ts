@@ -161,6 +161,8 @@ export class SessionStore {
       // The TODO list of the run that launched this one from inside its
       // turn: what makes the run a delegate, kept with it across a restart.
       `ALTER TABLE workflow_executions ADD COLUMN todo_delegate TEXT`,
+      // The session id the run was started under: links to it outlive a restart.
+      `ALTER TABLE workflow_executions ADD COLUMN session_id TEXT`,
     ]) {
       try {
         await this.db.exec(stmt);
@@ -178,10 +180,12 @@ export class SessionStore {
     try {
       await this.db.exec(
         `CREATE INDEX IF NOT EXISTS idx_workflow_executions_updated_at
-           ON workflow_executions(updated_at DESC)`,
+           ON workflow_executions(updated_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_workflow_executions_session_id
+           ON workflow_executions(session_id)`,
       );
     } catch (err) {
-      console.warn('[SessionStore] updated_at index creation failed:', err);
+      console.warn('[SessionStore] index creation failed:', err);
     }
   }
 
@@ -328,6 +332,17 @@ export class SessionStore {
       since,
     );
     return rows.map((row) => ({ ...row, error: Boolean(row.error) }));
+  }
+
+  /** Records the session id a run was started under. */
+  public async setWorkflowSession(executionId: string, sessionId: string): Promise<void> {
+    await this.db.run(`UPDATE workflow_executions SET session_id = ? WHERE execution_id = ?`, sessionId, executionId);
+  }
+
+  /** The run started under this session id, or null. */
+  public async executionOfSession(sessionId: string): Promise<string | null> {
+    const row = await this.db.get(`SELECT execution_id FROM workflow_executions WHERE session_id = ?`, sessionId);
+    return row?.execution_id ?? null;
   }
 
   /** True when a row was deleted. */
