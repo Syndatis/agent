@@ -132,9 +132,11 @@ overrides:
   'semver@>=7.0.0 <7.8.6': 7.8.6
   'source-map-js@<1.2.2': 1.2.2
   # Nineteen node-tar advisories (symlink containment, PAX header handling,
-  # resource exhaustion), fixed on 8.x from 8.0.2. node-gyp, which sqlite3
-  # pulls in, is patched for tar 8's API (patches/node-gyp@12.4.0.patch).
-  'tar@<8.0.5': 8.0.5
+  # resource exhaustion), fixed on 8.x from 8.0.2, and six more (memory
+  # disclosure, a crash on a truncated gzip stream, header parsing) from
+  # 8.1.6. node-gyp, which sqlite3 pulls in, is patched for tar 8's API
+  # (patches/node-gyp@12.4.0.patch).
+  'tar@<8.1.12': 8.1.12
   'undici@<6.29.1': 6.29.1
   # GHSA-mrhx-c7xc-m3w5: validating an oversized constrained collection can exhaust memory.
   'zod@>=4.0.0 <4.6.7': 4.6.7
@@ -144,11 +146,9 @@ overrides:
 
 minimumReleaseAgeExclude:
   # Security fixes newer than the release-age window: cross-spawn 7.1.2
-  # (GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f), tar 8.0.5 (the node-tar
-  # advisories, fixed from 8.0.2) and minimatch 11.0.10
+  # (GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f) and minimatch 11.0.10
   # (GHSA-3924-r96c-gp9w). Drop them once they are old enough.
   - cross-spawn@7.1.2
-  - tar@8.0.5
   - minimatch@11.0.10
   - semver@7.8.6
   - vite@8.3.7
