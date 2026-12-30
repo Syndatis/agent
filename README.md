@@ -327,7 +327,9 @@ from MCP servers you configure:
 
 An ability's tool list takes exact names, patterns with `*` and `?`, or `[]`
 for every tool of the server. A state whose ability no tool provides still runs, and the run
-shows a notice saying so.
+shows a notice saying so. A run starts the servers its workflow's abilities
+call for and closes them when it ends. A workflow that a persona or another
+workflow runs does the same, for the servers its caller does not have open.
 
 ## Security
 

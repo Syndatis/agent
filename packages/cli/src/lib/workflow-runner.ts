@@ -16,6 +16,7 @@ import {
   type InstrumentationEvent,
   CompoundInstrumentation
 } from '@syndatis-agent/core/lib/instrumentation';
+import { runWithMcpTools } from '@syndatis-agent/core/lib/run-mcp-tools';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { FileService, WorkflowService, normalizeStateGraphConfig } from '@syndatis-agent/core/services';
@@ -192,10 +193,14 @@ export class WorkflowRunner {
       // for, as the server starts them (both populate the same global
       // AbilityRegistry). Quietly: the wrapper's own console output is gated
       // by SYNDATIS_DEBUG_MCP=1.
+      let mcpClient: MCPClientWrapper | undefined;
       if (workflowUsesAbilities(workflowConfig)) {
         await getNativePluginLoader();
         const mcpServers = mcpServersForWorkflow(workflowConfig);
-        if (mcpServers.length > 0) await new MCPClientWrapper(mcpServers).initializeClients();
+        if (mcpServers.length > 0) {
+          mcpClient = new MCPClientWrapper(mcpServers);
+          await mcpClient.initializeClients();
+        }
       }
 
       // Create state-based agent — the factory passes instrumentation
@@ -245,7 +250,7 @@ export class WorkflowRunner {
 
       // Execute the workflow
       callbacks?.onMessage?.(`Starting workflow: ${workflowConfig.name}`);
-      const result = await agent.execute(params);
+      const result = await runWithMcpTools(mcpClient ? [mcpClient] : [], () => agent.execute(params));
 
       const duration = Date.now() - startTime;
 

@@ -51,6 +51,7 @@ describe('mcp_attach', () => {
     expect([...tools.keys()]).toEqual(['capture_open', 'profile_run']);
     expect(persisted).toEqual([['rocprof-studio']]);
     expect(connections).toHaveLength(1);
+    expect(connections[0].server).toBe('rocprof-studio');
     expect((await call(list)).servers).toEqual([
       expect.objectContaining({ name: 'rocprof-studio', transport: 'http', attached: true }),
       expect.objectContaining({ name: 'Playwright', transport: 'stdio', attached: false }),

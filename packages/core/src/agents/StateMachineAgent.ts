@@ -1,8 +1,9 @@
-import { getAbilityRegistry , AbilityRegistry } from '../abilities/AbilityRegistry.js';
+import { getAbilityRegistry } from '../abilities/AbilityRegistry.js';
 import { LLMAgent } from '../classes/LLMAgent.js';
 import { LLMExecutor, Response, StreamingChunk, Tool } from '../classes/LLMExecutor.js';
 import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
 import { isConnectionFailureMessage, isContextOverflowMessage, parseContextWindowFromError } from '../lib/provider-errors.js';
+import { findRunMcpTool } from '../lib/run-mcp-tools.js';
 import { currentDirectoryGrants, DirectoryGrants, runWithWorkingDirectory } from '../lib/working-directory.js';
 import { appendKnowledgeContext, describeKnowledgeScope, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
@@ -915,7 +916,8 @@ export default class StateMachineAgent extends LLMAgent {
          if (currentStateObj.abilities && currentStateObj.abilities.length > 0) {
              const registry = getAbilityRegistry();
              const toolEntries = registry.getToolsForAbilities(currentStateObj.abilities);
-             const abilityTools = AbilityRegistry.toTools(toolEntries);
+             // A server this run opened itself serves it, not another run's client of the same name.
+             const abilityTools = toolEntries.map((entry) => findRunMcpTool(entry.serverName, entry.tool.name) ?? entry.tool);
              abilityTools.forEach(registerTool);
 
              // Workflow-memory tools: gated on the state's abilities

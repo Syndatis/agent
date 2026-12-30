@@ -7,6 +7,7 @@ import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper'
 import { PersonaExecutorFactory } from '@syndatis-agent/core/classes/PersonaExecutorFactory';
 import { ConsoleInstrumentation, LangfuseInstrumentation, CompoundInstrumentation, FileInstrumentation } from '@syndatis-agent/core/lib';
 import { Instrumentation, InstrumentationEvent, InstrumentationEventType } from '@syndatis-agent/core/lib/instrumentation';
+import { runWithMcpTools } from '@syndatis-agent/core/lib/run-mcp-tools';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import {
@@ -770,9 +771,10 @@ export class WorkflowManager {
       // Tools the run calls (an activity-log entry, say) know which session they work for.
       todoRun = await this.todoRunFor(execution);
       // The run's scope is ambient too, for tools that read it rather than the agent's.
-      const result = await runWithWorkspaceScope(execution.workspaceScope, () =>
-        runWithSessionContext({ sessionId: execution.executionId, kind: 'workflow' },
-          () => runWithTodoRun(todoRun, () => execution.agent.execute(execution.params))));
+      const result = await runWithMcpTools(execution.mcpWrapper ? [execution.mcpWrapper] : [], () =>
+        runWithWorkspaceScope(execution.workspaceScope, () =>
+          runWithSessionContext({ sessionId: execution.executionId, kind: 'workflow' },
+            () => runWithTodoRun(todoRun, () => execution.agent.execute(execution.params)))));
       // If `cancelWorkflow` ran during the agent's loop, the agent
       // unwinds via WorkflowInterruptedError → caught below. Reaching
       // here with status==='interrupted' would be a bug in the agent

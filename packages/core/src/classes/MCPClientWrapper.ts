@@ -138,6 +138,8 @@ export class MCPClientWrapper {
   private closing: Set<Promise<void>> = new Set();
   /** Set by close(): a reconnect that lands afterwards closes its client instead of installing it. */
   private closed = false;
+  /** Take this wrapper's tools and abilities back out of the ability registry. */
+  private unregister: Array<() => void> = [];
 
   constructor(serverNamesFilter?: string[]) {
     this.serverNamesFilter = serverNamesFilter;
@@ -389,7 +391,7 @@ export class MCPClientWrapper {
     }
 
     // Register server-level abilities with the registry
-    registry.registerServerAbilities(serverName, abilityMappings);
+    this.unregister.push(registry.registerServerAbilities(serverName, abilityMappings));
 
     // Iterate directly over the toolsList array
     for (const toolInfo of toolsList) {
@@ -447,7 +449,7 @@ export class MCPClientWrapper {
       }
 
       // Register the tool with its abilities
-      registry.registerTool(tool, serverName, toolAbilities);
+      this.unregister.push(registry.registerTool(tool, serverName, toolAbilities));
     }
 
     this.toolMap.set(serverName, tools);
@@ -595,6 +597,8 @@ export class MCPClientWrapper {
 
   public async close(): Promise<void> {
     this.closed = true;
+    // First, so that no state picks up a tool whose client is about to go.
+    for (const undo of this.unregister.splice(0)) undo();
     // A reconnect still connecting closes its own client once it sees `closed`.
     await Promise.allSettled([...this.reconnecting.values()]);
     for (const [serverName, client] of this.clients.entries()) {

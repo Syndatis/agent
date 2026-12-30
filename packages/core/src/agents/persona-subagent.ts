@@ -31,6 +31,7 @@ import {
   type InstrumentationEvent,
 } from '../lib/instrumentation.js';
 import { isTransientProviderError } from '../lib/provider-errors.js';
+import { runWithMcpTools } from '../lib/run-mcp-tools.js';
 import { describeCompaction, describeToolSpill } from '../lib/run-notices.js';
 import {
   childHost,
@@ -489,7 +490,8 @@ export async function runPersonaSubagent(
     });
     executor.setSystemPrompt(appendKnowledgeContext(executor.getSystemPrompt() ?? systemPrompt, describeKnowledgeScope(getWorkspaceScope()),
       { protocol: false, skills: skills.section }).prompt);
-    const result = await runWithTodoRun(todoRun, () => runWithSkillContext(skills, () => runWithWorkingDirectory(options.workingDirectory, () =>
+    // Only its own MCP servers: a workflow it runs must not share its caller's browser.
+    const result = await runWithMcpTools(mcpClient ? [mcpClient] : [], () => runWithTodoRun(todoRun, () => runWithSkillContext(skills, () => runWithWorkingDirectory(options.workingDirectory, () =>
       runWithSubagentHost(nested, async (): Promise<SubagentResult> => {
         let prompt = options.readOnly ? `${READ_ONLY_PREFACE}\n\n${instruction}` : instruction;
         let lastContent = '';
@@ -620,7 +622,7 @@ export async function runPersonaSubagent(
       }),
       // A frame of its own even with no directory: a move by the subagent is not its caller's.
       {},
-    )));
+    ))));
 
     host?.emit(
       result.ok

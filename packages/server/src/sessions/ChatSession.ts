@@ -9,6 +9,7 @@ import {
   type Instrumentation,
   type InstrumentationEvent,
 } from '@syndatis-agent/core/lib/instrumentation';
+import { type McpToolSource, runWithMcpTools } from '@syndatis-agent/core/lib/run-mcp-tools';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import {
   runWithSubagentHost,
@@ -188,6 +189,10 @@ export class ChatSession extends Session {
   private readonly historyStore?: ChatHistoryStore;
   private readonly mcpClient?: MCPClientWrapper;
   private readonly mcpConnections: McpConnection[];
+  /** This chat's open MCP servers, those attached mid-turn included: a workflow it runs in-process uses them. */
+  private readonly mcpTools: McpToolSource = {
+    getToolsForServer: (name) => this.mcpClient?.getToolsForServer(name) ?? this.mcpConnections.find((c) => c.server === name)?.tools,
+  };
   private workingDirectory?: string;
   /**
    * The folders this chat may move to with fs_cwd without asking: where it
@@ -1092,7 +1097,7 @@ export class ChatSession extends Session {
       // into a streaming assistant bubble. The final message_assistant
       // emission below finalises that bubble (replacing its content with
       // the full server-side text and clearing the streaming flag).
-      const response = await runWithSessionContext({ sessionId: this.id, kind: 'chat' }, () => runWithWorkspaceScope(this._scope, () => runWithWorkingDirectory(this.workingDirectory, () =>
+      const response = await runWithMcpTools([this.mcpTools], () => runWithSessionContext({ sessionId: this.id, kind: 'chat' }, () => runWithWorkspaceScope(this._scope, () => runWithWorkingDirectory(this.workingDirectory, () =>
         runWithTodoRun(todoRun, () => runWithSubagentHost(this.subagentHost(), () =>
         this.withPermissionInputs(() => runWithToolPermissionGate((call, tool, signal) => nativePermissions.authorize({ ...call, description: tool.description }, {
           id: this.id, title: this.currentTitle ?? this.title ?? 'Native chat',
@@ -1125,7 +1130,7 @@ export class ChatSession extends Session {
         )),
         // fs_cwd moves the chat, not only the rest of this turn.
         { grants: this.directoryGrants, onChange: (dir) => this.moveTo(dir) },
-      )));
+      ))));
       const turnTools = [...this.turnToolCalls.values()];
       // Persist ordered segments only when they add information over the
       // flat view — i.e. the turn actually interleaved (>1 segment). A

@@ -41,6 +41,20 @@ export interface ToolEntry {
   abilities: AbilityIdentifier[];
 }
 
+function addToList<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+function removeFromList<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const list = map.get(key);
+  const index = list?.indexOf(value) ?? -1;
+  if (!list || index < 0) return;
+  list.splice(index, 1);
+  if (list.length === 0) map.delete(key);
+}
+
 /**
  * Ability Registry - manages ability-to-tool mappings.
  */
@@ -48,8 +62,12 @@ export class AbilityRegistry {
   /** Ability entries by ability pattern */
   private abilityEntries: Map<AbilityPattern, AbilityRegistryEntry[]> = new Map();
 
-  /** Tool entries by tool name */
-  private toolEntries: Map<string, ToolEntry> = new Map();
+  /**
+   * Tool entries by tool name, oldest first; the last one serves the name.
+   * Several runs can have the same server open, so the earlier entries are
+   * kept for when the latest is unregistered.
+   */
+  private toolEntries: Map<string, ToolEntry[]> = new Map();
 
   /** Tools by server name */
   private toolsByServer: Map<string, ToolEntry[]> = new Map();
@@ -59,8 +77,10 @@ export class AbilityRegistry {
    *
    * @param serverName - Name of the MCP server
    * @param abilities - Ability mappings from the server configuration
+   * @returns Takes this registration back
    */
-  registerServerAbilities(serverName: string, abilities: AbilityMapping[]): void {
+  registerServerAbilities(serverName: string, abilities: AbilityMapping[]): () => void {
+    const added: AbilityRegistryEntry[] = [];
     for (const mapping of abilities) {
       const entry: AbilityRegistryEntry = {
         ability: mapping.ability,
@@ -70,10 +90,12 @@ export class AbilityRegistry {
       };
 
       // Add to ability entries map
-      const existing = this.abilityEntries.get(mapping.ability) || [];
-      existing.push(entry);
-      this.abilityEntries.set(mapping.ability, existing);
+      addToList(this.abilityEntries, mapping.ability, entry);
+      added.push(entry);
     }
+    return () => {
+      for (const entry of added) removeFromList(this.abilityEntries, entry.ability, entry);
+    };
   }
 
   /**
@@ -82,21 +104,26 @@ export class AbilityRegistry {
    * @param tool - Tool definition
    * @param serverName - Server that provides this tool
    * @param abilities - Abilities this tool provides
+   * @returns Takes this registration back; the name goes to the one before it, if any
    */
-  registerTool(tool: Tool, serverName: string, abilities: AbilityIdentifier[]): void {
+  registerTool(tool: Tool, serverName: string, abilities: AbilityIdentifier[]): () => void {
     const entry: ToolEntry = {
       tool,
       serverName,
       abilities,
     };
 
-    // Register by tool name
-    this.toolEntries.set(tool.name, entry);
+    addToList(this.toolEntries, tool.name, entry);
+    addToList(this.toolsByServer, serverName, entry);
+    return () => {
+      removeFromList(this.toolEntries, tool.name, entry);
+      removeFromList(this.toolsByServer, serverName, entry);
+    };
+  }
 
-    // Register by server
-    const serverTools = this.toolsByServer.get(serverName) || [];
-    serverTools.push(entry);
-    this.toolsByServer.set(serverName, serverTools);
+  /** The entry serving each registered tool name. */
+  private currentTools(): ToolEntry[] {
+    return [...this.toolEntries.values()].map((entries) => entries[entries.length - 1]);
   }
 
   /**
@@ -106,7 +133,7 @@ export class AbilityRegistry {
    * @returns Array of abilities the tool provides
    */
   getAbilitiesForTool(toolName: string): AbilityIdentifier[] {
-    const entry = this.toolEntries.get(toolName);
+    const entry = this.toolEntries.get(toolName)?.at(-1);
     if (entry) {
       return entry.abilities;
     }
@@ -137,7 +164,7 @@ export class AbilityRegistry {
     const matchingTools: ToolEntry[] = [];
 
     // Check all registered tools
-    for (const [, entry] of this.toolEntries) {
+    for (const entry of this.currentTools()) {
       if (hasMatchingAbility([abilityPattern], entry.abilities)) {
         matchingTools.push(entry);
       }
@@ -203,7 +230,7 @@ export class AbilityRegistry {
     }
 
     // Also check tool entries
-    for (const [, entry] of this.toolEntries) {
+    for (const entry of this.currentTools()) {
       if (hasMatchingAbility([abilityPattern], entry.abilities)) {
         servers.add(entry.serverName);
       }
@@ -236,7 +263,7 @@ export class AbilityRegistry {
     }
 
     // From tool entries
-    for (const [, entry] of this.toolEntries) {
+    for (const entry of this.currentTools()) {
       for (const ability of entry.abilities) {
         abilities.add(ability);
       }

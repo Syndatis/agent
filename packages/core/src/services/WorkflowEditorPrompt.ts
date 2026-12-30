@@ -6,8 +6,10 @@
  */
 
 import { getAbilityRegistry, type AbilityRegistry } from '../abilities/AbilityRegistry.js';
+import type { McpServerConfig } from '../types/mcp.js';
 import type { StateGraphConfig } from '../types/state-machine.js';
 
+import { McpService } from './McpService.js';
 import { findDanglingStates, TOOL_DESCRIPTORS, VIEW_TOOL_DESCRIPTORS } from './WorkflowEditTools.js';
 
 /**
@@ -71,12 +73,15 @@ const BUILTIN_ABILITY_DOCS: Array<{ ability: string; description: string }> = [
 /**
  * Render the ability catalogue for the editor system prompt: the curated
  * built-in abilities above, plus any additional abilities the live
- * `AbilityRegistry` knows about (MCP-server abilities mapped in this
- * deployment's mcp.json, extra native plugins). Mirrors
+ * `AbilityRegistry` knows about (extra native plugins, MCP servers open now)
+ * and those mcp.json maps to a server no run has open. Mirrors
  * `formatHarnessCatalogue` so the editor can grant the right tools to a
  * state instead of guessing ability strings.
  */
-export function formatAbilityCatalogue(registry: AbilityRegistry = getAbilityRegistry()): string {
+export function formatAbilityCatalogue(
+  registry: AbilityRegistry = getAbilityRegistry(),
+  servers: ReadonlyArray<Pick<McpServerConfig, 'name' | 'abilities'>> = McpService.readServers(),
+): string {
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const { ability, description } of BUILTIN_ABILITY_DOCS) {
@@ -85,7 +90,8 @@ export function formatAbilityCatalogue(registry: AbilityRegistry = getAbilityReg
   }
   let extra: string[] = [];
   try {
-    extra = registry.getAllAbilities().filter((a) => !seen.has(a)).sort();
+    extra = [...new Set([...registry.getAllAbilities(), ...servers.flatMap((s) => Object.keys(s.abilities ?? {}))])]
+      .filter((a) => !seen.has(a)).sort();
   } catch {
     extra = [];
   }
@@ -98,7 +104,9 @@ export function formatAbilityCatalogue(registry: AbilityRegistry = getAbilityReg
       } catch {
         toolNames = '';
       }
-      lines.push(`    - **${ability}**${toolNames ? ` — tools: ${toolNames}` : ''}`);
+      const server = servers.find((s) => s.abilities && ability in s.abilities)?.name;
+      const provider = toolNames ? ` — tools: ${toolNames}` : server ? ` — from the '${server}' MCP server` : '';
+      lines.push(`    - **${ability}**${provider}`);
     }
   }
   return lines.join('\n');

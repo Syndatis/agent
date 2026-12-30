@@ -18,6 +18,8 @@ export const MCP_ATTACH_TOOL_NAME = 'mcp_attach';
 /** A connected server's tools, or why there are none. */
 export interface McpConnection {
   tools: Tool[];
+  /** The server's name, set once it is attached. */
+  server?: string;
   error?: string;
   close(): Promise<void>;
 }
@@ -107,6 +109,7 @@ export function createMcpAttachTools(options: McpAttachOptions): Tool[] {
         options.executor.addTool(wrap(tool));
         added.push(tool.name);
       }
+      connection.server = name;
       options.connections.push(connection);
       options.attached.add(name);
       await options.persist([...options.attached]);

@@ -15,17 +15,20 @@
  */
 
 import type { LLMExecutor, Tool } from '../classes/LLMExecutor.js';
+import { MCPClientWrapper } from '../classes/MCPClientWrapper.js';
 import {
   InstrumentationEventType,
   type Instrumentation,
   type InstrumentationEvent,
 } from '../lib/instrumentation.js';
+import { getRunMcpTools, runHasMcpServer, runWithMcpTools } from '../lib/run-mcp-tools.js';
 import type { WorkspaceScope } from '../services/workspace/index.js';
 import type { ConnectionConfig } from '../types/connection.js';
 import type { StateGraphConfig } from '../types/state-machine.js';
 
 import type { HumanInputHandler } from './StateBasedAgentFactory.js';
 import type { DelegateSpawnResult } from './workflow-delegate.js';
+import { mcpServersForWorkflow } from './workflow-launch.js';
 
 /**
  * Thrown by a one-pass HumanInputHandler when an iterative workflow loops
@@ -296,6 +299,31 @@ function handlerFromAnswerer(
 }
 
 /**
+ * Start the MCP servers the workflow's abilities call for and the calling run
+ * does not already have open, as a run the server launches does. One that does
+ * not start is reported, and the workflow runs without it.
+ */
+async function openMissingMcpServers(
+  config: StateGraphConfig,
+  instrumentation: Instrumentation,
+): Promise<MCPClientWrapper | undefined> {
+  const missing = mcpServersForWorkflow(config).filter((name) => !runHasMcpServer(name));
+  if (missing.length === 0) return undefined;
+  const client = new MCPClientWrapper(missing);
+  await client.initializeClients();
+  for (const name of missing) {
+    const error = client.getConnectionError(name);
+    if (!error) continue;
+    instrumentation.emit({
+      type: InstrumentationEventType.ExecutorNotice,
+      data: { kind: 'mcp_unavailable', message: `MCP server '${name}' did not start: ${error}. The workflow runs without its tools.` },
+      emitter: config.name,
+    });
+  }
+  return client;
+}
+
+/**
  * Run `childConfig` to completion on `executor` with `inputs` as its
  * initial params, collect its declared outputs (plus a free-form
  * `__result`), and restore the executor to exactly its pre-spawn state.
@@ -340,6 +368,7 @@ export async function spawnWorkflowOnExecutor(
   // from — the same rule ChatWorkflowRunner uses.
   let lastContent = '';
   let unregisterChild: (() => void) | undefined;
+  let mcpClient: MCPClientWrapper | undefined;
   const capture: Instrumentation = {
     emit(event: InstrumentationEvent): void {
       if (event.type === InstrumentationEventType.AgentMessage) {
@@ -380,7 +409,12 @@ export async function spawnWorkflowOnExecutor(
     });
     unregisterChild = options.registerChild?.(childAgent);
 
-    const result = await childAgent.execute(inputs);
+    // After registering the child, so that a stop while the servers start reaches it.
+    mcpClient = await openMissingMcpServers(childConfig, capture);
+    const result = await runWithMcpTools(
+      mcpClient ? [mcpClient, ...getRunMcpTools()] : getRunMcpTools(),
+      () => childAgent.execute(inputs),
+    );
 
     // Prefer the child's declared `outputParameters`; always include the
     // final content as `__result` so callers get a summary even when the
@@ -407,5 +441,6 @@ export async function spawnWorkflowOnExecutor(
   } finally {
     unregisterChild?.();
     restoreExecutorState(executor, saved);
+    await mcpClient?.close().catch((err: unknown) => console.warn('[workflow-spawn] Failed to close MCP clients:', err));
   }
 }
