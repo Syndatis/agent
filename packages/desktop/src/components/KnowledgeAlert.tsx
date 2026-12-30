@@ -62,7 +62,7 @@ export function KnowledgeHealthDetails({ health, onChecked, buttonClass }: { hea
   return <div className={styles.details}>
     {alert
       ? <>
-        <p role="status">{alert}{health.since && <> since {new Date(health.since).toLocaleString()}</>}. {EFFECT[health.state]}</p>
+        <p role="status">{alert}. {health.since && <>First seen {new Date(health.since).toLocaleString()}. </>}{EFFECT[health.state]}</p>
         {health.error && <pre className={styles.reason}>{health.error}</pre>}
         <p>The server tries again every few minutes. If it stays like this, restart the server: the engine (Grizabella 0.8.2 or later) repairs a damaged search index when it starts.</p>
       </>
