@@ -99,8 +99,9 @@ overrides:
   'rimraf@5>glob': 14.0.6
   # GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75: fixed in
   # 11.0.8, and GHSA-3924-r96c-gp9w (a shared matcher cache keyed by
-  # prototype) in 11.0.10. The only minimatch 11 is glob 14's.
-  'minimatch@>=11.0.0 <11.0.10': 11.0.10
+  # prototype) in 11.0.10, and GHSA-p9q2-3w37-w9wr (slow pattern compilation)
+  # in 11.0.25. The only minimatch 11 is glob 14's.
+  'minimatch@>=11.0.0 <11.0.25': 11.0.28
   # GHSA-ghv9-86vm-4v8m (critical: command injection on Windows when spawning
   # batch files), fixed in 7.1.0; 7.1.1 fixes a second one (GHSA-w3gc-668g-rf8f)
   # and 7.1.2 a regression. Through the MCP SDK and the OpenCode SDK.
@@ -134,9 +135,10 @@ overrides:
   # Nineteen node-tar advisories (symlink containment, PAX header handling,
   # resource exhaustion), fixed on 8.x from 8.0.2, and six more (memory
   # disclosure, a crash on a truncated gzip stream, header parsing) from
-  # 8.1.6. node-gyp, which sqlite3 pulls in, is patched for tar 8's API
+  # 8.1.6, and GHSA-q375-c72j-q2hj (Windows drive roots) from 8.2.1. node-gyp,
+  # which sqlite3 pulls in, is patched for tar 8's API
   # (patches/node-gyp@12.4.0.patch).
-  'tar@<8.1.12': 8.1.12
+  'tar@<8.2.1': 8.2.3
   'undici@<6.29.1': 6.29.1
   # GHSA-mrhx-c7xc-m3w5: validating an oversized constrained collection can exhaust memory.
   'zod@>=4.0.0 <4.6.7': 4.6.7
@@ -146,10 +148,8 @@ overrides:
 
 minimumReleaseAgeExclude:
   # Security fixes newer than the release-age window: cross-spawn 7.1.2
-  # (GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f) and minimatch 11.0.10
-  # (GHSA-3924-r96c-gp9w). Drop them once they are old enough.
+  # (GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f). Drop it once it is old enough.
   - cross-spawn@7.1.2
-  - minimatch@11.0.10
   - semver@7.8.6
   - vite@8.3.7
   - '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.322 || 0.3.354'
