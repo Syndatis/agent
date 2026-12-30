@@ -9,6 +9,7 @@
  *   SYNDATIS_KB_COMMAND=<exe>     the MCP server executable
  *   SYNDATIS_KB_DB_PATH=<dir>     where the stores live
  */
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { FileService } from '../FileService.js';
@@ -40,10 +41,12 @@ export interface KnowledgeBaseConfig {
 }
 
 const DEFAULT_KB_COMMAND = 'grizabella-mcp';
-const KB_INSTALL_HINT = "Install the engine with `uv tool install --python 3.13 'grizabella>=0.8.1'` (puts `grizabella-mcp` on PATH), or set `command` in ~/.synagent/plugins/knowledge-base.json. Older releases never compact the vector store and pin a LadybugDB that cannot read this one's graph storage format.";
+const KB_INSTALL_HINT = "Install the engine with `uv tool install --python 3.13 'grizabella>=0.8.2'` (puts `grizabella-mcp` on PATH), or set `command` in ~/.synagent/plugins/knowledge-base.json. Older releases never compact the vector store and pin a LadybugDB that cannot read this one's graph storage format.";
 
 /** How long a failed start keeps the base marked unavailable before another attempt. */
 const RETRY_AFTER_FAILURE_MS = 60_000;
+/** How often asking after the base's health starts an engine that would not start before. */
+const HEALTH_RETRY_MS = 5 * 60_000;
 
 export function resolveKnowledgeConfig(
   pluginConfig: Record<string, unknown> = {},
@@ -70,7 +73,8 @@ let config: KnowledgeBaseConfig | null = null;
 let instance: KnowledgeBase | null = null;
 let readyInstance: KnowledgeBase | null = null;
 let store: KnowledgeStore | null = null;
-let lastFailure: { at: number; message: string } | null = null;
+/** `since`: the first failure after the last start that worked. */
+let lastFailure: { at: number; since: number; message: string } | null = null;
 
 /** Install the configuration (the plugin does this from its `initialize`). */
 export function configureKnowledgeBase(next: KnowledgeBaseConfig): void {
@@ -140,9 +144,54 @@ export async function openKnowledgeBase(): Promise<KnowledgeAccess> {
     return { kb };
   } catch (err) {
     const message = `Knowledge base unavailable: ${err instanceof Error ? err.message : String(err)}. ${KB_INSTALL_HINT}`;
-    lastFailure = { at: Date.now(), message };
+    lastFailure = { at: Date.now(), since: lastFailure?.since ?? Date.now(), message };
     return { error: message };
   }
+}
+
+/**
+ * `off`: disabled by configuration. `not-installed`: the engine's command is not on this machine,
+ * which is a choice and not a fault. `search-down`: entries are read and written, but questions
+ * are answered by matching words.
+ */
+export type KnowledgeHealthState = 'ok' | 'off' | 'not-installed' | 'engine-down' | 'search-down';
+
+export interface KnowledgeHealth {
+  state: KnowledgeHealthState;
+  /** When it started failing (ISO time). */
+  since?: string;
+  error?: string;
+}
+
+/**
+ * How the base is doing, from what its last calls met: nothing here waits for the engine or starts
+ * one that no call has needed. A failure is tried again in the background now and then.
+ */
+export function knowledgeHealth(): KnowledgeHealth {
+  const cfg = getKnowledgeConfig();
+  if (!cfg.enabled) return { state: 'off' };
+  if (lastFailure) {
+    const { at, since, message } = lastFailure;
+    if (Date.now() - at >= HEALTH_RETRY_MS) void openKnowledgeBase();
+    return { state: isInstalled(cfg.command) ? 'engine-down' : 'not-installed', since: new Date(since).toISOString(), error: message };
+  }
+  const failure = instance?.searchHealth();
+  return failure ? { state: 'search-down', since: new Date(failure.since).toISOString(), error: failure.message } : { state: 'ok' };
+}
+
+/** Start the engine if need be and try one search by meaning now. */
+export async function checkKnowledgeHealth(): Promise<KnowledgeHealth> {
+  if (!getKnowledgeConfig().enabled) return { state: 'off' };
+  if (lastFailure) lastFailure = { ...lastFailure, at: 0 };
+  const { kb } = await openKnowledgeBase();
+  await kb?.probeSearch();
+  return knowledgeHealth();
+}
+
+function isInstalled(command: string): boolean {
+  if (command.includes('/') || command.includes('\\')) return existsSync(command);
+  const names = process.platform === 'win32' ? [`${command}.exe`, `${command}.cmd`, command] : [command];
+  return (process.env.PATH ?? '').split(path.delimiter).some((dir) => dir !== '' && names.some((name) => existsSync(path.join(dir, name))));
 }
 
 /** Shut the engine down (server exit, tests). */

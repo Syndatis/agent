@@ -96,6 +96,48 @@ describe('semantic search recovery', () => {
     expect(kb.usesKeywordSearch()).toBe(false);
   });
 
+  it('a failure stays on record until a search works, and asking after it tries one when due', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await kb.add(ggmlLayout);
+    expect(kb.searchHealth()).toBeNull();
+    store.similarityBroken = true;
+    const since = Date.now();
+    await kb.query({ text: 'ggml tensor' });
+    const attempts = store.calls.findSimilar;
+    expect(kb.searchHealth()).toMatchObject({ since });
+    expect(store.calls.findSimilar).toBe(attempts);
+
+    // Due, and still broken: the same failure, not a new one.
+    vi.setSystemTime(since + 6 * 60_000);
+    expect(kb.searchHealth()).toMatchObject({ since });
+    await kb.probeSearch();
+    expect(store.calls.findSimilar).toBe(attempts! + 1);
+    expect(kb.searchHealth()).toMatchObject({ since });
+    expect(kb.usesKeywordSearch()).toBe(true);
+
+    // Repaired: nobody queries, the next look clears it.
+    store.similarityBroken = false;
+    vi.setSystemTime(since + 12 * 60_000);
+    kb.searchHealth();
+    await kb.probeSearch();
+    expect(kb.searchHealth()).toBeNull();
+    expect(kb.usesKeywordSearch()).toBe(false);
+  });
+
+  it('timeouts count as a failure only once they have gone on for a while', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await kb.add(ggmlLayout);
+    store.findSimilar = async () => { throw new Error('MCP error -32001: Request timed out'); };
+    const since = Date.now();
+    await kb.query({ text: 'ggml tensor' });
+    expect(kb.searchHealth()).toBeNull();
+    await kb.probeSearch();
+    vi.setSystemTime(since + 6 * 60_000);
+    await kb.query({ text: 'ggml tensor' });
+    expect(kb.searchHealth()).toEqual({ since, message: 'MCP error -32001: Request timed out' });
+    await kb.probeSearch();
+  });
+
   it('the keyword fallback reads only the scopes the reader can see, live rows only', async () => {
     await kb.add(ggmlLayout);
     await kb.add({ ...ggmlLayout, title: 'elsewhere', scope: 'project', scopeId: 'other' });

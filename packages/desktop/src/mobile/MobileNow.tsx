@@ -15,6 +15,7 @@ import remarkGfm from 'remark-gfm';
 
 import DashboardTimeline from '../components/DashboardTimeline';
 import { diskAlert, useDiskStatus } from '../components/DiskSpaceAlert';
+import { KnowledgeHealthDetails, knowledgeAlert, useKnowledgeHealth } from '../components/KnowledgeAlert';
 import { usePermissionApprovals } from '../components/PermissionApprovals';
 import RecentArtifacts from '../components/RecentArtifacts';
 import RecentDeliverables from '../components/RecentDeliverables';
@@ -60,10 +61,14 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
   const { appearance } = useAppearance();
   const disk = diskAlert(useDiskStatus());
   const updates = updateNotice(useUpdateStatus());
+  const [health, setHealth] = useKnowledgeHealth();
+  const knowledge = knowledgeAlert(health);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [reportFor, setReportFor] = useState<DashboardTask | null>(null);
   const [noteFor, setNoteFor] = useState<DashboardTask | null>(null);
   // Android's back closes a sheet, not the app.
   const closeReport = useBackClose(reportFor !== null, () => setReportFor(null));
+  const closeKnowledge = useBackClose(knowledgeOpen, () => setKnowledgeOpen(false));
   const closeNote = useBackClose(noteFor !== null, () => setNoteFor(null));
   const [note, setNote] = useState('');
   const [interim, setInterim] = useState('');
@@ -190,6 +195,11 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
             {disk.lowest && <strong>{Math.floor(disk.lowest.freePercent)}%</strong>}
           </button>
         )}
+        {knowledge && (
+          <button type="button" className={styles.serverNote} data-kind="failed" onClick={() => setKnowledgeOpen(true)} data-testid="m-knowledge-alert">
+            <span>{knowledge}</span>
+          </button>
+        )}
         {updates && onOpenUpdates && (
           <button type="button" className={styles.serverNote} data-kind={updates.tone} onClick={onOpenUpdates} data-testid="m-update-notice">
             <span>{updates.label}</span>
@@ -285,6 +295,12 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
           <button type="button" className={styles.btn} onClick={() => void dashboard.askStatus(reportFor.id)} disabled={asking}>
             <RefreshIcon /> Ask again
           </button>
+        </Sheet>
+      )}
+
+      {knowledgeOpen && health && (
+        <Sheet title="Knowledge base" onClose={closeKnowledge}>
+          <KnowledgeHealthDetails health={health} onChecked={setHealth} buttonClass={styles.btn} />
         </Sheet>
       )}
 

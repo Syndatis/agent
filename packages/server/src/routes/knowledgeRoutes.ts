@@ -1,6 +1,8 @@
 import { addGuideline } from '@syndatis-agent/core/plugins/builtin/knowledge-base/guidelines';
 import {
+  checkKnowledgeHealth,
   getWorkspaceRegistry,
+  knowledgeHealth,
   openKnowledgeBase,
   type KnowledgeScope,
 } from '@syndatis-agent/core/services';
@@ -40,6 +42,16 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
   router.get('/status', async (_req, res) => {
     const { kb, error } = await openKnowledgeBase();
     res.status(200).json({ available: !!kb, ...(error ? { error } : {}) });
+  });
+
+  /** What the app polls for its alert. Unlike `/status` it starts no engine: it says what the last calls met. */
+  router.get('/health', (_req, res) => {
+    res.status(200).json(knowledgeHealth());
+  });
+
+  /** Try the engine and a search by meaning now. */
+  router.post('/health/check', async (_req, res) => {
+    res.status(200).json(await checkKnowledgeHealth());
   });
 
   /**

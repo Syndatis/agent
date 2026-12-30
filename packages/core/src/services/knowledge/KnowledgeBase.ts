@@ -243,6 +243,14 @@ export interface FlagConflictInput {
   origin?: string;
 }
 
+/** Searches by meaning that have failed since the last one that worked. */
+export interface SearchFailure {
+  /** Epoch ms of the first of them. */
+  since: number;
+  /** What the engine said to the latest. */
+  message: string;
+}
+
 export class KnowledgeBase {
   private schemaReady: Promise<void> | null = null;
   /**
@@ -253,6 +261,9 @@ export class KnowledgeBase {
   private similarityUnavailable = false;
   private similarityFailureEpoch: number | undefined;
   private similarityRetryAt = 0;
+  /** Kept until a search works again; the flag above is lifted every few minutes to try one. */
+  private searchFailure: (SearchFailure & { lastAt: number; transient: boolean }) | null = null;
+  private searchProbe: Promise<void> | null = null;
   /** Creating an embedding definition the store turned out to lack; reset when it fails, so a later search tries again. */
   private embeddingRepair: Promise<boolean> | null = null;
   /** Every write goes through it, which is what keeps the topic index current without re-reading the base. */
@@ -267,6 +278,27 @@ export class KnowledgeBase {
 
   usesKeywordSearch(): boolean {
     return this.similarityUnavailable;
+  }
+
+  /**
+   * Why searches by meaning fail, or null while they work. Timeouts count once they have gone on
+   * for SIMILARITY_RETRY_MS. While there is a failure, asking also tries a search in the
+   * background when one is due, so the answer clears without anybody querying the base.
+   */
+  searchHealth(): SearchFailure | null {
+    const failure = this.searchFailure;
+    if (!failure) return null;
+    if (this.canSearchByMeaning()) void this.probeSearch();
+    if (failure.transient && failure.lastAt - failure.since < SIMILARITY_RETRY_MS) return null;
+    return { since: failure.since, message: failure.message };
+  }
+
+  /** Try one search by meaning now, whatever failed before. */
+  probeSearch(): Promise<void> {
+    this.searchProbe ??= this.findSimilar('knowledge base', 1)
+      .then(() => { this.similarityUnavailable = false; }, (err: unknown) => this.similarityFailed(err))
+      .finally(() => { this.searchProbe = null; });
+    return this.searchProbe;
   }
 
   private canSearchByMeaning(): boolean {
@@ -298,6 +330,19 @@ export class KnowledgeBase {
    * object type) is given it, and asked once more.
    */
   private async findSimilar(text: string, limit: number): Promise<StoreObject[]> {
+    try {
+      const found = await this.askSimilar(text, limit);
+      this.searchFailure = null;
+      return found;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const now = Date.now();
+      this.searchFailure = { since: this.searchFailure?.since ?? now, lastAt: now, message, transient: isTransientStoreError(message) };
+      throw err;
+    }
+  }
+
+  private async askSimilar(text: string, limit: number): Promise<StoreObject[]> {
     try {
       return await this.store.findSimilar(KNOWLEDGE_EMBEDDING, text, limit);
     } catch (err) {

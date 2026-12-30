@@ -52,6 +52,7 @@ import CompletionBell from './CompletionBell';
 import DiskSpaceAlert from './DiskSpaceAlert';
 import DiskSpacePanel from './DiskSpacePanel';
 import JobsPanel from './JobsPanel';
+import KnowledgeAlert from './KnowledgeAlert';
 import MeshPanel from './MeshPanel';
 import { ReflectionMark } from './Reflection';
 import ServerRestartButton from './ServerRestartButton';
@@ -371,6 +372,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         <ActionButton className={styles.newChatBtn} icon={<AddComment fontSize="small" />} label="New Chat" onClick={() => onNewChat?.()} />
         {onLoadChat && <CompletionBell openId={openSessionId} onOpen={onLoadChat} />}
         <DiskSpaceAlert onOpen={() => setDiskOpen(true)} />
+        <KnowledgeAlert />
         <UpdateNotice onOpen={() => setUpdatesOpen(true)} />
       </div>
       {appearanceOpen && <AppearancePanel onClose={() => setAppearanceOpen(false)} />}

@@ -1,0 +1,7 @@
+.down, .down:hover { color: var(--text-inverse); background: var(--alert-bg) !important; }
+.details { display: flex; flex-direction: column; gap: 10px; font-size: var(--fs-sm); line-height: 1.45; }
+.details p { margin: 0; }
+.reason { margin: 0; padding: 8px 10px; max-height: 30vh; overflow: auto; border-radius: var(--radius-md); background: var(--bg-secondary); color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.failed { color: var(--error-text); }
+.check { align-self: flex-start; padding: 4px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-weight: 600; cursor: pointer; }
+.check:disabled { opacity: 0.5; cursor: not-allowed; }

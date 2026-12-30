@@ -1341,6 +1341,17 @@ export interface KnowledgeAvailability {
   error?: string;
 }
 
+/**
+ * `GET /api/knowledge/health`. `off` and `not-installed` are choices, not faults;
+ * `search-down` means questions are answered by matching words.
+ */
+export interface KnowledgeHealth {
+  state: 'ok' | 'off' | 'not-installed' | 'engine-down' | 'search-down';
+  /** When it started failing (ISO time). */
+  since?: string;
+  error?: string;
+}
+
 /** Narrowing for `GET /api/knowledge/entries`. */
 export interface KnowledgeEntryQuery {
   type?: string;

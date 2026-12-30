@@ -31,12 +31,18 @@ const kb = {
   add: vi.fn(),
 };
 const openKnowledgeBase = vi.fn();
+const health = { knowledgeHealth: vi.fn(), checkKnowledgeHealth: vi.fn() };
 /** A refusal as the knowledge base throws one: its status on the error. */
 const refusal = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 vi.mock('@syndatis-agent/core/services', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  return { ...actual, openKnowledgeBase: () => openKnowledgeBase() };
+  return {
+    ...actual,
+    openKnowledgeBase: () => openKnowledgeBase(),
+    knowledgeHealth: () => health.knowledgeHealth(),
+    checkKnowledgeHealth: () => health.checkKnowledgeHealth(),
+  };
 });
 
 let dir: string;
@@ -115,6 +121,19 @@ describe('knowledgeRoutes', () => {
         expect(res.body.error, path).toMatch(/ENOENT/);
       }
     });
+  });
+
+  test('health answers without opening the base; a check is asked for on its own', async () => {
+    const down = { state: 'search-down', since: '2026-12-21T03:22:00.000Z', error: 'Invalid range 0..0' };
+    health.knowledgeHealth.mockReturnValue(down);
+    health.checkKnowledgeHealth.mockResolvedValue({ state: 'ok' });
+    const read = await request(buildApp()).get('/api/knowledge/health');
+    expect(read.status).toBe(200);
+    expect(read.body).toEqual(down);
+    expect(health.checkKnowledgeHealth).not.toHaveBeenCalled();
+    expect(openKnowledgeBase).not.toHaveBeenCalled();
+    expect((await request(buildApp()).post('/api/knowledge/health/check')).body).toEqual({ state: 'ok' });
+    expect((await request(buildApp(false)).get('/api/knowledge/health')).status).toBe(401);
   });
 
   describe('GET /scopes', () => {

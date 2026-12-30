@@ -70,6 +70,7 @@ export type {
   JobChanges,
   JobHookCondition,
   JobInput,
+  KnowledgeHealth,
   FollowupParams,
   FollowupSummary,
   McpServerConfig,
@@ -560,6 +561,12 @@ export const getDiskStatus = () => sharedClient.getDiskStatus();
 export const saveDiskSettings = (patch: DiskConfigPatch) => sharedClient.saveDiskSettings(patch);
 /** Start a disk cleanup now, of `device` or of the fullest disk. */
 export const startDiskCleanup = (device?: string) => sharedClient.startDiskCleanup(device);
+
+// ---- the knowledge base ----
+
+export const getKnowledgeHealth = () => sharedClient.getKnowledgeHealth();
+/** Try the engine and a search by meaning now. */
+export const checkKnowledgeHealth = () => sharedClient.checkKnowledgeHealth();
 
 // ---- the research map ----
 

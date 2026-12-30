@@ -77,8 +77,8 @@
 <p>Every night at 03:00 a sweep groups live claims that look like near duplicates. It uses no model. Once a week the <code>knowledge-consolidator</code> workflow runs on the groups nobody has reviewed, one run per project or task, and merges or keeps them. Two failed runs in a row stop the pass. A night missed while the server was down is caught up after it starts. <code>SYNDATIS_KB_CONSOLIDATION_DISABLED=1</code> turns this off.</p>
 
 <h3 id="engine">The engine</h3>
-<p>The store is Grizabella, a memory engine with relational, vector and graph layers, which the server starts as an MCP server (<code>grizabella-mcp</code>) on first use. Install version 0.8.1 or later:</p>
-<pre><code>uv tool install --python 3.13 --index https://download.pytorch.org/whl/cpu 'grizabella&gt;=0.8.1'</code></pre>
+<p>The store is Grizabella, a memory engine with relational, vector and graph layers, which the server starts as an MCP server (<code>grizabella-mcp</code>) on first use. Install version 0.8.2 or later:</p>
+<pre><code>uv tool install --python 3.13 --index https://download.pytorch.org/whl/cpu 'grizabella&gt;=0.8.2'</code></pre>
 <p>It needs Python 3.12 or 3.13 and brings PyTorch, LanceDB and Kuzu with it (several GB). The first query downloads the embedding model. Drop the <code>--index</code> option on a machine with an NVIDIA GPU. Data goes to <code>~/.synagent/knowledge/</code>; settings to <code>~/.synagent/plugins/knowledge-base.json</code>. Without the engine, everything else works, and agents report the knowledge base as unavailable. <code>SYNDATIS_KB_DISABLED=1</code> turns it off.</p>
 
 <h2 id="skills">Skills</h2>

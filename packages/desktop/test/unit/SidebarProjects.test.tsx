@@ -22,6 +22,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   getRecentChatTrees: async () => [{ sessionId: 's1', title: 'Parser refactor', createdAt: '2026-01-02T03:04:05.000Z' }],
   listProjects: async () => [general],
   getDiskStatus: async () => ({ enabled: false, disks: [], cleanups: [] }),
+  getKnowledgeHealth: async () => ({ state: 'ok' }),
   createProject: (name: string) => createProject(name),
 }));
 

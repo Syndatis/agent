@@ -280,7 +280,7 @@ fields only (`find_objects` with `properties`, 0.8.1): 2 MB instead of 36.
 ### Installing the engine
 
 ```bash
-uv tool install --python 3.13 --index https://download.pytorch.org/whl/cpu 'grizabella>=0.8.1'
+uv tool install --python 3.13 --index https://download.pytorch.org/whl/cpu 'grizabella>=0.8.2'
 ```
 
 puts `grizabella-mcp` and `grizabella-maintain` on `PATH` (drop `--index` on a
@@ -288,7 +288,8 @@ machine with an NVIDIA GPU and `useGpu: true`). Grizabella needs Python 3.12 or
 3.13 and brings torch, LanceDB and Kuzu with it (several GB). The first query
 downloads the embedding model.
 
-**0.8.1 is the floor.** Earlier engines appended one LanceDB fragment and
+**Use 0.8.2 or later.** 0.8.1 works, but does not repair itself after a crash
+(see below). Engines before 0.8.1 appended one LanceDB fragment and
 manifest per write and never compacted: after six weeks the vector table was
 3.2 GB of manifests for 25 MB of vectors, a search took 184 ms, and every
 tenth write stalled 30 s in Lance's auto-cleanup. 0.8.1 replaces rows in
@@ -364,8 +365,30 @@ When semantic search fails, the base falls back to keyword matching.
 `kb_query` marks that answer `searchMode: "keyword"` and explains that an
 empty answer does not prove absence. A new engine connection lets semantic
 search and the duplicate probe recover; the fallback does not turn them off
-for the rest of the application's life. Stores without a connection epoch keep
-the fallback until the base is recreated.
+for the rest of the application's life. Without one, the base tries a search
+by meaning again every five minutes.
+
+**The app says so.** The desktop's sidebar shows a red book beside the
+notifications, and the phone's Now a red line, while semantic search is down or
+the engine does not start; either opens the reason, since when, and **Check
+now**. They poll `GET /api/knowledge/health`, which answers from what the last
+calls met and starts no engine:
+`{state: "ok" | "off" | "not-installed" | "engine-down" | "search-down", since?, error?}`.
+While something fails, asking also tries again in the background every few
+minutes, so the alert clears by itself. A base that is switched off, or whose
+engine was never installed, shows nothing. `POST /api/knowledge/health/check`
+tries the engine and one search at once. Timeouts count once they have gone on
+for five minutes.
+
+A crash or power cut can leave the vector index unreadable, or cost the graph
+everything since its last checkpoint. Grizabella 0.8.2 and later repairs both
+when the engine starts: it rolls the vector table back to its newest readable
+version, then, in the background, writes what the graph lacks from SQLite and
+embeds what has no current vector (about an hour for 2,500 entries on a CPU).
+After an earlier version lost graph writes, run `grizabella-maintain
+rebuild-graph` once with the server stopped, which also refreshes nodes that
+are out of date. The knowledge base itself reads links from SQLite, so a gap in
+the graph does not show in the app.
 
 Known engine quirk (Grizabella 0.6.1 with fastmcp 2.14): the `tools/list`
 response cannot be serialised because `execute_complex_query`'s recursive

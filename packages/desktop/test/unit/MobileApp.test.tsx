@@ -49,6 +49,8 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   getDefaultConnectionId: vi.fn(async () => null),
   listWorkflows: vi.fn(async () => []),
   getExecutorModels: vi.fn(async () => ({ models: [], efforts: [] })),
+  getKnowledgeHealth: vi.fn(async () => ({ state: 'search-down', since: '2026-12-21T03:22:00.000Z', error: 'Invalid range 0..0' })),
+  checkKnowledgeHealth: vi.fn(async () => ({ state: 'ok' })),
   getDiskStatus: vi.fn(async () => ({
     enabled: true,
     config: { enabled: true, thresholdPercent: 5, checkMinutes: 5, paths: [], workingDirectories: true, kinds: [], minAgeMinutes: 60, cooldownMinutes: 60 },
@@ -123,6 +125,16 @@ describe('MobileApp', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(await screen.findByTestId('mobile-now')).toBeTruthy();
+  });
+
+  it('says on Now that semantic search is down, and a check in its sheet clears it', async () => {
+    render(<MobileApp detectSpeech={async () => noSpeech} />);
+    fireEvent.click(await screen.findByTestId('m-knowledge-alert'));
+    const sheet = await screen.findByRole('dialog', { name: 'Knowledge base' });
+    expect(sheet.textContent).toContain('Invalid range 0..0');
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }));
+    expect(await screen.findByText('The knowledge base works.')).toBeTruthy();
+    expect(screen.queryByTestId('m-knowledge-alert')).toBeNull();
   });
 
   it('lists the scheduled jobs on Now, those in trouble first, and opens them', async () => {

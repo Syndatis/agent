@@ -52,6 +52,7 @@ import type {
   FollowupSummary,
   HardwareQueueStatus,
   KnowledgeAvailability,
+  KnowledgeHealth,
   KnowledgeEntry,
   KnowledgeEntryChanges,
   KnowledgeEntryQuery,
@@ -1183,6 +1184,16 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
    */
   async getKnowledgeStatus(): Promise<KnowledgeAvailability> {
     return this.request('/api/knowledge/status');
+  }
+
+  /** What the knowledge base's last calls met; starts no engine. */
+  async getKnowledgeHealth(): Promise<KnowledgeHealth> {
+    return this.request('/api/knowledge/health');
+  }
+
+  /** Try the engine and a search by meaning now. */
+  async checkKnowledgeHealth(): Promise<KnowledgeHealth> {
+    return this.request('/api/knowledge/health/check', { method: 'POST' });
   }
 
   async listKnowledgeScopes(): Promise<KnowledgeScopeSummary[]> {
