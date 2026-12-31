@@ -386,6 +386,16 @@ started that failed, was stopped, or was cut off by a server restart. The run's
 tool calls pass the permission rules, and one that needs approval waits in the
 approvals list.
 
+A connection runs as many workflows at once as its `maxParallel` allows (one when
+it declares none), however they were started: `run_workflow`, a chat's workflow
+tool, the API, a resume or the server's own upkeep. One more waits, in the order
+they came, and its transcript says so; `run_workflow` answers `queued`, and
+stopping the run takes it out of the line. A run waiting for the user's answer
+frees its place and is next in line once answered. A changed `maxParallel` applies
+within seconds. A run counts on the connection it was started on, not on others its
+states name. Plain chats, and workflows that run inside another agent's turn
+(`run_adhoc_workflow`, a persona's workflow, a sub-workflow), are not counted.
+
 References: [Codex model discovery](https://developers.openai.com/codex/app-server),
 [Codex reasoning configuration](https://developers.openai.com/codex/config-reference),
 [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort).

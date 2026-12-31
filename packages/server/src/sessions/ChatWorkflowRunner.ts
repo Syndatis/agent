@@ -8,7 +8,7 @@ import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventC
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { HumanInputOption } from '@syndatis-agent/session-view';
 
-import type { WorkflowManager } from '../services/WorkflowManager.js';
+import { CONNECTION_QUEUE_NOTICE, type WorkflowManager } from '../services/WorkflowManager.js';
 
 import type { InputAnswer } from './pending-input.js';
 import type { SessionEvent } from './types.js';
@@ -320,6 +320,10 @@ export class ChatWorkflowRunner {
         });
         return;
       }
+      case InstrumentationEventType.ExecutorNotice:
+        // Why nothing happens yet: the run waits for its connection.
+        if (d.kind === CONNECTION_QUEUE_NOTICE) this.emit({ type: 'notice', data: { level: 'info', message: d.message } });
+        return;
       case InstrumentationEventType.AgentProgress:
         // Only real state transitions carry a `toState`; other AgentProgress
         // events (context management, stuck-recovery) are skipped — except

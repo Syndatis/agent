@@ -172,7 +172,7 @@ function fieldsFor(k: FormKind): Field[] {
           key: 'maxParallel',
           label: 'Max parallel',
           type: 'number',
-          hint: 'Batch width for parallel Foreach loops. Unset or 1 = sequential.',
+          hint: 'Workflows that may run at once (more wait their turn), and the batch width of parallel Foreach loops. Unset or 1 = one at a time.',
         },
         { key: 'timeout', label: 'Timeout (ms)', type: 'number' },
         {

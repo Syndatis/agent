@@ -1,6 +1,6 @@
 import path from 'path';
 
-import { StateBasedAgentFactory } from '@syndatis-agent/core/agents/StateBasedAgentFactory';
+import { StateBasedAgentFactory, type HumanInputHandler } from '@syndatis-agent/core/agents/StateBasedAgentFactory';
 import { isRegistryId, mcpServersForWorkflow, persistentMemoryKeyFor, workflowUsesAbilities } from '@syndatis-agent/core/agents/workflow-launch';
 import { LLMExecutor, type StreamingChunk } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
@@ -37,6 +37,7 @@ import { applyExecutionSettings, executionSettings } from './execution-settings.
 import type { SessionStore } from './SessionStore.js';
 import { bindingLacksOutcome } from './TodoService.js';
 import type { FinishedRun } from './workflow-runs.js';
+import { WorkflowSlots, type WorkflowSlot } from './workflow-slots.js';
 import { WorkflowProgressNarrator } from './WorkflowProgressNarrator.js';
 
 export interface WorkflowExecution {
@@ -105,6 +106,10 @@ export interface WorkflowExecution {
   todoDelegate?: string;
   /** The session that started this run in the background and is told how it ends. */
   parentSessionId?: string;
+  /** The run's place on its connection (see `takeSlot`); none for a connection without an id. */
+  slot?: WorkflowSlot;
+  /** The caller's sink for the run's events, for what the manager itself has to say to it. */
+  onEvent?: (event: InstrumentationEvent) => void;
 }
 
 /**
@@ -148,6 +153,9 @@ interface RuntimeOptions {
   withoutMcp?: boolean;
 }
 
+/** The `kind` of the notices that say a run waits for its connection. */
+export const CONNECTION_QUEUE_NOTICE = 'connection_queue';
+
 /** How many of a revived run's stored events come back into memory (the rest are replayed from the store). */
 const STORED_EVENTS_LOADED = 500;
 
@@ -173,6 +181,7 @@ export class WorkflowManager {
   private eventStore?: ChatHistoryStore;
   private readonly journals = new Map<string, EventJournal>();
   private humanInputHandler: WorkflowHumanInputHandler;
+  private readonly slots = new WorkflowSlots();
   /** Explicit default connection supplied at construction; unset means resolve the server default per run. */
   private connectionConfig: ConnectionConfig | undefined;
   private sessionStore: SessionStore | undefined;
@@ -269,7 +278,9 @@ export class WorkflowManager {
   }
 
   /**
-   * Start a new workflow execution (decoupled from streaming).
+   * Start a new workflow execution (decoupled from streaming). When its
+   * connection already runs as many workflows as its `maxParallel` allows, the
+   * run waits for one of them to finish (see `takeSlot`).
    * @param workflowPath Path to the workflow JSON file (absolute or relative to WORKFLOWS_DIR)
    * @param params Initial parameters for the workflow
    * @param options.connectionOverride Optional connection config used in place of the
@@ -349,6 +360,7 @@ export class WorkflowManager {
         currentState: agent.getCurrentState(),
         mcpWrapper,
         ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
+        ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         // Launched from inside a turn, with no scope of its own named: a
         // delegation of that turn's run (see todoRunFor). The mark is stored
         // with the run below, before its assignment is attempted.
@@ -409,6 +421,7 @@ export class WorkflowManager {
         }
       }
 
+      await this.takeSlot(execution);
       void this.runWorkflowAsync(execution);
       return executionId;
     } catch (error: any) {
@@ -470,7 +483,7 @@ export class WorkflowManager {
         tools: [], // every tool comes from MCP servers and native plugins through abilities
         instrumentation: new CompoundInstrumentation(instrumentations),
         initialParams: params,
-        humanInputHandler: this.humanInputHandler.forExecution(executionId),
+        humanInputHandler: this.inputHandlerFor(executionId),
         abortOnError: false,
         workingDirectory: projectWorkingDir,
         workspaceScope: opts.workspaceScope,
@@ -486,6 +499,69 @@ export class WorkflowManager {
       await this.closeMcp(mcpWrapper, executionId);
       throw error;
     }
+  }
+
+  /**
+   * Take the run's place on its connection, or a place in line for one. Set
+   * before this returns, so whoever started the run can be told it waits.
+   * An unset `maxParallel` counts as 1, as it does for a parallel Foreach.
+   */
+  private async takeSlot(execution: WorkflowExecution): Promise<void> {
+    const connection = execution.connection;
+    const id = connection?.id ?? connection?.connectionId;
+    execution.slot = undefined;
+    if (typeof id !== 'string' || !id) return;
+    execution.slot = this.slots.take(id, async () => {
+      const stored = await ConnectionService.getConnection(id).catch(() => null);
+      const width = (stored ?? connection)?.maxParallel;
+      return typeof width === 'number' && width >= 1 ? width : 1;
+    });
+    await execution.slot.ready;
+  }
+
+  /** Wait until the run has its place, telling its viewers when that takes a wait. False when it was stopped first. */
+  private async waitForSlot(execution: WorkflowExecution, slot: WorkflowSlot): Promise<boolean> {
+    await slot.ready;
+    if (!slot.waiting) return slot.granted;
+    const name = `'${execution.connection?.name || slot.connectionId}'`;
+    this.announce(execution, `Waiting for connection ${name}: it runs ${slot.width} workflow${slot.width === 1 ? '' : 's'} at a time `
+      + `(its max parallelism). Place in line: ${slot.position}.`);
+    const granted = await slot.granted;
+    if (granted) this.announce(execution, `Connection ${name} has room: the workflow is running.`);
+    return granted;
+  }
+
+  private announce(execution: WorkflowExecution, message: string): void {
+    const event: InstrumentationEvent = {
+      type: InstrumentationEventType.ExecutorNotice,
+      data: { kind: CONNECTION_QUEUE_NOTICE, message },
+      emitter: execution.workflowConfig?.name,
+    };
+    execution.sseInstrumentation.emit(event);
+    execution.onEvent?.(event);
+  }
+
+  /**
+   * A run's human input. While it waits for the user its place on the
+   * connection is free for another run, or a question nobody answers would
+   * hold up every workflow there; the answer puts it at the head of the line.
+   */
+  private inputHandlerFor(executionId: string): HumanInputHandler {
+    const handler = this.humanInputHandler.forExecution(executionId);
+    return {
+      ...handler,
+      requestInput: async (...args) => {
+        const execution = this.executions.get(executionId);
+        const slot = execution?.slot;
+        slot?.park();
+        try {
+          return await handler.requestInput(...args);
+        } finally {
+          slot?.unpark();
+          if (execution && slot) await this.waitForSlot(execution, slot);
+        }
+      },
+    };
   }
 
   /**
@@ -742,6 +818,8 @@ export class WorkflowManager {
     let todoRun: TodoRun | undefined;
     /** Set when the run ends by itself; a run someone stopped has none. */
     let outcome: FinishedRun['outcome'] | undefined;
+    // This start's own: a run resumed while this one unwinds has another.
+    const slot = execution.slot;
     // Alive for the TODO while it runs: an element it holds is not stale, and
     // a list it is bound into is not removed under it.
     const releaseTodoRun = trackTodoRun(execution.executionId);
@@ -750,6 +828,9 @@ export class WorkflowManager {
         type: 'workflow_started',
         data: { executionId: execution.executionId, workflowPath: execution.workflowPath, ...(resumed ? { resumed: true } : {}) },
       });
+      if (slot && !(await this.waitForSlot(execution, slot))) {
+        throw Object.assign(new Error('Stopped while waiting for its connection'), { name: 'WorkflowInterruptedError' });
+      }
       // Live progress narration for iterative runs, when a default connection
       // is configured (its model writes the updates). Here so the start and
       // resume paths both get it; a narrator stopped by an interrupt never
@@ -831,6 +912,7 @@ export class WorkflowManager {
         emitOn(execution.sseInstrumentation, { type: 'error', data: { error: execution.error } });
       }
     } finally {
+      slot?.release();
       // What a bound run left in progress goes back to planned with a note,
       // for its caller to settle; a resumed run starts it again.
       if (todoRun?.scope.requireBinding === true) {
@@ -1002,6 +1084,7 @@ export class WorkflowManager {
     this.journals.delete(executionId);
     await journal?.flush().catch((err) => console.warn(`[WorkflowManager] Could not store the last events of ${executionId}:`, err));
     this.executions.delete(executionId);
+    live?.slot?.stop();
     if (live) this.humanInputHandler.cancelAllForExecution(executionId);
     await this.closeMcp(live?.mcpWrapper, executionId);
   }
@@ -1073,6 +1156,7 @@ export class WorkflowManager {
     execution.interruptReason = cancelReason;
     execution.status = 'interrupted';
     execution.error = cancelReason;
+    execution.slot?.stop();
 
     // Capture agent state for future resume (best-effort — never let
     // a serialization failure prevent the interrupt from landing).
@@ -1356,6 +1440,7 @@ export class WorkflowManager {
         .catch(err => console.warn('[WorkflowManager] Persist resume failed:', err));
     }
 
+    await this.takeSlot(exec);
     void this.runWorkflowAsync(exec, true);
     return true;
   }
@@ -1444,6 +1529,7 @@ export class WorkflowManager {
    * Close all connections and cleanup.
    */
   public shutdown(): void {
+    this.slots.close();
     for (const [_, execution] of this.executions) {
       execution.sseInstrumentation.closeAll();
     }

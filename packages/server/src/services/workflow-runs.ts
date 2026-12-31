@@ -34,6 +34,7 @@ export interface FinishedRun {
 
 export const RUN_WORKFLOW_TOOL_NAME = 'run_workflow';
 const MAX_REPORT_CHARS = 8_000;
+const QUEUED_NOTE = 'Its connection already runs as many workflows as it allows, so it starts when one of them ends. ';
 const REPORT_NOTE = 'You will get a message here when it ends. Do not poll it or wait for it.';
 
 /** Runs a function outside the turn it is called from: that turn's TODO run, subagent host and permission gate end with it. */
@@ -118,9 +119,17 @@ export interface RunPlacement { projectId?: string; taskId?: string; projectDire
  * and names the project in the call.
  */
 export function createRunWorkflowTool(manager: SessionManager, chatId: string, placement?: (input: Record<string, unknown>) => RunPlacement): Tool {
+  const started = (sessionId: string) => {
+    const metadata = manager.getSession(sessionId)?.getHead().metadata;
+    return { executionId: metadata?.executionId, ...(metadata?.queued === true
+      ? { status: 'queued', note: QUEUED_NOTE + REPORT_NOTE } : { status: 'running', note: REPORT_NOTE }) };
+  };
   const run = async (input: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const resume = text(input.resume);
-    if (resume) return { ...await inBackground(resume, () => manager.resumeStartedWorkflow(chatId, resume)), status: 'running', note: REPORT_NOTE };
+    if (resume) {
+      const resumed = await inBackground(resume, () => manager.resumeStartedWorkflow(chatId, resume));
+      return { ...started(resumed.sessionId), ...resumed };
+    }
 
     const workflowId = text(input.workflow);
     const config = workflowId && /^[\w.-]+$/.test(workflowId) ? await WorkflowService.getWorkflow(workflowId) : null;
@@ -149,14 +158,12 @@ export function createRunWorkflowTool(manager: SessionManager, chatId: string, p
       connectionId: text(input.connectionId) ?? (placement ? undefined : text(chat.connectionId)),
       model: text(input.model), effort: text(input.effort),
     }));
-    return {
-      sessionId, executionId: manager.getSession(sessionId)?.getHead().metadata?.executionId, status: 'running',
-      note: REPORT_NOTE,
-    };
+    return { sessionId, ...started(sessionId) };
   };
   return {
     name: RUN_WORKFLOW_TOOL_NAME,
     description: 'Start a registered workflow in the background, as a session of its own under this chat, and return at once with its id. '
+      + 'A connection runs as many workflows at a time as its max parallelism allows; one more waits its turn. '
       + 'You are sent a message with its result when it finishes or fails, so end your turn or go on with other work: no polling, no job. '
       + 'Use this rather than calling the server\'s HTTP API. Without a workflow it lists the ones there are. '
       + 'With resume it continues a run you started that failed, was stopped, or was cut off by a restart.',

@@ -85,6 +85,16 @@ describe('run_workflow', () => {
     return { manager, call, context: () => context };
   }
 
+  test('says when the run waits for its connection', async () => {
+    const { manager, call } = setup();
+    const getSession = manager.getSession;
+    manager.getSession = (id: string) => (id === 'sess_run'
+      ? { getHead: () => ({ metadata: { executionId: 'exec_1', queued: true } }) } as never : getSession(id));
+    for (const args of [{ workflow: 'auditor', params: { focus: 'bridge' } }, { resume: 'exec_1' }]) {
+      expect(await call(args)).toMatchObject({ sessionId: 'sess_run', executionId: 'exec_1', status: 'queued', note: expect.stringContaining('starts when one of them ends') });
+    }
+  });
+
   test('starts the run under the chat, filed and placed as the chat is, outside its turn', async () => {
     const { manager, call, context } = setup();
     expect(await call({ workflow: 'auditor', params: { focus: 'bridge' } })).toMatchObject({ sessionId: 'sess_run', executionId: 'exec_1', status: 'running' });

@@ -188,6 +188,8 @@ export class WorkflowSession extends Session {
         // `session.metadata.workflowConfig`.
         workflowConfig: (exec as { workflowConfig?: unknown } | null)?.workflowConfig ?? null,
         ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
+        // Waits for a run on the same connection to finish (its maxParallel).
+        ...(exec?.slot?.waiting ? { queued: true } : {}),
         // Where the run is filed: without it a running workflow was listed under General.
         ...(exec?.workspaceScope?.projectId ? { projectId: exec.workspaceScope.projectId } : {}),
         ...(exec?.workspaceScope?.taskId ? { taskId: exec.workspaceScope.taskId } : {}),

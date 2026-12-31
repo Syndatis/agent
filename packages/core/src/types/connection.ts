@@ -139,9 +139,10 @@ export interface ConnectionConfig {
    */
   maxCompletionTokens?: number;
   /**
-   * Maximum number of elements a parallel-enabled Foreach loop may
-   * process concurrently on this connection (the batch width of the
-   * loop's grouped dispatch). Unset or 1 = sequential. Size it to what
+   * How much may run on this connection at once: elements of a
+   * parallel-enabled Foreach loop (the batch width of its grouped
+   * dispatch), and workflow runs on the server, where one more waits for
+   * another to finish. Unset or 1 = one at a time. Size it to what
    * the backing server can actually serve in parallel (e.g. llama.cpp
    * `--parallel <n>` slots, a remote provider's rate limits).
    */

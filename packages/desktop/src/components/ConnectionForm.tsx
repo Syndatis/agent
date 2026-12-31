@@ -850,9 +850,9 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             disabled={isLoading}
           />
           <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
-            How many elements a parallel-enabled Foreach loop may process at once on this
-            connection. Size it to what the server can genuinely serve concurrently (e.g.
-            llama.cpp <code>--parallel</code> slots). Leave blank for sequential.
+            How many workflows may run at once on this connection (more wait their turn), and
+            how many elements a parallel-enabled Foreach loop may process at once. Size it to what the server can genuinely serve concurrently (e.g.
+            llama.cpp <code>--parallel</code> slots). Leave blank for one at a time.
           </div>
         </div>
 

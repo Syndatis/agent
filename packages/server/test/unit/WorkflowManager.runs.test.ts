@@ -413,3 +413,140 @@ describe('WorkflowManager: telling the session that started a run', () => {
     expect(finished.mock.calls[0][0]).toMatchObject({ parentSessionId: 'sess_chat', outcome: 'completed' });
   });
 });
+
+describe('WorkflowManager: runs taking turns on a connection', () => {
+  /** Runs that go on until told to finish, in the order they began. */
+  let begun: Array<{ n: unknown; finish: () => void }>;
+  const order = () => begun.map(({ n }) => n);
+  const connection = (maxParallel?: number, id = 'conn-1') => ({ connectionOverride: { provider: 'openai', id, name: id, maxParallel } });
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const waiting = (m: WorkflowManager, id: string) => m.getExecutionStatus(id)?.slot?.waiting;
+
+  beforeEach(() => {
+    begun = [];
+    vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue(null);
+    agents.behaviour = (options) => new Promise((resolve) => {
+      begun.push({ n: options.initialParams.n, finish: () => resolve({ done: true }) });
+    });
+  });
+
+  test('without a maxParallel one runs at a time, the rest in the order they came', async () => {
+    const m = manager();
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) ids.push(await m.startWorkflow('wf', { n }, connection()));
+    expect(ids.map((id) => waiting(m, id))).toEqual([false, true, true]);
+    await quiet();
+    expect(order()).toEqual([1]);
+    begun[0].finish();
+    await vi.waitFor(() => expect(order()).toEqual([1, 2]));
+    await quiet();
+    expect(order()).toEqual([1, 2]);
+    begun[1].finish();
+    await vi.waitFor(() => expect(order()).toEqual([1, 2, 3]));
+  });
+
+  test('as many run as maxParallel allows, starts at once included, and connections do not hold one another up', async () => {
+    const m = manager();
+    await Promise.all([1, 2, 3].map((n) => m.startWorkflow('wf', { n }, connection(2))));
+    await m.startWorkflow('wf', { n: 'other' }, connection(1, 'conn-2'));
+    await vi.waitFor(() => expect(begun).toHaveLength(3));
+    await quiet();
+    expect(order()).toHaveLength(3);
+    expect(order()).toContain('other');
+  });
+
+  test('the setting on file counts, read again when a place comes free', async () => {
+    const stored = vi.mocked(ConnectionService.getConnection).mockResolvedValue({ id: 'conn-1', maxParallel: 1 } as never);
+    const m = manager();
+    for (const n of [1, 2, 3]) await m.startWorkflow('wf', { n }, connection(9));
+    await quiet();
+    expect(order()).toEqual([1]);
+    stored.mockResolvedValue({ id: 'conn-1', maxParallel: 2 } as never);
+    begun[0].finish();
+    await vi.waitFor(() => expect(order()).toEqual([1, 2, 3]));
+  });
+
+  test('a run that fails frees its place', async () => {
+    const goOn = agents.behaviour!;
+    agents.behaviour = async (options) => {
+      if (options.initialParams.n === 1) throw new Error('boom');
+      return goOn(options);
+    };
+    const m = manager();
+    await m.startWorkflow('wf', { n: 1 }, connection());
+    await m.startWorkflow('wf', { n: 2 }, connection());
+    await vi.waitFor(() => expect(order()).toEqual([2]));
+  });
+
+  test('a run stopped while it waits never starts, loses its place, and can be resumed', async () => {
+    const m = manager();
+    await m.startWorkflow('wf', { n: 1 }, connection());
+    const second = await m.startWorkflow('wf', { n: 2 }, connection());
+    await m.startWorkflow('wf', { n: 3 }, connection());
+    expect(m.cancelWorkflow(second, 'not now')).toBe(true);
+    expect(await settled(m, second)).toBe('interrupted');
+    expect(m.getExecutionStatus(second)?.error).toBe('not now');
+    begun[0].finish();
+    await vi.waitFor(() => expect(order()).toEqual([1, 3]));
+
+    expect(await m.resumeWorkflow(second)).toBe(true);
+    await quiet();
+    expect(order()).toEqual([1, 3]);
+    expect(waiting(m, second)).toBe(true);
+    begun[1].finish();
+    await vi.waitFor(() => expect(order()).toEqual([1, 3, 2]));
+  });
+
+  test('a run waiting for the user lets another run, and goes first once answered', async () => {
+    const goOn = agents.behaviour!;
+    const answered = vi.fn();
+    agents.behaviour = async (options) => {
+      if (options.initialParams.n === 'asks') {
+        await options.humanInputHandler.requestInput('continue?', [{ name: 'go', label: 'Go' }]);
+        answered();
+      }
+      return goOn(options);
+    };
+    const m = manager();
+    const asks = await m.startWorkflow('wf', { n: 'asks' }, connection());
+    await m.startWorkflow('wf', { n: 2 }, connection());
+    await m.startWorkflow('wf', { n: 3 }, connection());
+    await vi.waitFor(() => expect(order()).toEqual([2]));
+
+    expect(m.provideHumanInput(asks, 'go')).toBe(true);
+    await quiet();
+    expect(answered).not.toHaveBeenCalled();
+    begun[0].finish();
+    await vi.waitFor(() => expect(order()).toEqual([2, 'asks']));
+    begun[1].finish();
+    await vi.waitFor(() => expect(order()).toEqual([2, 'asks', 3]));
+  });
+
+  test('stopping a run that waits for the user ends it though the connection is busy', async () => {
+    const goOn = agents.behaviour!;
+    agents.behaviour = (options) => (options.initialParams.n === 'asks'
+      ? options.humanInputHandler.requestInput('continue?', [{ name: 'go', label: 'Go' }]) : goOn(options));
+    const m = manager();
+    const asks = await m.startWorkflow('wf', { n: 'asks' }, connection());
+    await m.startWorkflow('wf', { n: 2 }, connection());
+    await vi.waitFor(() => expect(order()).toEqual([2]));
+    m.cancelWorkflow(asks);
+    expect(await settled(m, asks)).toBe('interrupted');
+    await m.startWorkflow('wf', { n: 3 }, connection());
+    await quiet();
+    expect(order()).toEqual([2]);
+  });
+
+  test('a waiting run says why, to its viewers and to the caller that mirrors it', async () => {
+    const m = manager();
+    await m.startWorkflow('wf', { n: 1 }, connection());
+    const seen: string[] = [];
+    const onEvent = (event: { type: string; data?: unknown }) => {
+      if (event.type === 'executor_notice') seen.push((event.data as { message: string }).message);
+    };
+    await m.startWorkflow('wf', { n: 2 }, { ...connection(), onEvent });
+    await vi.waitFor(() => expect(seen).toEqual([expect.stringMatching(/Waiting for connection 'conn-1': it runs 1 workflow at a time .* Place in line: 1\./)]));
+    begun[0].finish();
+    await vi.waitFor(() => expect(seen[1]).toContain('the workflow is running'));
+  });
+});
