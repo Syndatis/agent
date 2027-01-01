@@ -8,6 +8,7 @@
  * and reloads when a TODO call finishes; photos and audio ride a message;
  * the Info tab renames, moves the working directory and deletes.
  */
+import type { SessionInfo } from '@syndatis-agent/session-view';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest'; // eslint-disable-line import-x/order -- deferred imports below follow vi.mock()
 
@@ -37,6 +38,12 @@ const titleSpy = vi.fn(async (_id: string, title: string) => title);
 const generateSpy = vi.fn(async (_id: string) => 'Parser split into modules');
 const dirSpy = vi.fn(async (_id: string, dir: string) => dir);
 const deleteSpy = vi.fn(async (_id: string) => undefined);
+
+const infoSpy = vi.fn(async (id: string): Promise<SessionInfo> => ({
+  id, type: 'chat', startedAt: '2026-11-08T09:00:00.000Z', turns: 7, turnUnit: 'message',
+  connection: { id: 'c-1', name: 'Team model' }, model: 'big-model',
+  project: { id: 'general', name: 'General' }, task: { id: 'general:default', name: 'Default' },
+}));
 
 vi.mock('../../src/lib/api', () => ({
   getAgentSession: vi.fn(async (id: string) => ({
@@ -89,6 +96,7 @@ vi.mock('../../src/lib/api', () => ({
   deliverableUrl: vi.fn(async (href: string) => `http://srv${href}`),
   cancelQueuedMessage: (id: string, queueId: string) => cancelQueuedSpy(id, queueId),
   listReflections: vi.fn(async () => []),
+  getSessionInfo: (id: string) => infoSpy(id),
   getEarlierEvents: (...args: unknown[]) => earlierSpy(...args),
   reflectOnSession: (id: string) => reflectSpy(id),
   listFollowups: vi.fn(async () => []),
@@ -448,6 +456,20 @@ describe('MobileSessionView', () => {
     expect(rows[2]).toContain('Latest question.');
     // Nothing is stored before the page: no more to load.
     expect(screen.queryByTestId('m-load-earlier')).toBeNull();
+  });
+
+  it('shows when the session started, its turns and its connection by name in the Info tab', async () => {
+    render(<MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: 'Info' })); });
+    expect(infoSpy).toHaveBeenCalledWith('sess-1');
+    const value = (label: string) => screen.getByText(label, { selector: 'dt' }).nextElementSibling?.textContent;
+    expect(value('Started')).toContain('2026');
+    expect(value('Turns')).toBe('7');
+    expect(value('Connection')).toBe('Team model · big-model');
   });
 
   it('opens a reflection from the Info tab, through the shell', async () => {

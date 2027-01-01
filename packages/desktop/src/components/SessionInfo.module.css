@@ -1,0 +1,45 @@
+/* In document.body, under the header's info button: above the main pane and its overlays (1000), below dialogs (1100). */
+.panel {
+  position: fixed;
+  z-index: 1050;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--fs-sm);
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  align-items: baseline;
+  margin: 0;
+}
+
+.rows dt {
+  color: var(--text-secondary);
+}
+
+.rows dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.loading,
+.error {
+  margin: 0;
+}
+
+.loading {
+  color: var(--text-secondary);
+}
+
+.error {
+  color: var(--error-text);
+}

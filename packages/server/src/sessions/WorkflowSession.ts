@@ -169,7 +169,8 @@ export class WorkflowSession extends Session {
       id: this.id,
       type: this.type,
       status: this.mapExecutionStatus(exec?.status, awaitingInput),
-      createdAt: this.createdAt.toISOString(),
+      // The run's own start: this object is built anew when a run is revived.
+      createdAt: (exec?.startTime ?? this.createdAt).toISOString(),
       updatedAt: this._updatedAt.toISOString(),
       title: this.title,
       currentState: exec?.currentState,
@@ -188,6 +189,9 @@ export class WorkflowSession extends Session {
         // `session.metadata.workflowConfig`.
         workflowConfig: (exec as { workflowConfig?: unknown } | null)?.workflowConfig ?? null,
         ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
+        ...(exec?.connection?.id ? { connectionId: exec.connection.id } : {}),
+        ...(exec?.connection?.model ? { model: exec.connection.model } : {}),
+        ...(exec?.connection?.reasoningEffort ? { effort: exec.connection.reasoningEffort } : {}),
         // Waits for a run on the same connection to finish (its maxParallel).
         ...(exec?.slot?.waiting ? { queued: true } : {}),
         // Where the run is filed: without it a running workflow was listed under General.

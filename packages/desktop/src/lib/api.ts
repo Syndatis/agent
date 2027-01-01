@@ -715,6 +715,8 @@ export const sendSessionMessage = (
  */
 export const reflectOnSession = (id: string, params: { connectionId?: string; model?: string; effort?: string; title?: string } = {}) =>
   sharedClient.reflectOnSession(id, params);
+/** When a session started, its turns so far, what it runs on, and its project and task. */
+export const getSessionInfo = (id: string) => sharedClient.getSessionInfo(id);
 /** The reflection chats opened on a session, newest first. */
 export const listReflections = (id: string) => sharedClient.listReflections(id);
 /**

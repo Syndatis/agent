@@ -18,6 +18,7 @@ import { useApprovalSession, useAskedByApprovalDialog, usePermissionApprovals } 
 import ProjectDashboardLink from '../components/ProjectDashboardLink';
 import RecentArtifacts from '../components/RecentArtifacts';
 import { ReflectControl, ReflectionBanner, ReflectionMark, reflectionTargetOf } from '../components/Reflection';
+import { connectionLabel, turnsLabel, useSessionInfo } from '../components/SessionInfo';
 import TodoPanel from '../components/TodoPanel';
 import { TodoTitlesContext } from '../components/todoTitles';
 import { WorkflowOutputActions, WorkflowOutputBody } from '../components/WorkflowOutputModal';
@@ -25,6 +26,7 @@ import { useTodoList } from '../hooks/useTodoList';
 import { listProjects, type ProjectWithTasks } from '../lib/api';
 import { ATTACHMENT_LIMITS, attachmentsProblem, readAttachment } from '../lib/attachments';
 import { errorText } from '../lib/error-text';
+import { jobTime } from '../lib/job-format';
 import { appendDictation, type SpeechBackend } from '../lib/speech';
 import { coerceWorkflowParams } from '../lib/workflow-params';
 import { scopeLabel } from '../lib/workspace-scope';
@@ -848,6 +850,8 @@ const InfoPanel: React.FC<{
   const connectionId = movedTo?.connectionId ?? str(meta.connectionId);
   const model = movedTo ? movedTo.model : str(meta.model);
   const busy = state.status === 'running' || state.status === 'waiting-input';
+  // Read again when a turn starts or ends, and when the chat moves to another connection.
+  const { info } = useSessionInfo(snapshot?.id, `${state.status} ${connectionId ?? ''} ${model ?? ''}`);
   // A chat on a coding agent: its model and effort change, not its connection.
   const agentProvider = snapshot?.type === 'chat' && isCodingProvider(meta.externalProvider) ? meta.externalProvider : undefined;
   const projectId = str(meta.projectId) ?? 'general';
@@ -888,6 +892,14 @@ const InfoPanel: React.FC<{
             </dd>
           </>
         )}
+        {info && (
+          <>
+            <dt>Started</dt>
+            <dd>{jobTime(info.startedAt)}</dd>
+            <dt>Turns</dt>
+            <dd>{turnsLabel(info)}</dd>
+          </>
+        )}
         {(str(meta.projectId) || str(meta.taskId)) && (
           <>
             <dt>Filed under</dt>
@@ -902,10 +914,10 @@ const InfoPanel: React.FC<{
             <dd>{directory}</dd>
           </>
         )}
-        {switchable && (connectionId || model) && (
+        {(info || connectionId || model) && (
           <>
             <dt>Connection</dt>
-            <dd>{[connectionId, model].filter(Boolean).join(' · ')}</dd>
+            <dd>{[info ? connectionLabel(info) : connectionId, info ? info.model : model].filter(Boolean).join(' · ')}</dd>
           </>
         )}
         <dt>Session</dt>

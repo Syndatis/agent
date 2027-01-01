@@ -86,6 +86,15 @@ describe('sessionsRoutes', () => {
     expect(res.status).toBe(401);
   });
 
+  test('GET /:id/info answers the session\'s facts, and 404 for no such session', async () => {
+    const info = { id: 's1', turns: 3 };
+    const app = buildApp({ ...fakeManager(), sessionInfo: vi.fn(async (id: string) => (id === 's1' ? info : null)) });
+    const found = await request(app).get('/api/agent-sessions/s1/info');
+    expect(found.status).toBe(200);
+    expect(found.body).toEqual({ info });
+    expect((await request(app).get('/api/agent-sessions/nope/info')).status).toBe(404);
+  });
+
   describe('POST /', () => {
     test('creates a chat session', async () => {
       const manager = fakeManager();

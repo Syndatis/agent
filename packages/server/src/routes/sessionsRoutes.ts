@@ -120,6 +120,13 @@ export function createSessionsRouter(manager: SessionManager): Router {
     res.status(200).json({ session: session.getSnapshot() });
   });
 
+  // When it started, how many turns it has run, its connection, project and task.
+  router.get('/:id/info', async (req, res) => {
+    const info = await manager.sessionInfo(req.params.id);
+    if (!info) throw notFound(`Session '${req.params.id}' not found.`);
+    res.json({ info });
+  });
+
   router.post('/:id/messages', async (req, res) => {
     const session = await sessionOr404(req.params.id);
     const { content, options, attachments, delivery } = req.body ?? {};

@@ -24,7 +24,7 @@ import { getJobsProvider } from '@syndatis-agent/core/services/jobs';
 import { getMeshProvider } from '@syndatis-agent/core/services/mesh';
 import { assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork } from '@syndatis-agent/core/services/todo/index';
 import { describeAgentProvider, isAgentProvider, isConnectionActive, isLLMProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
-import { CODING_PROVIDERS, isCodingProvider, type CodingProvider, type CodingSessionParams } from '@syndatis-agent/session-view';
+import { CODING_PROVIDERS, isCodingProvider, type CodingProvider, type CodingSessionParams, type SessionInfo } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -59,6 +59,7 @@ import { createMcpAttachTools, MCP_ATTACH_TOOL_NAME, type McpConnection } from '
 import { synthesizeEventLog } from './message-events.js';
 import { cutEvent, outlineFor, RUN_EVENTS_MAX, type ReplayOutline } from './replay-outline.js';
 import { SelfImprovementSession, type ImprovementProgress } from './SelfImprovementSession.js';
+import { readSessionInfo } from './session-info.js';
 import { SessionRequestError, sessionDirectory } from './session-request-error.js';
 import type { Session } from './Session.js';
 import type { SessionEvent,
@@ -1783,6 +1784,12 @@ export class SessionManager {
     const toolProfile = cfg.toolProfile === 'coding' || cfg.toolProfile === 'parallel' || cfg.toolProfile === 'default' ? cfg.toolProfile : undefined;
     const allowAllSubagents = cfg.allowAllSubagents === true ? true : undefined;
     return { nativePlugins, mcpServers, workflows, toolProfile, allowAllSubagents };
+  }
+
+  /** When a session started, its turns, what it runs on and where it is filed; null for no such session. */
+  async sessionInfo(id: string): Promise<SessionInfo | null> {
+    const session = await this.getOrResumeSession(id);
+    return session ? readSessionInfo(session, this.chatHistoryStore) : null;
   }
 
   /** The followup chats opened from a session, newest first. */

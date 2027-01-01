@@ -7,6 +7,7 @@ import type {
   ExecutorModelCatalog,
   GoalState,
   SessionAttachment,
+  SessionInfo,
   SessionSnapshot,
   TaskExecutor,
   TaskPauseRecord,
@@ -595,6 +596,11 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
     return (await this.request<{ sessionId: string }>(`/api/agent-sessions/${segment(id)}/reflect`, {
       method: 'POST', body: json(params),
     })).sessionId;
+  }
+
+  /** When a session started, its turns so far, what it runs on, and its project and task. */
+  async getSessionInfo(id: string): Promise<SessionInfo> {
+    return (await this.request<{ info: SessionInfo }>(`/api/agent-sessions/${segment(id)}/info`)).info;
   }
 
   /** The reflection chats opened on a session, newest first. */

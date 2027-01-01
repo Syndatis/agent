@@ -82,6 +82,27 @@ export interface SessionSnapshot {
 }
 
 /**
+ * A session's own facts, as `GET /api/agent-sessions/:id/info` answers them:
+ * read when asked for, so the turn count is the current one.
+ */
+export interface SessionInfo {
+  id: string;
+  type: SessionType;
+  startedAt: string;
+  turns: number;
+  /** What a turn is here: a message answered (chats), or one call to the model (workflow runs, which have no messages). */
+  turnUnit: 'message' | 'model-call';
+  /** What the session runs on; no `name` when the connection has since been deleted. */
+  connection?: { id: string; name?: string };
+  /** The coding agent that runs the session, when one does. */
+  agent?: string;
+  model?: string;
+  effort?: string;
+  project: { id: string; name: string };
+  task: { id: string; name: string };
+}
+
+/**
  * The event set stays open because chat, workflow, editor, and instrumentation
  * producers add domain-specific names. `seq` is copied from the SSE id by
  * clients; `emitter` attributes nested agent events.

@@ -1,7 +1,7 @@
 import * as path from 'path';
 
 import { FileService } from '@syndatis-agent/core/services';
-import type { ChatGoal, WorkspaceActivity } from '@syndatis-agent/session-view';
+import type { ChatGoal, SessionInfo, WorkspaceActivity } from '@syndatis-agent/session-view';
 import { Database, open } from 'sqlite';
 import sqlite3 from 'sqlite3';
 
@@ -446,6 +446,23 @@ export class ChatHistoryStore {
       [sessionId, beforeSeq, Math.max(0, turns - 1)],
     );
     return rows[0]?.seq;
+  }
+
+  /**
+   * How many turns a session has run, from its stored events: messages that
+   * started a turn (one steered into a running turn did not), or a workflow
+   * run's calls to the model.
+   */
+  async countTurns(sessionId: string, unit: SessionInfo['turnUnit']): Promise<number> {
+    await this.migrateEventLog(sessionId);
+    const row = await this.assertReady().get<{ turns: number }>(
+      unit === 'model-call'
+        ? `SELECT COUNT(*) AS turns FROM session_events WHERE session_id = ? AND type = 'prompt_execution_started'`
+        : `SELECT COUNT(*) AS turns FROM session_events WHERE session_id = ? AND type = 'message_user'
+           AND COALESCE(json_extract(event, '$.data.delivery'), '') <> 'steer'`,
+      [sessionId],
+    );
+    return row?.turns ?? 0;
   }
 
   /** The first user turn starting at or after `fromSeq` and before `beforeSeq`. */

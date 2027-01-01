@@ -574,6 +574,17 @@ checkout. Nothing locks the directory against terminals, native workflow tools
 or other server instances. Use separate checkouts for parallel edits.
 Nothing creates worktrees automatically.
 
+## Session info
+
+The **ⓘ** button beside a session's title shows when the session started, how
+many turns it has run, the connection and model it runs on, and the project and
+task it is filed under; on a phone the same facts are in the session's Info tab.
+They come from `GET /api/agent-sessions/:id/info`, read when the panel opens. A
+chat's turns are the messages that started one (a message steered into a running
+turn did not); a workflow run has no messages, so its calls to the model are
+counted, those of the agents it delegates to included. Both are counted from the
+stored event log, so compaction and restarts do not change them.
+
 ## Reflection chats
 
 **Reflect** in a session's bar (desktop and phone) opens a native chat about that

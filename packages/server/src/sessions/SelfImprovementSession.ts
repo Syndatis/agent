@@ -74,7 +74,7 @@ export class SelfImprovementSession extends Session {
       error: this.error,
       metadata: {
         projectId: this.request.projectId, taskId: this.request.taskId, projectDirectory: this.directory,
-        selfImprovement: true, hasEventLog: true,
+        connectionId: this.request.connectionId, selfImprovement: true, hasEventLog: true,
         stage: improvementStages(this.request)[this.progress.next]?.id ?? 'finished',
       },
     };

@@ -116,6 +116,7 @@ import {
   initialSessionViewState,
   seedSessionViewState,
 } from './sessionEventReducer';
+import SessionInfoButton from './SessionInfo';
 import SessionLaunchNotice from './SessionLaunchNotice';
 import TodoPanel from './TodoPanel';
 import { TodoTitlesContext } from './todoTitles';
@@ -1687,6 +1688,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           {dashboardChat ? 'Coordinator' : session.title ??
             (session.type === 'chat' ? 'Chat session' : session.id.slice(0, 8))}
         </span>
+        <SessionInfoButton sessionId={session.id} refreshKey={effectiveStatus} className={styles.compactButton} />
         {(session.type !== 'chat' || !!session.metadata?.externalProvider) && (
           <span className={`${styles.statusBadge} ${statusBadgeClass}`}>{effectiveStatus}</span>
         )}
