@@ -306,4 +306,42 @@ describe('security-auditor.json v3.0.0', () => {
       knownVulnCount: 0,
     });
   });
+
+  it('flags a zero-finding partial report when chains were traced but verification produced nothing', async () => {
+    const config = loadWorkflow();
+    const byName = new Map(config.states.map((s) => [s.name, s]));
+    const collate = byName.get('collate_findings') as DecisionStateConfig;
+    const incomplete = collate.transitions!.find((t) => t.name === 'incomplete')!;
+    expect(incomplete.target).toBe('partial_report_gate');
+
+    const ctx = { params: new Map<string, unknown>(), allowTrusted: true };
+    const fires = await ProviderExecutorFactory.execute(
+      { type: 'expression', expression: incomplete.condition!, trusted: true },
+      { ...ctx, result: { chainCount: 31, totalFindings: 0 } },
+    );
+    expect(fires.success && fires.data).toBe(true);
+    const normal = await ProviderExecutorFactory.execute(
+      { type: 'expression', expression: incomplete.condition!, trusted: true },
+      { ...ctx, result: { chainCount: 31, totalFindings: 5 } },
+    );
+    expect(normal.success && normal.data).toBe(false);
+    const zeroChains = await ProviderExecutorFactory.execute(
+      { type: 'expression', expression: incomplete.condition!, trusted: true },
+      { ...ctx, result: { chainCount: 0, totalFindings: 0 } },
+    );
+    expect(zeroChains.success && zeroChains.data).toBe(false);
+
+    const gate = byName.get('partial_report_gate') as DecisionStateConfig;
+    const params = new Map<string, unknown>([
+      ...Object.entries(incomplete.parameterMappings ?? {}).map(([k, v]) => [k, v === 'result.chainCount' ? 31 : v === 'result.parseErrorCount' ? 2 : 9] as [string, unknown]),
+    ]);
+    const result = await ProviderExecutorFactory.execute(gate.decisionProvider!, { ...ctx, params });
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({
+      auditReportPath: '',
+      totalFindings: 0,
+      entryPointCount: 9,
+    });
+    expect((result.data as any).summary).toContain('31 chains were traced but 0 findings were verified');
+  });
 });

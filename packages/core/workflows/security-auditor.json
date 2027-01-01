@@ -305,6 +305,17 @@
       },
       "transitions": [
         {
+          "name": "incomplete",
+          "target": "partial_report_gate",
+          "description": "Chains were traced but no findings were verified — emit an incomplete-audit summary instead of a zero-finding report.",
+          "condition": "result && result.chainCount > 0 && result.totalFindings === 0",
+          "parameterMappings": {
+            "entryPointCount": "result.entryPointCount",
+            "chainCount": "result.chainCount",
+            "parseErrorCount": "result.parseErrorCount"
+          }
+        },
+        {
           "name": "next",
           "target": "summarize",
           "description": "Findings aggregated on disk — generate final report.",
@@ -316,6 +327,37 @@
             "hardeningCount": "result.hardeningCount",
             "sanitizedCount": "result.sanitizedCount",
             "falsePositiveCount": "result.falsePositiveCount",
+            "knownVulnCount": "result.knownVulnCount"
+          }
+        }
+      ]
+    },
+    {
+      "name": "partial_report_gate",
+      "type": "Decision",
+      "mode": "auto",
+      "description": "Emit an incomplete-audit summary with honest zero counts when verification produced no findings despite traced chains (e.g. a provider quota failure).",
+      "decisionProvider": {
+        "type": "expression",
+        "trusted": true,
+        "expression": "({ auditReportPath: \"\", summary: \"Incomplete security audit: \" + (params.get(\"chainCount\") ?? 0) + \" chains were traced but 0 findings were verified (parse errors: \" + (params.get(\"parseErrorCount\") ?? 0) + \"). Check provider failures and .security-audit/work/ before trusting this result.\", entryPointCount: Number(params.get(\"entryPointCount\") ?? 0), totalFindings: 0, confirmedCount: 0, suspiciousCount: 0, hardeningCount: 0, falsePositiveCount: 0, sanitizedCount: 0, knownVulnCount: Number(params.get(\"knownVulnCount\") ?? 0) })"
+      },
+      "transitions": [
+        {
+          "name": "done",
+          "target": "end",
+          "description": "Incomplete summary recorded — terminate without claiming a clean audit.",
+          "parameterMappings": {
+            "__incomplete": "true",
+            "auditReportPath": "result.auditReportPath",
+            "summary": "result.summary",
+            "entryPointCount": "result.entryPointCount",
+            "totalFindings": "result.totalFindings",
+            "confirmedCount": "result.confirmedCount",
+            "suspiciousCount": "result.suspiciousCount",
+            "hardeningCount": "result.hardeningCount",
+            "falsePositiveCount": "result.falsePositiveCount",
+            "sanitizedCount": "result.sanitizedCount",
             "knownVulnCount": "result.knownVulnCount"
           }
         }
@@ -387,7 +429,7 @@
         "sanitizedCount",
         "knownVulnCount"
       ],
-      "successMessage": "Security audit complete."
+      "successMessage": "${params.get(\"__incomplete\") ? \"Incomplete security audit — no findings were verified.\" : \"Security audit complete.\"}"
     }
   ],
   "defaultHistoryMode": "clear",
