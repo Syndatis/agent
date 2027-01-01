@@ -7,8 +7,8 @@ import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 import type { SubagentNotice } from '@syndatis-agent/core/lib/subagent-host';
 import { CLAUDE_CODE_GUIDANCE_FILES, renderProjectGuidance } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
+import { appendBuiltinGuidance } from '@syndatis-agent/core/services/builtin-guidance';
 import { renderRules } from '@syndatis-agent/core/services/rules';
-import { STORAGE_GUIDANCE } from '@syndatis-agent/core/services/storage-guidance';
 import { todoProtocolSection, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import type { ToolInvocation } from '@syndatis-agent/permissions';
 import type { CodingSessionParams, HumanInputOption, SessionAttachment, SessionEvent } from '@syndatis-agent/session-view';
@@ -354,8 +354,8 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
     // two places the knowledge instructions already reach.
     let rules = '';
     try { rules = renderRules(run.projectId); } catch { /* an unreadable rules file costs no run */ }
-    // Where files survive the disk cleanup: fixed text, so it does not disturb the prompt cache.
-    rules = rules ? `${rules}\n\n${STORAGE_GUIDANCE}` : STORAGE_GUIDANCE;
+    // The shipped rules follow: fixed text, so it does not disturb the prompt cache.
+    rules = appendBuiltinGuidance(rules);
     // Then the project's own instruction files the CLI does not load itself.
     let guidance = '';
     try { guidance = codingGuidance(run); } catch { /* an unreadable file costs no run */ }

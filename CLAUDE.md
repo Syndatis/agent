@@ -374,6 +374,10 @@ The base also stores **skills** (reusable procedures with optional files),
 - **Rules** (`core/src/services/rules.ts`, `~/.synagent/rules.json`): the
   user's standing instructions, global or per project, added to every system
   prompt ahead of the project's guidance files.
+- **Shipped rules** (`core/src/services/builtin-guidance.ts`): fixed blocks every
+  session gets right after the user's rules: where files survive
+  (`storage-guidance.ts`), and to queue on a full connection rather than create
+  another one (`connection-guidance.ts`). Add a new one there.
 - **Project guidance:** agents working in a checkout get its `AGENTS.md`,
   `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md`, from the checkout root
   down to the working directory (`plugins/builtin/project-notes`), except files

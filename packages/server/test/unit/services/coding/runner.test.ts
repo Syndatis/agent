@@ -110,6 +110,7 @@ test("the user's rules head Codex's input, before the knowledge instructions", a
     expect(input.split('## Knowledge base').length - 1).toBe(1);
     // Where files survive the disk cleanup comes right after the rules, once.
     expect(input.split('<file-storage>').length - 1).toBe(1);
+    expect(input.split('<connection-limits>').length - 1).toBe(1);
     expect(input.indexOf('<file-storage>')).toBeGreaterThan(input.indexOf('</user-rules>'));
     expect(input.indexOf('<file-storage>')).toBeLessThan(input.indexOf('User assignment:'));
   } finally {

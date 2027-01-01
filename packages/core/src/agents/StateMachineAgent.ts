@@ -8,9 +8,9 @@ import { currentDirectoryGrants, DirectoryGrants, runWithWorkingDirectory } from
 import { appendKnowledgeContext, describeKnowledgeScope, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
 import { PROJECT_GUIDANCE_MARKER, renderProjectGuidance } from '../plugins/builtin/project-notes/index.js';
+import { appendBuiltinGuidance } from '../services/builtin-guidance.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { appendRules } from '../services/rules.js';
-import { appendStorageGuidance } from '../services/storage-guidance.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
 import {
   getWorkspaceScope,
@@ -754,10 +754,10 @@ export default class StateMachineAgent extends LLMAgent {
             const scope = this.workspaceScope ?? getWorkspaceScope();
             const { prompt, hasRules } = appendRules(executor.getSystemPrompt() ?? '', scope?.projectId);
             if (hasRules) executor.setSystemPrompt(prompt);
-            // Every state's agent works somewhere on disk, rules or none.
+            // The shipped rules hold for every state's agent, user rules or none.
             const current = executor.getSystemPrompt() ?? '';
-            const withStorage = appendStorageGuidance(current);
-            if (withStorage !== current) executor.setSystemPrompt(withStorage);
+            const withBuiltin = appendBuiltinGuidance(current);
+            if (withBuiltin !== current) executor.setSystemPrompt(withBuiltin);
             this.ensureProjectGuidance(executor);
         } catch {
             // A prompt section is not worth failing a run over.

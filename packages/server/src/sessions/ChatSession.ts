@@ -29,9 +29,9 @@ import {
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
 import { ConnectionService, FileService, inactiveConnectionError } from '@syndatis-agent/core/services';
+import { appendBuiltinGuidance } from '@syndatis-agent/core/services/builtin-guidance';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { appendRules } from '@syndatis-agent/core/services/rules';
-import { appendStorageGuidance } from '@syndatis-agent/core/services/storage-guidance';
 import { appendTodoProtocol, getTodoHost, runWithTodoRun, todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import type { HumanInputOption } from '@syndatis-agent/session-view';
 
@@ -1271,8 +1271,8 @@ export class ChatSession extends Session {
     try {
       const base = this.baseSystemPrompt ?? '';
       const rules = appendRules(base, this._scope?.projectId);
-      // Where files survive, right after the user's rules: the cleanup relies on every session knowing it.
-      let prompt = appendStorageGuidance(rules.prompt);
+      // The shipped rules, right after the user's: where files survive, and waiting for a full connection.
+      let prompt = appendBuiltinGuidance(rules.prompt);
       let hasNotes = false;
       let hasAgentsMd = false;
       if (this.workingDirectory) {
