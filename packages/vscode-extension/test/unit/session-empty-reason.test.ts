@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { FetchResult } from '../../src/views/fetch-result';
-import { emptyReason } from '../../src/views/sessions-tree';
+import { emptyReason, runsNotLive } from '../../src/views/sessions-tree';
 
 const ok = <T>(label: string, items: T[]): FetchResult<T> => ({ label, items });
 const bad = (label: string, error: string): FetchResult<never> => ({ label, items: [], error });
@@ -41,5 +41,13 @@ describe('emptyReason', () => {
 
   it('falls back to a plain statement when nothing was hidden', () => {
     expect(emptyReason(ok('live', []), ok('saved', [1]), 0)).toBe('No sessions yet.');
+  });
+});
+
+describe('runsNotLive', () => {
+  it('leaves out a stored run that is live under either of its ids', () => {
+    const run = (executionId: string) => ({ executionId, workflowPath: 'wf', status: 'running', startTime: '2026-01-01T00:00:00Z' }) as never;
+    const live = [{ id: 'sess_a', metadata: { executionId: 'exec_a' } }, { id: 'exec_b' }] as never;
+    expect(runsNotLive([run('exec_a'), run('exec_b'), run('exec_c')], live)).toEqual([run('exec_c')]);
   });
 });

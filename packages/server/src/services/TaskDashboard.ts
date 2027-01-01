@@ -550,7 +550,9 @@ export class TaskDashboard {
   private async treeOf(id: string): Promise<{ nodes: Map<string, Node>; tree?: Tree }> {
     const nodes = this.liveNodes();
     await this.fill(nodes, [id]);
-    return { nodes, tree: TaskDashboard.trees(nodes).get(id) };
+    const trees = TaskDashboard.trees(nodes);
+    // A workflow run may be asked for by its execution id while it is listed under its session's.
+    return { nodes, tree: trees.get(id) ?? [...trees.values()].find((tree) => tree.root.executionId === id) };
   }
 
   private record(tree: Tree, reason: TaskPauseRecord['reason'], now: number): TaskPauseRecord {

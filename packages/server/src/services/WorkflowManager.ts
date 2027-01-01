@@ -168,6 +168,15 @@ function emitOn(sse: SSEStreamInstrumentation, event: RunEvent): void {
   sse.emitToAll(event as unknown as SessionWireEvent);
 }
 
+/** The work under way for `key`, or `start`'s when there is none. */
+function joined<T>(pending: Map<string, Promise<T>>, key: string, start: () => Promise<T>): Promise<T> {
+  const underWay = pending.get(key);
+  if (underWay) return underWay;
+  const work = start().finally(() => pending.delete(key));
+  pending.set(key, work);
+  return work;
+}
+
 /**
  * Manages workflow executions, including state persistence, human input handling, and SSE streaming.
  * Its runs execute on a connection resolved per run: an explicit override, else the
@@ -177,6 +186,9 @@ function emitOn(sse: SSEStreamInstrumentation, event: RunEvent): void {
  */
 export class WorkflowManager {
   private executions: Map<string, WorkflowExecution> = new Map();
+  /** Runs being rebuilt from their row, and runs being resumed: a second caller joins the first (see `joined`). */
+  private readonly hydrating = new Map<string, Promise<WorkflowExecution | null>>();
+  private readonly resuming = new Map<string, Promise<boolean>>();
   /** Where runs' events are stored as they happen (the chats' `session_events`), keyed by execution id. */
   private eventStore?: ChatHistoryStore;
   private readonly journals = new Map<string, EventJournal>();
@@ -1255,6 +1267,10 @@ export class WorkflowManager {
   public async hydrateExecutionFromRow(executionId: string): Promise<WorkflowExecution | null> {
     const live = this.executions.get(executionId);
     if (live) return live;
+    return joined(this.hydrating, executionId, () => this.buildExecutionFromRow(executionId));
+  }
+
+  private async buildExecutionFromRow(executionId: string): Promise<WorkflowExecution | null> {
     if (!this.sessionStore) return null;
     const row = await this.sessionStore.getWorkflow(executionId);
     if (!row) return null;
@@ -1407,10 +1423,18 @@ export class WorkflowManager {
    * from the persisted state. The run's viewers receive a fresh
    * `workflow_started` event and then the usual progression.
    *
-   * Rejects when the row is missing or when status is already
+   * False when the row is missing or when status is already
    * 'running' / 'completed' (idempotent guard against double-resume).
+   * The status says 'running' only once the runtime is rebuilt, so a resume
+   * asked for meanwhile (the restart sweep and a script, say) joins this one:
+   * a second loop would queue behind the first and replace its agent, and the
+   * run's snapshots would then be taken from the wrong one.
    */
   public async resumeWorkflow(executionId: string): Promise<boolean> {
+    return joined(this.resuming, executionId, () => this.startResume(executionId));
+  }
+
+  private async startResume(executionId: string): Promise<boolean> {
     // Reuse the live execution when there is one: opening the session
     // hydrated it, and its viewers are subscribed to THAT execution's stream.
     // Hydrating again would mint a new stream nobody listens to.

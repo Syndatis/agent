@@ -1236,9 +1236,15 @@ export class SessionManager {
     return this.workflowManager.getPendingHumanInputEvent(this.executionIdOf(sessionId));
   }
 
-  /** Every live session's head: no `messages` (see `Session.getHead`). */
+  /**
+   * Every live session's head: no `messages` (see `Session.getHead`). After a
+   * restart a workflow run can be open both under the session id it was started
+   * with and under its execution id; it is one run, listed under the first.
+   */
   listSessions(): SessionSnapshot[] {
-    return Array.from(this.sessions.values()).map((s) => s.getHead());
+    const sessions = [...this.sessions.values()];
+    const named = new Set(sessions.flatMap((s) => s instanceof WorkflowSession && s.id !== s.executionId ? [s.executionId] : []));
+    return sessions.filter((s) => !(s instanceof WorkflowSession && s.id === s.executionId && named.has(s.id))).map((s) => s.getHead());
   }
 
   /**
@@ -1630,6 +1636,12 @@ export class SessionManager {
     }
     this.sessions.delete(id);
     this.workflowRuns.delete(id);
+    // A run open under its other id as well (see `listSessions`) is gone there too.
+    if (session instanceof WorkflowSession) {
+      for (const [other, twin] of [...this.sessions]) {
+        if (twin instanceof WorkflowSession && twin.executionId === session.executionId) this.sessions.delete(other);
+      }
+    }
     // Last, with the session stopped (see above) and gone.
     await this.dropTodoList(id);
     return true;

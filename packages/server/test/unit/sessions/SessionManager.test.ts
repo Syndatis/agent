@@ -447,6 +447,22 @@ describe('SessionManager', () => {
       expect(session!.id).toBe('sess_run');
       expect(await sm.getOrResumeSession('sess_other')).toBeNull();
     });
+
+    test.each([['sess_run', 'exec_1'], ['exec_1', 'sess_run']])('a run opened as %s and then as %s is listed once, under its session id', async (first, second) => {
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn(async (id: string) => id === 'exec_1' ? { executionId: 'exec_1', workflowPath: 'wf.json', status: 'running', sseInstrumentation: {}, workflowConfig: {} } : null);
+      wm.deleteExecution = vi.fn(async () => true);
+      const sessionStore = { getWorkflow: vi.fn().mockResolvedValue(null), executionOfSession: vi.fn(async (id: string) => id === 'sess_run' ? 'exec_1' : null) } as any;
+      const sm = new SessionManager(wm, undefined, sessionStore);
+      await sm.getOrResumeSession(first);
+      expect(sm.listSessions().map((s) => s.id)).toEqual([first]);
+      await sm.getOrResumeSession(second);
+      expect(sm.listSessions().map((s) => s.id)).toEqual(['sess_run']);
+      // Either id still opens it, and deleting it leaves nothing behind.
+      expect(sm.getSession('exec_1')).toBeInstanceOf(WorkflowSession);
+      expect(await sm.deleteSession('sess_run')).toBe(true);
+      expect(sm.listSessions()).toEqual([]);
+    });
   });
 
   describe('endedMidTurn', () => {

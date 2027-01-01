@@ -422,6 +422,54 @@ describe('WorkflowManager: resuming a run this process still holds', () => {
   });
 });
 
+describe('WorkflowManager: one run asked for twice at once', () => {
+  /** A run that failed in an earlier process, so resuming it has to rebuild its runtime first. */
+  async function failedRun(): Promise<string> {
+    agents.behaviour = async () => { throw new Error('provider failed'); };
+    const first = manager();
+    const id = await first.startWorkflow('wf', {});
+    expect(await settled(first, id)).toBe('error');
+    agents.created.length = 0;
+    return id;
+  }
+
+  test('two resumes start it once, and both are told it runs', async () => {
+    const id = await failedRun();
+    let executed = 0;
+    agents.behaviour = async () => { executed += 1; return { ok: true }; };
+    const m = manager();
+    await m.hydrateExecutionFromRow(id);
+    expect(await Promise.all([m.resumeWorkflow(id), m.resumeWorkflow(id)])).toEqual([true, true]);
+    const { agent } = m.getExecutionStatus(id)!;
+    expect(await settled(m, id)).toBe('completed');
+    expect(executed).toBe(1);
+    // The dormant agent and one rebuilt to run: the one that ran is the one whose state is stored.
+    expect(agents.created).toHaveLength(2);
+    expect(m.getExecutionStatus(id)!.agent).toBe(agent);
+    expect(await m.resumeWorkflow(id)).toBe(false);
+  });
+
+  test('a resume that failed does not stand in the way of the next one', async () => {
+    const id = await failedRun();
+    agents.behaviour = async () => ({ ok: true });
+    const m = manager();
+    await m.hydrateExecutionFromRow(id);
+    vi.spyOn(m as unknown as { rebuildRuntime: () => Promise<boolean> }, 'rebuildRuntime').mockResolvedValueOnce(false);
+    expect(await m.resumeWorkflow(id)).toBe(false);
+    expect(await m.resumeWorkflow(id)).toBe(true);
+    expect(await settled(m, id)).toBe('completed');
+  });
+
+  test('opened twice at once it is one execution, with one stream', async () => {
+    const id = await failedRun();
+    const m = manager();
+    const [a, b] = await Promise.all([m.hydrateExecutionFromRow(id), m.hydrateExecutionFromRow(id)]);
+    expect(a).not.toBeNull();
+    expect(b).toBe(a);
+    expect(agents.created).toHaveLength(1);
+  });
+});
+
 describe('WorkflowManager: telling the session that started a run', () => {
   const start = async (behaviour: Behaviour | undefined, parentSessionId?: string) => {
     agents.behaviour = behaviour;

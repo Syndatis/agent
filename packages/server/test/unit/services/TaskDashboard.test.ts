@@ -367,6 +367,12 @@ describe('pause and resume', () => {
     }
   });
 
+  it('pauses a run asked for by its execution ID while it is listed under its session', async () => {
+    const m = manager([{ id: 'sess_run', type: 'workflow', executionId: 'exec_run', status: 'running' }]);
+    await new TaskDashboard(m as never, store).pause('exec_run');
+    expect(m.sessions.get('sess_run')!.interrupt).toHaveBeenCalled();
+  });
+
   it('says which kind of stop it was', () => {
     const record: TaskPauseRecord = {
       sessionId: 's', title: 't', kind: 'chat', projectId: 'general', taskId: 'general:default',

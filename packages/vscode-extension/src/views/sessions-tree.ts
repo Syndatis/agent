@@ -316,8 +316,7 @@ export class SessionsTreeProvider
         if (items.has(chat.sessionId)) continue;
         items.set(chat.sessionId, new SessionItem(fromHistory(chat), false));
       }
-      for (const run of workflowResult.items) {
-        if (items.has(run.executionId)) continue;
+      for (const run of runsNotLive(workflowResult.items, liveResult.items)) {
         items.set(run.executionId, new SessionItem(fromWorkflowHistory(run), false));
       }
       const merged = [...items.values()];
@@ -488,6 +487,15 @@ function fromHistory(chat: RecentChatSummary): SessionSnapshot {
       ...(chat.reflectionOf ? { reflectionOf: chat.reflectionOf } : {}),
     },
   };
+}
+
+/**
+ * The stored runs the live list does not already show. A live run is listed
+ * under its session id, its stored row under its execution id.
+ */
+export function runsNotLive(runs: RecentWorkflowSummary[], live: SessionSnapshot[]): RecentWorkflowSummary[] {
+  const shown = new Set<unknown>(live.flatMap((s) => [s.id, s.metadata?.executionId]));
+  return runs.filter((run) => !shown.has(run.executionId));
 }
 
 /**
