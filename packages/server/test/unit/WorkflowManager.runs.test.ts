@@ -1,6 +1,8 @@
 import { mkdirSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+import StateMachineAgent from '@syndatis-agent/core/agents/StateMachineAgent';
+import BaseLLMExecutor from '@syndatis-agent/core/classes/BaseLLMExecutor';
 import { ConnectionService, McpService, WorkspaceRegistry, getWorkspaceScope, setWorkspaceRegistry } from '@syndatis-agent/core/services';
 import { open, type Database } from 'sqlite';
 import sqlite3 from 'sqlite3';
@@ -25,12 +27,15 @@ type AgentOptions = Record<string, any>;
 const agents = vi.hoisted(() => ({
   created: [] as Array<{ options: AgentOptions; agent: any }>,
   behaviour: undefined as undefined | ((options: AgentOptions) => Promise<unknown>),
+  /** Builds a real agent in place of the fake one. */
+  build: undefined as undefined | (() => unknown),
 }));
 
 vi.mock('@syndatis-agent/core/agents/StateBasedAgentFactory', () => ({
   StateBasedAgentFactory: vi.fn(function MockFactory() {
     return {
       createAgent: (_config: unknown, options: AgentOptions) => {
+        if (agents.build) return agents.build();
         let interrupted = false;
         const agent = {
           getCurrentState: () => 'work',
@@ -113,6 +118,7 @@ beforeEach(async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   agents.created.length = 0;
   agents.behaviour = undefined;
+  agents.build = undefined;
   transcripts = [];
   db = await open({ filename: ':memory:', driver: sqlite3.Database });
   store = new SessionStore(db);
@@ -357,6 +363,62 @@ describe('WorkflowManager: the end of a run', () => {
     expect(await m.deleteExecution(id)).toBe(true);
     expect(await m.deleteExecution(id)).toBe(false);
     expect(await m.deleteExecution('exec_unknown')).toBe(false);
+  });
+});
+
+describe('WorkflowManager: resuming a run this process still holds', () => {
+  /** `gather` writes memory that `trace` reads; `onTrace` is what the first turn in `trace` does. */
+  function agentPausedInTrace(onTrace: () => Promise<never>): () => StateMachineAgent {
+    return () => {
+      let traced = false;
+      class Executor extends BaseLLMExecutor {
+        async executeStreaming(prompt: string) {
+          if (prompt === 'Gather.') agent.getWorkflowMemory().set('project_directory', '/repo');
+          else if (!traced) {
+            traced = true;
+            await onTrace();
+          }
+          return { content: prompt };
+        }
+      }
+      const agent: StateMachineAgent = new StateMachineAgent([
+        { name: 'gather', description: 'Writes', type: 'llm', tools: [], prompt: 'Gather.', transitions: [{ name: 'next', target: 'trace' }] },
+        { name: 'trace', description: 'Reads', type: 'llm', tools: [], prompt: 'Audit $memory("project_directory").', transitions: [{ name: 'finish', target: 'end' }] },
+        { name: 'end', description: 'Done', type: 'auto', tools: [], transitions: [] },
+      ], 'gather', 10, [], new Executor(), 'wf');
+      return agent;
+    };
+  }
+
+  const memoryOf = (m: WorkflowManager, id: string) =>
+    (m.getExecutionStatus(id)!.agent as unknown as StateMachineAgent).getWorkflowMemory().toObject();
+
+  test('after a lost connection it goes on with the memory it had', async () => {
+    agents.build = agentPausedInTrace(async () => { throw new Error('Request timed out.'); });
+    const m = manager();
+    const id = await m.startWorkflow('wf', {});
+    expect(await settled(m, id)).toBe('interrupted');
+
+    expect(await m.resumeWorkflow(id)).toBe(true);
+    expect(await settled(m, id)).toBe('completed');
+    expect(memoryOf(m, id)).toEqual({ project_directory: '/repo' });
+  });
+
+  test('after a stop it goes on with the memory it had', async () => {
+    let reject: (error: Error) => void = () => {};
+    const turn = new Promise<never>((_resolve, fail) => { reject = fail; });
+    let tracing = false;
+    agents.build = agentPausedInTrace(() => { tracing = true; return turn; });
+    const m = manager();
+    const id = await m.startWorkflow('wf', {});
+    await vi.waitFor(() => expect(tracing).toBe(true));
+    m.cancelWorkflow(id);
+    reject(new Error('aborted'));
+    expect(await settled(m, id)).toBe('interrupted');
+
+    expect(await m.resumeWorkflow(id)).toBe(true);
+    expect(await settled(m, id)).toBe('completed');
+    expect(memoryOf(m, id)).toEqual({ project_directory: '/repo' });
   });
 });
 

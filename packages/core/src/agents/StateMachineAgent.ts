@@ -407,8 +407,9 @@ export default class StateMachineAgent extends LLMAgent {
       */
      private interruptChildren: Set<{ requestInterrupt: (reason?: string) => void }> = new Set();
 
-     // Resume support: set by `fromJSON` to mark that this agent was
-     // rehydrated from a persisted checkpoint. `execute()` consumes the
+     // Resume support: set by `fromJSON` for an agent rehydrated from a
+     // persisted checkpoint, and by `clearInterrupt` for a live agent whose
+     // run began and was paused, stopped or failed. `execute()` consumes the
      // flag (one-shot) to take its resume-aware init path: it must NOT
      // wipe the restored currentState / stateParams / workflowMemory /
      // interactionHistoryMap the way a fresh run does — doing so was the
@@ -416,6 +417,10 @@ export default class StateMachineAgent extends LLMAgent {
      // work. Only the transient, loop-scoped detectors and the stale
      // abort error are reset so the resumed attempt starts cleanly.
      private resuming: boolean = false;
+
+     // A run stopped before this (say, while queued) has nothing to resume
+     // and still needs the fresh start, persistent memory included.
+     private runBegan: boolean = false;
 
     constructor(
         states: AgentState[],
@@ -1187,6 +1192,7 @@ export default class StateMachineAgent extends LLMAgent {
                  }
                  Object.entries(input).forEach(([key, value]) => this.stateParams.set(key, value));
              }
+             this.runBegan = true;
 
              // Emit AgentStart event
              this.instrumentation?.emit({
@@ -2586,11 +2592,13 @@ export default class StateMachineAgent extends LLMAgent {
      * a resume path (WorkflowManager.resumeWorkflow) can re-enter the
      * loop without the first iteration immediately throwing
      * WorkflowInterruptedError. Also clears the executor's abort
-     * controller so the next LLM call gets a fresh signal.
+     * controller so the next LLM call gets a fresh signal. A run that had
+     * begun goes on from its live state: the next execute() keeps its memory.
      */
     public clearInterrupt(): void {
         this.interrupted = false;
         this.interruptReason = null;
+        if (this.runBegan) this.resuming = true;
         if (this.runAbort.signal.aborted) this.runAbort = new AbortController();
         try {
             const exec = this.getExecutor() as unknown as { clearInterrupt?: () => void };

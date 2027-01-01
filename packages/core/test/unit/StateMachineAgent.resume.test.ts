@@ -1,4 +1,4 @@
-import StateMachineAgent from '../../src/agents/StateMachineAgent';
+import StateMachineAgent, { WorkflowConnectionError, WorkflowInterruptedError } from '../../src/agents/StateMachineAgent';
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor';
 import { Response } from '../../src/classes/LLMExecutor';
 
@@ -120,5 +120,92 @@ describe('StateMachineAgent - resume from checkpoint', () => {
     expect(agent.getStateParameters().get('candidate')).toBe('x');
     expect(agent.getWorkflowMemory().toObject().k).toBe('v');
     expect(agent.formatInteractionHistory()).toBe('');
+  });
+});
+
+/** Runs the next step of its script on each call; an exhausted script replies and moves nothing. */
+class ScriptedExecutor extends BaseLLMExecutor {
+  public prompts: string[] = [];
+  constructor(private readonly script: Array<() => Promise<void> | void>) {
+    super();
+  }
+  async execute(prompt: string): Promise<Response> {
+    this.prompts.push(prompt);
+    await this.script.shift()?.();
+    return { content: 'ok' };
+  }
+}
+
+const readingStates = [
+  {
+    name: 'trace',
+    description: 'Reads what an earlier state wrote',
+    type: 'llm' as const,
+    tools: [],
+    prompt: 'Audit $memory("project_directory").',
+    transitions: [{ name: 'finish', target: 'end' }],
+  },
+  { name: 'end', description: 'Terminal state', type: 'auto' as const, tools: [], transitions: [] },
+];
+
+describe('StateMachineAgent - resuming the live agent', () => {
+  /** An agent in `trace`, past the state that wrote its memory. */
+  async function agentWithMemory(executor: BaseLLMExecutor): Promise<StateMachineAgent> {
+    const agent = new StateMachineAgent(readingStates, 'trace', 5, [], executor, 'Live');
+    const snapshot = JSON.parse(agent.toJSON());
+    await agent.fromJSON(JSON.stringify({ ...snapshot, workflowMemory: { project_directory: '/repo' } }));
+    return agent;
+  }
+
+  test('a run paused by a lost connection keeps its memory and parameters, each time it is resumed', async () => {
+    const down = () => { throw new Error('Request timed out.'); };
+    const executor = new ScriptedExecutor([down, down]);
+    const agent = await agentWithMemory(executor);
+    await expect(agent.execute({ depth: 1 })).rejects.toBeInstanceOf(WorkflowConnectionError);
+    agent.getStateParameters().set('depth', 2);
+
+    agent.clearInterrupt();
+    await expect(agent.execute({ depth: 1 })).rejects.toBeInstanceOf(WorkflowConnectionError);
+
+    agent.clearInterrupt();
+    await agent.execute({ depth: 1 });
+    expect(executor.prompts).toHaveLength(3);
+    expect(executor.prompts[2]).toContain('Audit /repo.');
+    expect(agent.getWorkflowMemory().toObject()).toEqual({ project_directory: '/repo' });
+    expect(agent.getStateParameters().get('depth')).toBe(2);
+    expect(agent.getCurrentState()).toBe('end');
+  });
+
+  test('a run stopped by the user keeps what it wrote before the stop', async () => {
+    const executor = new ScriptedExecutor([() => {
+      agent.getWorkflowMemory().set('finding_0', 'overflow');
+      agent.requestInterrupt('stop');
+      throw new Error('aborted');
+    }]);
+    const agent: StateMachineAgent = await agentWithMemory(executor);
+    await expect(agent.execute()).rejects.toBeInstanceOf(WorkflowInterruptedError);
+
+    agent.clearInterrupt();
+    await agent.execute();
+    expect(agent.getWorkflowMemory().toObject()).toEqual({ project_directory: '/repo', finding_0: 'overflow' });
+    expect(agent.getCurrentState()).toBe('end');
+  });
+
+  test('a run stopped before it began starts as a new one', async () => {
+    const agent = new StateMachineAgent(autoStates, 'work', 20, [], new NoopExecutor(), 'Queued');
+    agent.getWorkflowMemory().loadObject({ stale: 'should-be-cleared' });
+    agent.requestInterrupt('not now');
+    agent.clearInterrupt();
+    await agent.execute({ depth: 1 });
+    expect(agent.getWorkflowMemory().toObject()).toEqual({});
+    expect(agent.getStateParameters().get('depth')).toBe(1);
+  });
+
+  test('a second execute without a resume still starts fresh', async () => {
+    const agent = new StateMachineAgent(autoStates, 'work', 20, [], new NoopExecutor(), 'Reused');
+    await agent.execute();
+    agent.getWorkflowMemory().loadObject({ stale: 'should-be-cleared' });
+    await agent.execute();
+    expect(agent.getWorkflowMemory().toObject()).toEqual({});
   });
 });
