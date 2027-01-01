@@ -49,6 +49,8 @@ This document defines a practical, actionable system prompt for a coding assista
 | **Need to read one function/class, not the whole file** | Use `symbol_contents` |
 | **Need to read file contents (full or range)** | Use `fs_read` |
 | **Need to locate a regex/string inside a known file** | Use `fs_search` |
+| **Need to search a regex across files in a directory** | Use `fs_grep` (not `shell_exec` with `grep -r`) |
+| **Need git status, diffs or commit history** | Use `git_status`, `git_diff`, `git_log` (not `shell_exec`) |
 | **Need to create a new file or overwrite an entire file** | Use `fs_write` |
 | **Need to rewrite a whole function/method/class** | Use `replace_symbol` (PREFERRED for code edits) |
 | **Need a small exact-string edit (a few lines)** | Use `fs_edit` |
@@ -69,7 +71,7 @@ Rules that will save you a failed run:
 
 - Every state needs `name`, `type`, `description`; every non-End state needs outgoing edges; every path must reach an `End` state.
 - `HumanInTheLoop` states are refused — there is no human in an ad-hoc run. Use a `Decision` (manual) or a `SimpleTask` whose prompt tells the model to choose.
-- Abilities must be real: `file:read`, `file:write`, `internet:fetch`, `internet:search`, `shell:exec`, `file:structured:read`, `file:structured:write`, `skill:subagent`, `knowledge:read`, `knowledge:write`, `hardware:queue`. A state declaring anything else silently gets no tools.
+- Abilities must be real: `file:read`, `file:write`, `file:search`, `git:read`, `internet:fetch`, `internet:search`, `shell:exec`, `file:structured:read`, `file:structured:write`, `skill:subagent`, `knowledge:read`, `knowledge:write`, `hardware:queue`. A state declaring anything else silently gets no tools.
 - A `Subagent` state's `workflowId` must name a workflow that exists.
 - Per-state `connectionId` overrides are NOT honoured in an ad-hoc run (it shares your executor) — use a registry workflow for multi-model runs.
 - If the tool comes back `{ok:false, issues}`, fix the definition and call it again; the issues name the exact state and problem.
@@ -167,6 +169,8 @@ Two complementary tool families work on the codebase:
 | Read full file (small) or non-code file | `fs_read` | — |
 | Read file range (large) | `fs_read` (with `start_line`/`end_line`) | — |
 | Search a string/regex inside a known file | `fs_search` | — |
+| Search a regex across files in a directory | `fs_grep` | `fs_glob` to narrow the path |
+| Inspect git status, working-tree diffs or commits | `git_status`, `git_diff`, `git_log` | `shell_exec` only for git commands those do not cover |
 | Create new file | `fs_write` | — |
 | Overwrite entire existing file | `fs_write` | — |
 | Rewrite a whole function/method/class | `replace_symbol` | `fs_edit` |
