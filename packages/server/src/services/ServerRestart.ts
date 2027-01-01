@@ -209,6 +209,12 @@ export interface RestartDeps {
   verify: (buildCore: boolean) => Promise<void>;
   /** Ends the process (default: `process.exit`). */
   exit: (code: number) => void;
+  /** Runs a host command (default: {@link runCommand}). */
+  runCommand: (command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<CommandResult>;
+  /** Reads this process's cgroup (default: `/proc/self/cgroup`). */
+  cgroup: () => string;
+  /** The restart environment (default: `process.env`). */
+  env: () => NodeJS.ProcessEnv;
   /** The launchd job this process runs as, if any (default: {@link findLaunchdJob} on macOS). */
   findLaunchdJob: () => Promise<string | undefined>;
   /** Starts the launchd job again after this process exits (default: {@link relaunchLaunchdJob}). */
@@ -228,6 +234,9 @@ export class ServerRestart {
         return verifyReload(buildCore, !process.argv[1]?.endsWith('.ts'), (args) => runCommand('pnpm', args, root, env));
       }),
       exit: deps.exit ?? ((code) => process.exit(code)),
+      runCommand: deps.runCommand ?? runCommand,
+      cgroup: deps.cgroup ?? (() => { try { return readFileSync('/proc/self/cgroup', 'utf8').trim(); } catch { return ''; } }),
+      env: deps.env ?? (() => process.env),
       findLaunchdJob: deps.findLaunchdJob ?? (async () => process.platform !== 'darwin' || !process.getuid ? undefined
         : findLaunchdJob(process.env.XPC_SERVICE_NAME, process.pid, process.getuid(), (args) => runCommand('/bin/launchctl', args, process.cwd()))),
       relaunchLaunchdJob: deps.relaunchLaunchdJob ?? ((target) => relaunchLaunchdJob(target)),
@@ -242,29 +251,48 @@ export class ServerRestart {
     let child: ChildProcess | undefined;
     try {
       await this.deps.verify(buildCore);
-      let cgroup = '';
-      try { cgroup = readFileSync('/proc/self/cgroup', 'utf8').trim(); } catch { /* non-Linux */ }
-      const env: NodeJS.ProcessEnv = { ...process.env, INVOCATION_ID: systemdInvocation, SYNDATIS_RESTART_SUPERVISED: supervisedRestart };
+      const cgroup = this.deps.cgroup();
+      const env: NodeJS.ProcessEnv = { ...this.deps.env() };
+      if (systemdInvocation) env.INVOCATION_ID = systemdInvocation;
+      if (supervisedRestart) env.SYNDATIS_RESTART_SUPERVISED = supervisedRestart;
       const launchd = env.SYNDATIS_RESTART_SUPERVISED === '1' || env.SYNDATIS_RESTART_METHOD === 'reexec' ? undefined
         : await this.deps.findLaunchdJob();
       const method = selectRestartMethod(env, cgroup, launchd);
       if (method.method === 'supervisor') return this.supervised();
       if (method.method === 'launchd') return this.launchd(method.target);
       const root = restartWorkspace();
-      const scheduledAt = new Date(Date.now() + 3000).toISOString();
       if (method.method === 'systemd') {
-        // A timer's default accuracy is a minute; the restart should come within the 3 s it promises.
-        const result = await runCommand('systemd-run', [
-          '--user', '--on-active=3', '--timer-property=AccuracySec=100ms',
-          '--unit=syndatis-restart-' + bootIdentity.bootId, '--collect',
-          'systemctl', '--user', 'restart', method.unit,
-        ], root);
-        if (result.exitCode !== 0) throw new RestartError('Could not arm the systemd restart timer.', 500, result);
+        const unit = method.unit;
+        let committed = false;
         return {
-          scheduledAt, method: method.method, bootId: bootIdentity.bootId, commit: () => {},
-          cancel: () => {
-            void runCommand('systemctl', ['--user', 'stop', 'syndatis-restart-' + bootIdentity.bootId + '.timer'], root)
-              .then((result) => { if (result.exitCode === 0) this.pending = false; });
+          scheduledAt: new Date(Date.now() + 250).toISOString(), method: method.method, bootId: bootIdentity.bootId,
+          cancel: () => { if (!committed) this.pending = false; },
+          commit: () => {
+            if (committed || !this.pending) return;
+            committed = true;
+            setTimeout(() => {
+              void (async () => {
+                this.stopWatching();
+                // Graceful first: records the running tasks, flushes the sessions, closes the listener.
+                await this.shutdown();
+              })().catch((err) => console.error('[restart] shutdown before a systemd restart failed:', err))
+                .finally(async () => {
+                  // systemd-run puts the restart command in a transient unit outside this
+                  // cgroup; a systemctl restart spawned as our child would be killed with it.
+                  // A timer's default accuracy is a minute; ask for a 100 ms window.
+                  const result = await this.deps.runCommand('systemd-run', [
+                    '--user', '--on-active=1', '--timer-property=AccuracySec=100ms',
+                    '--unit=syndatis-restart-' + bootIdentity.bootId, '--collect',
+                    'systemctl', '--user', 'restart', unit,
+                  ], root);
+                  if (result.exitCode !== 0) {
+                    console.error('[restart] could not arm the systemd restart timer:', result.output);
+                    this.deps.exit(1);
+                  } else {
+                    this.deps.exit(0);
+                  }
+                });
+            }, 250);
           },
         };
       }

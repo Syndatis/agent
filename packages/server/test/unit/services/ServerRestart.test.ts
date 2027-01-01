@@ -86,6 +86,56 @@ test('a launchd restart checks first, shuts down, has launchd start the job agai
   expect(steps).toEqual(['verify', 'prepared', 'shutdown', 'relaunch gui/501/com.example.agent', 'exit 0']);
 });
 
+test('a systemd restart shuts down gracefully before arming the systemd-run timer', async () => {
+  const steps: string[] = [];
+  const commands: string[][] = [];
+  const exited = new Promise<number>((resolve) => {
+    const restart = new ServerRestart(async () => { steps.push('shutdown'); }, {
+      verify: async () => { steps.push('verify'); },
+      env: () => ({ INVOCATION_ID: 'invocation' }),
+      cgroup: () => '0::/user.slice/user-1000.slice/user@1000.service/app.slice/example.service',
+      runCommand: async (command, args) => {
+        steps.push('systemd-run');
+        commands.push([command, ...args]);
+        return { exitCode: 0, output: '' };
+      },
+      exit: (code) => { steps.push(`exit ${code}`); resolve(code); },
+    });
+    void restart.prepare().then((planned) => {
+      expect(planned).toMatchObject({ method: 'systemd', bootId: bootIdentity.bootId });
+      steps.push('prepared');
+      planned.commit();
+      planned.commit();
+    });
+  });
+  expect(await exited).toBe(0);
+  expect(steps).toEqual(['verify', 'prepared', 'shutdown', 'systemd-run', 'exit 0']);
+  expect(commands[0][0]).toBe('systemd-run');
+  expect(commands[0]).toContain('systemctl');
+  expect(commands[0]).toContain('example.service');
+});
+
+test('a failed systemd timer arm exits 1 after the graceful shutdown', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const steps: string[] = [];
+  const exited = new Promise<number>((resolve) => {
+    const restart = new ServerRestart(async () => { steps.push('shutdown'); }, {
+      verify: async () => {},
+      env: () => ({ INVOCATION_ID: 'invocation' }),
+      cgroup: () => '0::/user.slice/user-1000.slice/user@1000.service/app.slice/example.service',
+      runCommand: async () => { steps.push('systemd-run'); return { exitCode: 1, output: 'no timer' }; },
+      exit: (code) => { steps.push(`exit ${code}`); resolve(code); },
+    });
+    void restart.prepare().then((planned) => planned.commit());
+  });
+  try {
+    expect(await exited).toBe(1);
+    expect(steps).toEqual(['shutdown', 'systemd-run', 'exit 1']);
+  } finally {
+    error.mockRestore();
+  }
+});
+
 test('the restart checks find pnpm next to node when PATH lacks it', () => {
   expect(checksEnvironment({ PATH: '/usr/bin:/bin' }, '/opt/node/bin/node').PATH).toBe(['/opt/node/bin', '/usr/bin:/bin'].join(path.delimiter));
   expect(checksEnvironment({}, '/opt/node/bin/node').PATH).toBe('/opt/node/bin');
