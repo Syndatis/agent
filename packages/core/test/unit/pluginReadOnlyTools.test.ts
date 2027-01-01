@@ -4,7 +4,8 @@ import { BUILTIN_PLUGIN_FACTORIES } from '../../src/plugins/builtin/index.js';
 import { allowedInReadOnlyRun, READ_ONLY_RUN_KEEPS, readOnlyRunTools } from '../../src/plugins/builtin/read-only.js';
 
 /**
- * Builtin tools a read-only run must not get: each writes files, runs something, sets a rule or delegates.
+ * Builtin tools a read-only run must not get: each writes files, runs something, sets a rule or skill
+ * that rides later prompts, or delegates.
  * fs_cwd too: read-only runs share one folder and read in parallel, which a move would race.
  */
 const DENIED_IN_READ_ONLY_RUNS = new Set([
@@ -12,6 +13,7 @@ const DENIED_IN_READ_ONLY_RUNS = new Set([
   'notes_append', 'notes_set_section',
   'deliverable_publish', 'artifact_create', 'artifact_write', 'disk_reclaim',
   'global_rule_set', 'project_rule_set',
+  'guideline_add', 'skill_add', 'skill_update',
   'run_subagent', 'run_subagents', 'run_coding_agent', 'run_adhoc_workflow',
   'hardware_queue',
   'session_send_message', 'job_create', 'job_update',
@@ -47,7 +49,7 @@ describe('read-only runs and the builtin plugins', () => {
   it('readOnlyRunTools drops the writers', () => {
     const kept = readOnlyRunTools(tools).map((t) => t.name);
     for (const name of DENIED_IN_READ_ONLY_RUNS) expect(kept).not.toContain(name);
-    for (const name of ['fs_read', 'notes_read', 'deliverable_list', 'artifact_read', 'kb_query', 'kb_add', 'todo_update']) {
+    for (const name of ['fs_read', 'notes_read', 'deliverable_list', 'artifact_read', 'kb_query', 'kb_add', 'todo_update', 'skill_use']) {
       expect(kept).toContain(name);
     }
   });

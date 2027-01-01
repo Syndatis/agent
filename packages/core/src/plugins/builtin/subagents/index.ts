@@ -275,7 +275,8 @@ export function createSubagentsPlugin(): NativePlugin {
       'the pieces of an investigation do not depend on each other — documenting separate ' +
       'subsystems, researching separate questions, reviewing separate areas — instead of one ' +
       'run_subagent after another. Each assignment runs READ-ONLY: no file edits, no shell commands, ' +
-      'no further delegation (reading, web access and knowledge-base writes are fine), because they ' +
+      'no further delegation (reading, web access, knowledge-base writes, TODO and activity log ' +
+      'updates, and skill_use are fine; guideline and skill definitions cannot be changed), because they ' +
       'share one working directory. Anything that edits files, builds, tests, or needs another ' +
       "assignment's result belongs in run_subagent. Up to " + `${MAX_PARALLEL_TASKS}` + ' assignments; they ' +
       'run a few at a time, as the personas\' connections allow. Blocks until all finish.',

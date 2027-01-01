@@ -195,9 +195,10 @@ function keptInReadOnlyRun(tool: Tool): boolean {
 /** Prefixed to a read-only run's instruction, so the model plans for what it cannot do. */
 const READ_ONLY_PREFACE =
   'This assignment runs read-only, alongside other assignments working in the same directory: you ' +
-  'cannot modify files, run shell commands, or delegate to personas. Investigate with the read and search ' +
-  'tools (a Codex / Claude Code agent with access "read-only" is fine too); recording knowledge-base entries ' +
-  'is allowed. Anything that should change goes into your report as a recommendation.';
+  'cannot modify files, run shell commands, delegate to personas, or add guidelines or skills. Investigate ' +
+  'with the read and search tools (a Codex / Claude Code agent with access "read-only" is fine too); ' +
+  'recording knowledge-base entries, activity log entries and TODO changes, and applying a skill with ' +
+  '`skill_use`, are allowed. Anything that should change goes into your report as a recommendation.';
 
 /** One workflow a persona can run inline, summarised for the catalogue. */
 export interface SubagentWorkflowSummary {

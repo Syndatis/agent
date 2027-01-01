@@ -1127,7 +1127,7 @@ describe('a read-only run', () => {
   test('drops the tools that change the tree, keeps reading and knowledge writes, and says why', async () => {
     nativeTools.set('file-system', [reader('fs_read'), reader('fs_search'), tool('fs_write'), tool('fs_edit')]);
     nativeTools.set('shell-exec', [tool('shell_exec')]);
-    nativeTools.set('knowledge-base', [reader('kb_query'), tool('kb_add')]);
+    nativeTools.set('knowledge-base', [reader('kb_query'), tool('kb_add'), tool('guideline_add'), tool('skill_add'), tool('skill_update'), tool('skill_use')]);
     nativeTools.set('project-notes', [reader('notes_read'), tool('notes_append'), tool('notes_set_section')]);
     definePersona('p', { connectionId: 'c1', nativePlugins: ['file-system', 'shell-exec', 'knowledge-base', 'project-notes'] });
     let offered: string[] = [];
@@ -1143,11 +1143,12 @@ describe('a read-only run', () => {
     const result = await runPersonaSubagent({ personaId: 'p', instruction: 'Map the parser.', readOnly: true });
 
     expect(result).toMatchObject({ ok: true });
-    expect(offered).toEqual(expect.arrayContaining(['fs_read', 'fs_search', 'kb_query', 'kb_add', 'notes_read']));
-    for (const denied of ['fs_write', 'fs_edit', 'shell_exec', 'notes_append', 'notes_set_section']) {
+    expect(offered).toEqual(expect.arrayContaining(['fs_read', 'fs_search', 'kb_query', 'kb_add', 'notes_read', 'skill_use']));
+    for (const denied of ['fs_write', 'fs_edit', 'shell_exec', 'notes_append', 'notes_set_section', 'guideline_add', 'skill_add', 'skill_update']) {
       expect(offered).not.toContain(denied);
     }
     expect(currentExecutor.prompts[0]).toMatch(/^This assignment runs read-only/);
+    expect(currentExecutor.prompts[0]).toContain('add guidelines or skills');
     expect(currentExecutor.prompts[0]).toContain('Map the parser.');
   });
 
