@@ -92,23 +92,30 @@ overrides:
   # GHSA-mrwp-f3q8-3g9p (cross-realm sensitiveHeaders dropped), fixed in 1.16.2.
   'follow-redirects@<1.16.2': 1.16.2
   # GHSA-3g3m-2fjr-6pw4 (glob <= 14.0.1), GHSA-qxr8-q827-836c (glob <= 14.0.5)
-  # and GHSA-g3hv-75wg-m249 (minimatch < 11.0.1, through that glob): gaxios 7
-  # lists rimraf 5 but never loads it, and no rimraf drops the vulnerable
-  # glob. glob 14 keeps the glob/globSync API rimraf 5 imports and brings
-  # minimatch 11.
-  'rimraf@5>glob': 14.0.6
+  # and GHSA-g3hv-75wg-m249 (minimatch < 11.0.1, through that glob), then
+  # GHSA-c2rc-mfgr-7g6v and GHSA-hp5p-9wvv-f553 (absolute ignore patterns,
+  # fixed on 14.x only from 14.0.9), and GHSA-ph72-6qx5-m2gq /
+  # GHSA-w4g8-mp59-hhc3, which no 14.x clears (fixed from 15.0.5 and
+  # 15.0.14). gaxios 7 and google-gax 5 list rimraf 5 but never load it;
+  # rimraf 6 dropped the vulnerable glob, but nothing here asks for rimraf 6,
+  # so the override carries rimraf 5 onto glob 15.
+  'rimraf@5>glob': 15.0.14
   # GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75: fixed in
   # 11.0.8, and GHSA-3924-r96c-gp9w (a shared matcher cache keyed by
   # prototype) in 11.0.10, and GHSA-p9q2-3w37-w9wr (slow pattern compilation)
-  # in 11.0.25. The only minimatch 11 is glob 14's.
+  # in 11.0.25. The only minimatch 11 is glob 15's.
   'minimatch@>=11.0.0 <11.0.25': 11.0.28
   # GHSA-ghv9-86vm-4v8m (critical: command injection on Windows when spawning
   # batch files), fixed in 7.1.0; 7.1.1 fixes a second one (GHSA-w3gc-668g-rf8f)
   # and 7.1.2 a regression. Through the MCP SDK and the OpenCode SDK.
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
   # GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic pong
-  # responses), fixed in 8.23.0.
-  'ws@>=8.0.0 <8.23.0': 8.23.0
+  # responses), fixed in 8.23.0; GHSA-rx28-c24h-x234 (memory exhaustion via
+  # retained backing buffers) and GHSA-w7p6-25gg-jppr (an uncaught TypeError
+  # when parsing frames), fixed in 8.23.2; GHSA-8862-65x6-997w (unaborted
+  # decompression after the payload limit) and GHSA-25qv-j4h4-x525 (event-loop
+  # blocking while parsing frames), fixed in 8.23.4.
+  'ws@>=8.0.0 <8.23.4': 8.23.4
   # GHSA-6jpm-p5cq-9q44 (sourcemap sourcesContent leaks), fixed in 5.51.3;
   # through vite.
   'terser@>=5.0.0 <5.51.3': 5.51.4
